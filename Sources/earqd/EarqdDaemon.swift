@@ -191,6 +191,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     private var lastBeatAt = Date()
     /// A format/rate change is waiting for IO to stop (AudioDeviceStop failed).
     private var quiescePending = false
+    private var topologyPending = false
     /// Failed AudioDeviceStart attempts: retried automatically with backoff; `use` retries at once.
     private var ioStartError: String?
     private var ioStartFailures = 0
@@ -684,11 +685,23 @@ final class EarqdDaemon: AudioBackendDelegate {
     // MARK: audio reconciliation (desired → effective)
 
     private func reconcile() {
+        if quiescePending {
+            guard backend.revalidateFormat() else {
+                abortTone("io_stop_failed")
+                return
+            }
+            quiescePending = false
+        }
         let wantOutput = sleeping ? nil : config.output.device
         let wantTap = (!sleeping && !stalled && config.state != .detached) ? config.input.source : nil
-        backend.configure(outputUID: wantOutput, tapSource: wantTap)
+        topologyPending = !backend.configure(outputUID: wantOutput, tapSource: wantTap)
+        guard !topologyPending else {
+            arming.disarm()
+            abortTone("io_stop_failed")
+            return
+        }
         let s = backend.snapshot
-        let route = s.outputPresent && s.aggregateReady ? config.output.device : nil
+        let route = s.outputPresent && s.aggregateReady ? s.outputUID : nil
         let before = arming.currentRoute
         if arming.update(route: route, instance: s.aggregateInstance) {
             abortTone("route_change")
@@ -726,6 +739,11 @@ final class EarqdDaemon: AudioBackendDelegate {
 
     /// Idle-sleep gating: IO runs only while the source plays or a tone/hold is active.
     private func updateIO() {
+        if quiescePending || topologyPending { return }
+        if backend.snapshot.ioRunning && backend.snapshot.ioStopError != nil {
+            backend.setIO(false)
+            guard !backend.snapshot.ioRunning else { return }
+        }
         let s = backend.snapshot
         let now = Date()
         let want =
@@ -752,26 +770,12 @@ final class EarqdDaemon: AudioBackendDelegate {
             log(.debug, "IO \(after.ioRunning ? "running" : "stopped")")
             notify()
         }
-        if quiescePending && !backend.snapshot.ioRunning {
-            quiescePending = false  // the stop finally succeeded: apply the deferred format change
-            queue.async { [weak self] in self?.backendFormatChanged() }
-        }
     }
 
     func backendDevicesChanged() { reconcile(); notify() }
     func backendProcessesChanged() { reconcile(); notify() }
     func backendFormatChanged() {
-        backend.revalidateFormat()  // quiesced: IO stopped, maps rebuilt
-        if backend.snapshot.ioRunning {
-            // AudioDeviceStop failed: the gate is closed; touch nothing until a stop succeeds.
-            quiescePending = true
-            abortTone("io_stop_failed")
-            updateIO()
-            notify()
-            return
-        }
-        let s = backend.snapshot
-        if s.aggregateReady, s.sampleRate > 0, s.sampleRate != engineRate { applyRate(s.sampleRate) }
+        quiescePending = true
         reconcile()
         notify()
     }
@@ -812,11 +816,8 @@ final class EarqdDaemon: AudioBackendDelegate {
             "IOProc callbacks arrive but render nothing for \(fmt(options.watchdogTimeout)) s (invalid buffers: \(st.invalid_buffer_cycles)); revalidating"
         )
         abortTone("io_no_progress")
-        backend.setIO(false)
-        backend.revalidateFormat()
         lastRenderedAt = Date()
-        reconcile()
-        notify()
+        backendFormatChanged()
     }
 
     private func tick() {
@@ -831,7 +832,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         // watchdog (atomic counters published by the C11 IOProc)
         let stats = ioStats(backend.io)
-        if s.ioRunning {
+        if s.ioRunning && s.ioStopError == nil {
             let hb = stats.heartbeat
             if hb != lastBeat {
                 lastBeat = hb; lastBeatAt = now
@@ -894,7 +895,11 @@ final class EarqdDaemon: AudioBackendDelegate {
                 if let n = slotName(i), mtime(n) != slots[i].mtime { loadSlot(i, force: false); notify() }
             }
         }
-        updateIO()
+        if quiescePending || topologyPending {
+            reconcile(); notify()
+        } else {
+            updateIO()
+        }
     }
 
     // MARK: tones
@@ -1280,7 +1285,7 @@ final class EarqdDaemon: AudioBackendDelegate {
 
     /// Accepts a local confirmation for exactly the route instance that was displayed.
     func confirmArming(_ t: RouteArming.Token) throws {
-        guard arming.arm(confirmed: t) else {
+        guard !quiescePending, !topologyPending, arming.arm(confirmed: t) else {
             notify()
             throw EarqError(
                 "route_changed",
@@ -1367,7 +1372,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "headphones": jsonValue(config.headphones),
             "slots": .object(["a": slotJSON(0), "b": slotJSON(1)]),
             "output": .object([
-                "device": opt(config.output.device), "present": .bool(s.outputPresent), "name": opt(s.outputName),
+                "device": opt(s.outputUID), "present": .bool(s.outputPresent), "name": opt(s.outputName),
                 "aggregate": .string(s.aggregateReady ? "ready" : s.aggregateError != nil ? "error" : "absent"),
                 "error": opt(s.aggregateError),
             ]),
@@ -1719,7 +1724,8 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "debug.stall": sim.simulateStall()
         case "debug.badbuffers": sim.setBadBuffers(bool(p["on"]) ?? true)
         case "debug.iofail":
-            sim.setIOFailures(start: try int(p["start"], "start", 0...1_000_000), stop: bool(p["stop"]))
+            sim.setIOFailures(
+                start: try int(p["start"], "start", 0...1_000_000), stop: bool(p["stop"]), destroy: bool(p["destroy"]))
         case "debug.rebuild":
             // The aggregate dies and is rebuilt for the same UID and rate within one event.
             sim.killAggregate()

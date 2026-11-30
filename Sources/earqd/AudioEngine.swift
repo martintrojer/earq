@@ -52,12 +52,12 @@ struct AudioSnapshot: Equatable {
     var tapPIDs: [Int32] = []
     var sourcePresent = false
     var sourceRunningOutput = false
-    /// IO may still be running: true until a stop succeeds (or the aggregate is torn down).
+    /// IO may still be running: true until AudioDeviceStop or AudioDeviceDestroyIOProcID succeeds.
     var ioRunning = false
     /// Last AudioDeviceStart failure (cleared by a successful start); not a format problem.
     var ioStartError: String?
     /// AudioDeviceStop failed: the gate stays closed and nothing that needs quiesced IO
-    /// (layout, engine reset, IOProc replacement) may happen until a stop succeeds.
+    /// (layout, engine reset, IOProc replacement) may happen until quiescence is confirmed.
     var ioStopError: String?
     var sampleRate: Double = 0
     var formatGeneration = 0
@@ -82,10 +82,10 @@ protocol AudioBackend: AnyObject {
     func apps() -> [AppProcess]
     /// Build/tear down the private aggregate for `outputUID` and attach/detach the tap for `tapSource`
     /// (one app or all apps). Topology changes leave IO stopped; the daemon restarts it.
-    func configure(outputUID: String?, tapSource: InputSource?)
+    func configure(outputUID: String?, tapSource: InputSource?) -> Bool
     /// Quiesce on a format-generation change and re-validate. Leaves IO stopped, or does nothing
     /// but close the gate if IO cannot be stopped (`snapshot.ioRunning` stays true).
-    func revalidateFormat()
+    func revalidateFormat() -> Bool
     /// Start/stop the IOProc. A failed start sets `ioStartError`; a failed stop keeps the gate
     /// closed, leaves `ioRunning` true and sets `ioStopError`.
     func setIO(_ on: Bool)
@@ -166,6 +166,21 @@ func validatePCM(_ f: AudioStreamBasicDescription) -> String? {
     }
     if f.mChannelsPerFrame == 0 { return "stream has no channels" }
     return nil
+}
+
+/// Called after attempting stop, with the gate closed. Keep the handle even if stop
+/// succeeded: a failed destroy must be retried before replacing that IOProc.
+func destroyQuiescingIOProc(_ snapshot: inout AudioSnapshot, _ destroy: () -> OSStatus) -> Bool {
+    let status = destroy()
+    guard status == noErr else {
+        if snapshot.ioStopError == nil || !snapshot.ioRunning {
+            snapshot.ioStopError = "AudioDeviceDestroyIOProcID failed: \(CA.err(status))"
+        }
+        return false
+    }
+    snapshot.ioRunning = false
+    snapshot.ioStopError = nil
+    return true
 }
 
 // MARK: - Core Audio backend
@@ -298,21 +313,21 @@ final class CoreAudioBackend: AudioBackend {
 
     // MARK: topology
 
-    func configure(outputUID: String?, tapSource: InputSource?) {
+    func configure(outputUID: String?, tapSource: InputSource?) -> Bool {
         let dev = outputUID.flatMap(deviceID(uid:))
-        snapshot.outputUID = outputUID
-        snapshot.outputPresent = dev != nil
-        snapshot.outputName = dev.flatMap { CA.string($0, kAudioObjectPropertyName) }
-
         let aggregateStale =
             aggregateID != kAudioObjectUnknown
             && (dev == nil || snapshot.aggregateError != nil || outputUID != aggregateOutputUID)
-        if aggregateStale { destroyAggregate() }
+        if aggregateStale && !destroyAggregate() { return false }
+        snapshot.outputUID = outputUID
+        snapshot.outputPresent = dev != nil
+        snapshot.outputName = dev.flatMap { CA.string($0, kAudioObjectPropertyName) }
         if aggregateID == kAudioObjectUnknown, let uid = outputUID, dev != nil { createAggregate(outputUID: uid) }
 
+        guard reconcileTap(tapSource) else { return false }
         snapshot.tapSource = tapSource
         refreshProcessListeners()
-        reconcileTap(tapSource)
+        return true
     }
 
     private var aggregateOutputUID: String?
@@ -366,42 +381,61 @@ final class CoreAudioBackend: AudioBackend {
         validateFormat()
     }
 
-    private func destroyAggregate() {
+    @discardableResult
+    private func destroyAggregate() -> Bool {
+        guard aggregateID != kAudioObjectUnknown else { return true }
         setIO(false)
+        if let p = procID {
+            let id = aggregateID
+            guard destroyQuiescingIOProc(&snapshot, { AudioDeviceDestroyIOProcID(id, p) }) else { return false }
+            procID = nil
+        }
+        // Aggregate destruction is asynchronous, NOT an IOProc quiescence barrier.
+        // Detach the tap and discard maps only after confirmed quiescence.
         detachTapFromAggregate()
         for (a, block) in aggregateListeners {
             var a = a; AudioObjectRemovePropertyListenerBlock(aggregateID, &a, queue, block)
         }
         aggregateListeners.removeAll()
-        if let p = procID { AudioDeviceDestroyIOProcID(aggregateID, p); procID = nil }
-        if aggregateID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregateID) }
+        let status = AudioHardwareDestroyAggregateDevice(aggregateID)
+        if status != noErr && status != kAudioHardwareBadObjectError {
+            snapshot.aggregateError = "AudioHardwareDestroyAggregateDevice failed: \(CA.err(status))"
+            return false
+        }
         aggregateID = AudioObjectID(kAudioObjectUnknown); aggregateOutputUID = nil
-        // Teardown ends any IO, even if the stop above failed; only now may the layout change.
-        snapshot.ioRunning = false; snapshot.ioStopError = nil
         snapshot.aggregateReady = false; snapshot.aggregateError = nil
         snapshot.tapAttached = false; formatValid = false
         clearMaps()
+        return true
     }
 
-    private func reconcileTap(_ source: InputSource?) {
-        guard let source, aggregateID != kAudioObjectUnknown else { destroyTap(); return }
+    private func reconcileTap(_ source: InputSource?) -> Bool {
         let all = processes()
-        let m = matching(source, all)
-        if source != .system && m.isEmpty { destroyTap(); snapshot.tapError = nil; return }
-        // system mode taps everything except our own process object (feedback-loop guard, fail closed)
-        let wantIDs: [AudioObjectID]
-        if source == .system {
-            do { wantIDs = try systemTapExclusion(selfObject: selfProcessObject) } catch {
-                destroyTap(); snapshot.tapError = (error as? EarqError)?.message ?? "\(error)"; return
+        let m = source.map { matching($0, all) } ?? []
+        var wantIDs: [AudioObjectID]?
+        var error: String?
+        if let source, aggregateID != kAudioObjectUnknown {
+            // A system tap must exclude our own process object (feedback guard).
+            if source == .system {
+                do { wantIDs = try systemTapExclusion(selfObject: selfProcessObject) } catch let e {
+                    error = (e as? EarqError)?.message ?? "\(e)"
+                }
+            } else if !m.isEmpty {
+                wantIDs = m.map(\.id).sorted()
             }
-        } else {
-            wantIDs = m.map(\.id).sorted()
         }
-        if tapID != kAudioObjectUnknown && tapProcesses == wantIDs && tapSourceActual == source && snapshot.tapAttached
+        if let wantIDs, tapID != kAudioObjectUnknown, tapProcesses == wantIDs,
+            tapSourceActual == source, snapshot.tapAttached
         {
-            return
+            return true
         }
-        destroyTap()
+        if tapID != kAudioObjectUnknown || wantIDs != nil {
+            setIO(false)
+            guard !snapshot.ioRunning else { return false }
+            destroyTap()
+        }
+        snapshot.tapError = error
+        guard let source, let wantIDs else { return true }
         let desc =
             source == .system
             ? CATapDescription(stereoGlobalTapButExcludeProcesses: wantIDs)
@@ -415,11 +449,12 @@ final class CoreAudioBackend: AudioBackend {
         guard s == noErr, id != kAudioObjectUnknown else {
             snapshot.tapError =
                 "AudioHardwareCreateProcessTap failed: \(CA.err(s)) (system audio recording permission?)";
-            return
+            return true
         }
         tapID = id; tapUUID = uuid.uuidString; tapProcesses = wantIDs; tapSourceActual = source
         snapshot.tapPIDs = source == .system ? [] : m.map(\.pid)
         attachTap()
+        return true
     }
 
     /// Dynamic attach via kAudioAggregateDevicePropertyTapList, then drift compensation on the sub-tap.
@@ -504,11 +539,12 @@ final class CoreAudioBackend: AudioBackend {
         return true
     }
 
-    func revalidateFormat() {
-        guard aggregateID != kAudioObjectUnknown else { return }
+    func revalidateFormat() -> Bool {
+        guard aggregateID != kAudioObjectUnknown else { return true }
         let alive = CA.scalar(aggregateID, kAudioDevicePropertyDeviceIsAlive, UInt32(1)) ?? 0
-        if alive == 0 { destroyAggregate(); return }
+        if alive == 0 || procID == nil { return destroyAggregate() }
         validateFormat()
+        return !snapshot.ioRunning
     }
 
     // MARK: IO
@@ -536,8 +572,7 @@ final class CoreAudioBackend: AudioBackend {
     }
 
     func shutdown() {
-        destroyTap()
-        destroyAggregate()
+        if destroyAggregate() { destroyTap() }
         for (id, block) in processListeners {
             var a = CA.addr(kAudioProcessPropertyIsRunningOutput);
             AudioObjectRemovePropertyListenerBlock(id, &a, queue, block)

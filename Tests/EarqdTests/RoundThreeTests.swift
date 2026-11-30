@@ -70,3 +70,77 @@ struct IOBoundaryEdgeTests {
         #expect(earq_tone_mark_at(f.engine, false, &mark) == EARQ_ERR_INVALID)  // no frame rendered
     }
 }
+
+@Suite("IO quiescence")
+struct IOQuiescenceTests {
+    func playing(_ d: Daemon) throws {
+        try d.setUpPresetA()
+        try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true)])
+        #expect(try d.status()["io"]["running"].bool == true)
+    }
+    func route(_ d: Daemon) throws -> String? { try d.call("tone.status")["route"].string }
+
+    /// A route change while AudioDeviceStop fails: the old aggregate, layout and route stay until a
+    /// stop succeeds, then the change is replayed before IO restarts.
+    @Test func routeChangeWaitsForAStopAndIsReplayed() throws {
+        let d = try Daemon()
+        try playing(d)
+        let gen = try #require(try d.status()["io"]["format_generation"].number)
+        try d.call("debug.iofail", ["stop": .bool(true), "destroy": .bool(true)])
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-speakers")])
+        var s = try d.status()
+        #expect(try route(d) == "sim-dac")  // the route actually built
+        #expect(s["io"]["sample_rate"].number == 48000 && s["io"]["format_generation"].number == gen)
+        #expect(s["io"]["error"].string?.contains("AudioDeviceStop") == true)
+        #expect(s["effective_state"].string == "detached")
+        try d.call("debug.iofail", ["stop": .bool(false), "destroy": .bool(false)])
+        #expect(eventually(5) { (try? route(d)) == "sim-speakers" })
+        #expect(eventually(5) { (try? d.status())?["io"]["running"].bool == true })
+        s = try d.status()
+        #expect(s["io"]["sample_rate"].number == 44100 && s["io"]["error"].isNull)
+        #expect(s["effective_state"].string == "a")
+    }
+
+    /// AudioDeviceDestroyIOProcID is the other quiescence barrier: a teardown proceeds at once.
+    @Test func destroyingTheIOProcQuiescesWhenStopFails() throws {
+        let d = try Daemon()
+        try playing(d)
+        try d.call("debug.iofail", ["stop": .bool(true)])
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-speakers")])
+        #expect(try route(d) == "sim-speakers")
+        let s = try d.status()
+        #expect(s["io"]["sample_rate"].number == 44100 && s["io"]["running"].bool == true)
+    }
+
+    /// With both barriers failing nothing is torn down; once the IOProc can be destroyed the
+    /// pending teardown completes even though stop still fails.
+    @Test func pendingTeardownRetriesTheDestroyBarrier() throws {
+        let d = try Daemon()
+        try playing(d)
+        try d.call("debug.iofail", ["stop": .bool(true), "destroy": .bool(true)])
+        try d.call("debug.device", ["uid": .string("sim-dac"), "present": .bool(false)])
+        #expect(try d.status()["io"]["error"].string?.contains("AudioDeviceStop") == true)
+        try d.call("debug.iofail", ["destroy": .bool(false)])
+        #expect(eventually(5) { (try? d.status())?["output"]["aggregate"].string == "absent" })
+        try d.call("debug.device", ["uid": .string("sim-dac"), "present": .bool(true)])
+        try d.call("debug.iofail", ["stop": .bool(false)])
+        #expect(eventually(5) { (try? d.status())?["io"]["running"].bool == true })
+    }
+
+    /// The no-progress watchdog revalidates through the deferred path: a failed stop is replayed.
+    @Test func noProgressRevalidationIsDeferredUntilAStopSucceeds() throws {
+        let d = try Daemon(env: Daemon.fastWatchdog)
+        try playing(d)
+        let gen = try #require(try d.status()["io"]["format_generation"].number)
+        try d.call("debug.iofail", ["stop": .bool(true), "destroy": .bool(true)])
+        try d.call("debug.badbuffers", ["on": .bool(true)])
+        #expect(eventually(5) { (try? d.status())?["io"]["error"].string?.contains("AudioDeviceStop") == true })
+        #expect(try d.status()["io"]["format_generation"].number == gen)  // nothing rewritten under the IOProc
+        try d.call("debug.badbuffers", ["on": .bool(false)])
+        try d.call("debug.iofail", ["stop": .bool(false), "destroy": .bool(false)])
+        #expect(eventually(5) {
+            guard let io = (try? d.status())?["io"] else { return false }
+            return io["running"].bool == true && (io["format_generation"].number ?? 0) > gen && io["error"].isNull
+        })
+    }
+}
