@@ -24,6 +24,7 @@ typedef struct {
     uint64_t zero_input_cycles;     /* cycles whose captured input was all zeros (TCC heuristic) */
     uint64_t live_input_cycles;     /* cycles with any non-zero captured sample */
     uint64_t invalid_buffer_cycles; /* callbacks whose buffers did not match the validated layout */
+    uint64_t rendered_cycles;       /* callbacks that ran the DSP and wrote output (progress, not arrival) */
 } earq_io_stats;
 
 /* Non-realtime. `engine` must outlive the io object. */

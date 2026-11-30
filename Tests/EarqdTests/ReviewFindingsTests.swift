@@ -143,6 +143,7 @@ struct IOBoundaryTests {
         earq_io_render(f.io, nil, badOut.unsafeMutablePointer)
         #expect(f.floats(badOut[0], 4).allSatisfy { $0 == 0 })
         #expect(f.stats.invalid_buffer_cycles == 3)
+        #expect(f.stats.rendered_cycles == 2)  // bad input still renders (silence in); bad output never does
     }
 
     @Test func monoInputDuplicatesWithItsOwnStride() throws {
@@ -169,7 +170,7 @@ struct IOBoundaryTests {
         #expect(f.floats(out[0], 16).allSatisfy { $0 == 0 })
         let s = f.stats
         #expect(s.heartbeat == 1 && s.live_input_cycles == 0 && s.zero_input_cycles == 0)
-        #expect(s.invalid_buffer_cycles == 0)
+        #expect(s.invalid_buffer_cycles == 0 && s.rendered_cycles == 0)
         var mark = earq_mark()
         #expect(earq_tone_mark_at(f.engine, false, &mark) == EARQ_ERR_INVALID)  // DSP clock never advanced
         earq_io_set_gate(f.io, true)

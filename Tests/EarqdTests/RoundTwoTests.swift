@@ -309,3 +309,20 @@ struct AutoHeadroomTests {
         #expect(try d.status()["slots"]["a"]["preamp_db"].number == 0)
     }
 }
+
+@Suite("output progress watchdog")
+struct OutputProgressTests {
+    @Test func callbacksWithoutRenderedOutputAbortTheToneAndRevalidate() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.fastSweeps(0.1)  // 10 s sweep
+        try d.arm()
+        try d.call("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000)])
+        let gen = try #require(try d.status()["io"]["format_generation"].number)
+        try d.call("debug.badbuffers", ["on": .bool(true)])
+        #expect(eventually(5) { (try? d.call("tone.status"))?["run"]["outcome"].string == "aborted: io_no_progress" })
+        #expect(try #require(try d.status()["io"]["format_generation"].number) > gen)  // revalidated
+        try d.call("debug.badbuffers", ["on": .bool(false)])
+        #expect(try d.status()["io"]["stalled"].bool == false)  // not a heartbeat stall
+    }
+}

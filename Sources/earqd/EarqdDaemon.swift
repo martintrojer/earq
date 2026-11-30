@@ -189,6 +189,8 @@ final class EarqdDaemon: AudioBackendDelegate {
     private var sleeping = false
     private var lastBeat: UInt64 = 0
     private var lastBeatAt = Date()
+    private var lastRendered: UInt64 = 0
+    private var lastRenderedAt = Date()
     private var tcc = TCCState.unknown
     private var zeroSince: Date?
     private var lastLive: UInt64 = 0
@@ -728,7 +730,9 @@ final class EarqdDaemon: AudioBackendDelegate {
         if want != s.ioRunning {
             backend.setIO(want)
             if backend.snapshot.ioRunning {
-                lastBeat = ioStats(backend.io).heartbeat; lastBeatAt = Date()
+                let st = ioStats(backend.io)
+                lastBeat = st.heartbeat; lastBeatAt = Date()
+                lastRendered = st.rendered_cycles; lastRenderedAt = Date()
             }
             log(.debug, "IO \(backend.snapshot.ioRunning ? "started" : "stopped")")
             notify()
@@ -775,6 +779,19 @@ final class EarqdDaemon: AudioBackendDelegate {
         notify()
     }
 
+    private func handleNoProgress(_ st: earq_io_stats) {
+        log(
+            .error,
+            "IOProc callbacks arrive but render nothing for \(fmt(options.watchdogTimeout)) s (invalid buffers: \(st.invalid_buffer_cycles)); revalidating"
+        )
+        abortTone("io_no_progress")
+        backend.setIO(false)
+        backend.revalidateFormat()
+        lastRenderedAt = Date()
+        reconcile()
+        notify()
+    }
+
     private func tick() {
         let now = Date()
         let s = backend.snapshot
@@ -793,6 +810,15 @@ final class EarqdDaemon: AudioBackendDelegate {
                 lastBeat = hb; lastBeatAt = now
             } else if now.timeIntervalSince(lastBeatAt) > options.watchdogTimeout {
                 handleStall()
+            }
+        }
+        // Callbacks that arrive but never render (rejected buffers, gate left closed) are not progress:
+        // a tone would stay pending forever and the heartbeat watchdog never fires.
+        if backend.snapshot.ioRunning {
+            if stats.rendered_cycles != lastRendered {
+                lastRendered = stats.rendered_cycles; lastRenderedAt = now
+            } else if now.timeIntervalSince(lastRenderedAt) > options.watchdogTimeout {
+                handleNoProgress(stats)
             }
         }
         // TCC heuristic: only zeros while the source reports IsRunningOutput == 1
@@ -1662,6 +1688,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "debug.sleep": handleSleep()
         case "debug.wake": handleWake(delay: 0)
         case "debug.stall": sim.simulateStall()
+        case "debug.badbuffers": sim.setBadBuffers(bool(p["on"]) ?? true)
         case "debug.rebuild":
             // The aggregate dies and is rebuilt for the same UID and rate within one event.
             sim.killAggregate()

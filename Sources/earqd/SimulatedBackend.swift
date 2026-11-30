@@ -29,6 +29,7 @@ final class SimulatedBackend: AudioBackend {
     private let lock = NSLock()
     private var stalled = false  // guarded by lock
     private var feedInput = false  // guarded by lock
+    private var badBuffers = false  // guarded by lock: callbacks arrive with a mismatched output layout
     private var rate: Double = 48000  // guarded by lock
     private var framesDue: Double = 0
     private var lastTick: UInt64 = 0
@@ -37,18 +38,21 @@ final class SimulatedBackend: AudioBackend {
     private let chunk = 512
     private let inABL: UnsafeMutableAudioBufferListPointer
     private let outABL: UnsafeMutableAudioBufferListPointer
+    private let badOutABL: UnsafeMutableAudioBufferListPointer
 
     init(engine: OpaquePointer, maxFrames: UInt32) {
         io = makeIO(engine, maxFrames: maxFrames)
         inABL = AudioBufferList.allocate(maximumBuffers: 1)
         outABL = AudioBufferList.allocate(maximumBuffers: 1)
-        for abl in [inABL, outABL] {
+        badOutABL = AudioBufferList.allocate(maximumBuffers: 1)
+        for abl in [inABL, outABL, badOutABL] {
             let bytes = chunk * 2 * MemoryLayout<Float>.size
             abl[0] = AudioBuffer(
                 mNumberChannels: 2, mDataByteSize: UInt32(bytes),
                 mData: UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: 16))
             memset(abl[0].mData, 0, bytes)
         }
+        badOutABL[0].mNumberChannels = 1  // the validated layout is [2]
     }
 
     func start(queue: DispatchQueue) {}
@@ -165,7 +169,7 @@ final class SimulatedBackend: AudioBackend {
     }
 
     private func renderTick() {
-        lock.lock(); let st = stalled, feed = feedInput, sr = rate; lock.unlock()
+        lock.lock(); let st = stalled, feed = feedInput, sr = rate, bad = badBuffers; lock.unlock()
         let now = DispatchTime.now().uptimeNanoseconds
         framesDue += Double(now - lastTick) * sr / 1e9; lastTick = now
         if st { framesDue = 0; return }  // IOProc hang: no heartbeat
@@ -178,7 +182,8 @@ final class SimulatedBackend: AudioBackend {
                 inp[2 * f] = v; inp[2 * f + 1] = v
             }
             if phase > 2 * .pi * 1000 { phase = fmod(phase, 2 * .pi) }
-            earq_io_render(io, UnsafePointer(inABL.unsafePointer), outABL.unsafeMutablePointer)
+            earq_io_render(
+                io, UnsafePointer(inABL.unsafePointer), (bad ? badOutABL : outABL).unsafeMutablePointer)
             framesDue -= Double(chunk)
         }
     }
@@ -191,6 +196,7 @@ final class SimulatedBackend: AudioBackend {
     // MARK: injected events (control queue)
 
     func simulateStall() { lock.lock(); stalled = true; lock.unlock() }
+    func setBadBuffers(_ on: Bool) { lock.lock(); badBuffers = on; lock.unlock() }
     func setDevice(uid: String, present: Bool, rate: Double?, name: String?) {
         if let i = devices.firstIndex(where: { $0.uid == uid }) {
             devices[i].present = present
