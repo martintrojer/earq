@@ -1,0 +1,82 @@
+# Usage Guide
+
+`earq` has two halves: the **menubar app (`earqd.app`)** that you click during daily listening, and the **agent-driven CLI (`earq`)** that your coding agent runs when setting up or tweaking headphones.
+
+---
+
+## 1. First-time setup
+
+1. **Build, sign, and install** following [Building, signing & installing](building.md).
+2. **Set your DAC sample rate:** Open **Audio MIDI Setup**, pick your USB DAC, and set it to **96 kHz** (see [DSP design & tradeoffs](dsp.md) for why 96 kHz is the recommended default).
+3. **Launch `earqd.app`** — it appears in the macOS menubar with no dock icon.
+4. **Pick your output DAC:** Open the menubar → **Output** → select your USB DAC. `earq` requires an explicit output device so headphone EQ never silently applies to laptop speakers or AirPods.
+5. **Grant System Audio Recording permission:** Start a track in **Music**, switch `earq` to **Off** or **Preset A**, and approve the macOS System Audio Recording prompt.
+6. **Verify everything:** Ask your agent to run `earq doctor` and `earq status` (or run them yourself). Both should report your DAC UID, sample rate, and `tcc: "ok"`.
+
+---
+
+## 2. Everyday listening (the menubar)
+
+| Menu item | What it does |
+| --- | --- |
+| **Preset A / Preset B** | Applies the profile assigned to Slot A or Slot B with a clickless 10 ms linear crossfade. |
+| **Off (bypass)** | Flat passthrough on your configured DAC, using the previously active slot's preamp so A ↔ Off comparisons don't jump in volume. |
+| **Detach audio tap** | Releases the Core Audio tap completely so macOS plays Music directly to the system output. |
+| **Slot A / Slot B** | Assign any saved profile to Slot A or B (e.g. compare two headphones, or compare two revisions of one headphone). |
+| **Output** | Choose the target USB DAC. If the DAC is unplugged, `earq` releases the tap so Music isn't silenced, and reattaches when it returns. |
+| **Arm tones for current output** | Local safety confirmation required once per output route before any sweep or audition tone can play. |
+| **Ghosted items** | Live read-only view of sample rate, input source, headroom, and CLI-managed settings (hover any item to see the `earq config` command that changes it). |
+
+**Volume:** Leave your DAC at maximum and control music volume in **Music** (or your hardware headphone amp) as usual.
+
+---
+
+## 3. Tuning a pair of headphones with your agent
+
+Install `skills/earq-setup/SKILL.md` for your agent, put on your headphones, and say:
+
+> *"Set up my headphones with earq."*
+
+The agent drives the CLI while you listen and answer short questions:
+
+1. **Step 1 — Bass from measurement:** The agent searches AutoEq (`earq autoeq search`), lets you pick a measurer, and imports only the bass-region filters (`--up-to 1000`), since headphone bass is consistent from head to head when the seal is good.
+2. **Step 2 — Treble by ear (low-fatigue):**
+   - Click **Arm tones for current output** in the menubar.
+   - The agent runs three short overlapping `1/3`-octave pink-noise chunks (`800–4500`, `3200–11500`, `8500–16000 Hz`). Each stops automatically to silence.
+   - While a chunk plays, tap **`⌃⌥⌘P`** if a sharp peak jumps out, **`⌃⌥⌘D`** if you hear a sudden hole/dip, or **`⌃⌥⌘X`** to stop immediately (these hotkeys are registered only while sweeping; the menubar also has **Mark peak / Mark dip / Stop**).
+   - Ignore broad ear-canal loudness (~3 kHz rise, >12 kHz natural roll-off)—only mark sharp local spikes/holes.
+   - In silence, the agent plays short ~5.5 s **OFF-vs-ON** (or **A-vs-B** bracket) audition bursts that auto-stop to silence so you can dial in the top 2–4 anomalies without ear fatigue.
+   - Play 15–30 s of familiar music between chunks to reset your ears. Optionally run a quick L/R alternating check (`--channel alt-lr`) and reseat the headphones to confirm per-ear differences.
+3. **Step 3 — Tilt:** Play familiar music while the agent applies small shelf-voicing tilt steps (`+` brighter, `-` warmer, with or without excluding the midrange) and compares against Step 2 in Slot B.
+4. **Step 4 — Preference tweaks:** Pick from common taste adjustments (sub-bass, tighter kick drums, soundstage, voice presence, detail, air), compare A vs. B, and optionally lock the finished profile.
+
+---
+
+## 4. Hearing safety during sweeps & auditions
+
+- **Music's volume slider does not attenuate tones.** Tones are generated inside `earqd` and sent directly to your DAC.
+- Tones always start conservatively at **`-45 dBFS`** with a 50 ms fade-in/fade-out and auto-stop by sample count.
+- `earqd` enforces a compiled **`-20 dBFS` post-DSP peak ceiling** that neither the agent nor `config.json` can raise. (Note: dBFS is a digital ceiling, not an SPL guarantee—turn down your hardware amp if using very sensitive headphones or IEMs.)
+- Local tone arming is bound to the current output route and automatically resets on route change, DAC unplug, Mac sleep, or daemon restart.
+
+---
+
+## 5. Profiles, history, and syncing
+
+Profiles live as plain JSON files in `~/Library/Application Support/earq/profiles/<name>.json`.
+
+- **Undo / history:** The agent commits the profiles git repo after each setup step (`"step 1: bass from measurement"`, etc.). Use standard `git log` / `git checkout` in `profiles/` to inspect or revert any stage.
+- **Sync across Macs:** Add a git remote to `~/Library/Application Support/earq/profiles/` and push/pull like any repo.
+- **Import / export:** Use `earq autoeq import <name-or-file-or-url> --name <profile>` to bring in any AutoEq `ParametricEQ.txt`, and `earq profile export <name> --raw` to share it with other tools.
+
+---
+
+## 6. Troubleshooting
+
+| Symptom | Check / fix |
+| --- | --- |
+| `daemon_not_running` from CLI | Launch `earqd.app` (`open /Applications/earqd.app`). |
+| Audio is silent when Preset A or Off is active | Run `earq doctor`. If `tcc` reports denied/zeros while Music is playing, re-enable `earqd` in *System Settings → Privacy & Security → Screen & System Audio Recording* and make sure `earqd.app` is signed with a stable self-signed certificate ([Building & signing](building.md)). |
+| Tone command refused with `armed_required` | Click **Arm tones for current output** in the menubar (required again after sleep, DAC reconnect, or restart). |
+| `config_invalid` on status line | A hand-edit to `~/Library/Application Support/earq/config.json` has invalid JSON or out-of-range values. `earqd` keeps the last good config until you fix or delete the file. |
+| Clipping warning on status line | Lower `preamp_db` in the active profile (or switch `headroom.mode` to `auto`). |

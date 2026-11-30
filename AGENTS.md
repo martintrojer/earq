@@ -11,7 +11,7 @@
 - `Tests/` — `EarqDSPTests`, `EarqCoreTests`, `EarqdTests`, upstream `Fixtures/`.
 - `skills/earq-setup/SKILL.md` — guided 4-step user EQ workflow.
 - `docs/specs/earq.md` — source-of-truth specification.
-- `docs/dsp.md`, `docs/architecture.md`, `docs/building.md` — DSP tradeoffs, architecture invariants, and build/signing guide.
+- `docs/usage.md`, `docs/dsp.md`, `docs/architecture.md`, `docs/building.md` — usage guide, DSP tradeoffs, architecture invariants, and build/signing guide.
 
 ## Commands
 
