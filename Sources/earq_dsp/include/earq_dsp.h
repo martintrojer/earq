@@ -11,7 +11,11 @@
 extern "C" {
 #endif
 
-#define EARQ_MAX_BANDS 64
+/* Per-channel limit (bands with channel BOTH count toward L and R). */
+#define EARQ_MAX_BANDS_PER_CHANNEL 64
+/* Descriptor capacity: room for 64 L-only + 64 R-only bands. Validation enforces
+ * <= 64 effective bands on each of L and R. */
+#define EARQ_MAX_BANDS 128
 
 typedef enum {
     EARQ_BAND_PEAK = 0,
@@ -53,7 +57,8 @@ typedef enum {
     EARQ_ERR_BUSY = 3
 } earq_status;
 
-/* Validate a description (finite gain, 0<q<=bounded, fc<Nyquist, <=64 bands). */
+/* Validate a description (finite gain, 0<q<=bounded, fc<Nyquist, band_count <= 128,
+ * and <= 64 effective bands on each of L and R). */
 earq_status earq_chain_validate(const earq_chain_desc *desc, double sample_rate);
 
 /* Chain lifecycle (non-realtime). */
@@ -103,6 +108,38 @@ bool earq_tone_active(const earq_engine *engine);
 double earq_tone_current_hz(const earq_engine *engine);
 /* Records a mark against the rendered sweep clock; returns raw_hz via out param. */
 earq_status earq_tone_mark(earq_engine *engine, bool is_peak, double *out_raw_hz);
+
+/* Audition burst: OFF-vs-ON (candidate band_a), or bracket A-vs-B (band_a vs band_b),
+ * or locate-only (has_band_a = false). Finite; auto-stops to silence. */
+typedef enum {
+    EARQ_ORDER_AB = 0,
+    EARQ_ORDER_BA = 1,
+    EARQ_ORDER_ABAB = 2
+} earq_audition_order;
+
+typedef enum {
+    EARQ_AUD_CH_BOTH = 0,
+    EARQ_AUD_CH_LEFT = 1,
+    EARQ_AUD_CH_RIGHT = 2,
+    EARQ_AUD_CH_ALT_LR = 3
+} earq_audition_channel;
+
+typedef struct {
+    double at_hz;                 /* center frequency (--at) */
+    bool has_band_a;              /* candidate overlay A (else locate burst) */
+    earq_band band_a;
+    bool has_band_b;              /* --vs: bracket comparison against band_b */
+    earq_band band_b;
+    earq_audition_order order;
+    earq_audition_channel channel;
+    earq_signal signal;           /* SINE or PINK_THIRD */
+    double width_octaves;         /* --width; 0 = fixed tone */
+    double level_dbfs;            /* clamped to the compiled post-DSP ceiling */
+    bool hold_silence;
+} earq_audition_params;
+
+earq_status earq_tone_start_audition(earq_engine *engine, const earq_audition_params *p,
+                                     uint64_t run_id);
 
 /* Peak metering (post-DSP). Reset-on-read. */
 double earq_engine_read_peak(earq_engine *engine); /* linear peak since last read */

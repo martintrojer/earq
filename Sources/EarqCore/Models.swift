@@ -65,27 +65,70 @@ public struct Config: Codable, Equatable, Sendable {
         public var a: String?
         public var b: String?
         public init(a: String? = nil, b: String? = nil) { self.a = a; self.b = b }
+
+        /// Omitted keys fall back to documented defaults.
+        public init(from decoder: Decoder) throws {
+            let d = Self()
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            a = try c.decodeIfPresent(String.self, forKey: .a) ?? d.a
+            b = try c.decodeIfPresent(String.self, forKey: .b) ?? d.b
+        }
     }
     public struct Output: Codable, Equatable, Sendable {
         public var device: String?
         public init(device: String? = nil) { self.device = device }
+
+        /// Omitted keys fall back to documented defaults.
+        public init(from decoder: Decoder) throws {
+            let d = Self()
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            device = try c.decodeIfPresent(String.self, forKey: .device) ?? d.device
+        }
     }
     public struct Input: Codable, Equatable, Sendable {
         public var source: String
         public init(source: String = "com.apple.Music") { self.source = source }
+
+        /// Omitted keys fall back to documented defaults.
+        public init(from decoder: Decoder) throws {
+            let d = Self()
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            source = try c.decodeIfPresent(String.self, forKey: .source) ?? d.source
+        }
     }
     public struct Switch: Codable, Equatable, Sendable {
         public var crossfadeMs: Double
         public init(crossfadeMs: Double = 10) { self.crossfadeMs = crossfadeMs }
         enum CodingKeys: String, CodingKey { case crossfadeMs = "crossfade_ms" }
+
+        /// Omitted keys fall back to documented defaults.
+        public init(from decoder: Decoder) throws {
+            let d = Self()
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            crossfadeMs = try c.decodeIfPresent(Double.self, forKey: .crossfadeMs) ?? d.crossfadeMs
+        }
     }
     public struct Headroom: Codable, Equatable, Sendable {
         public var mode: HeadroomMode
         public init(mode: HeadroomMode = .profile) { self.mode = mode }
+
+        /// Omitted keys fall back to documented defaults.
+        public init(from decoder: Decoder) throws {
+            let d = Self()
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            mode = try c.decodeIfPresent(HeadroomMode.self, forKey: .mode) ?? d.mode
+        }
     }
     public struct Profiles: Codable, Equatable, Sendable {
         public var dir: String
         public init(dir: String = "~/Library/Application Support/earq/profiles") { self.dir = dir }
+
+        /// Omitted keys fall back to documented defaults.
+        public init(from decoder: Decoder) throws {
+            let d = Self()
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            dir = try c.decodeIfPresent(String.self, forKey: .dir) ?? d.dir
+        }
     }
     public struct AutoEq: Codable, Equatable, Sendable {
         public var source: String
@@ -101,6 +144,16 @@ public struct Config: Codable, Equatable, Sendable {
         enum CodingKeys: String, CodingKey {
             case source, measurers
             case formFactor = "form_factor", cacheDir = "cache_dir"
+        }
+
+        /// Omitted keys fall back to documented defaults.
+        public init(from decoder: Decoder) throws {
+            let d = Self()
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            source = try c.decodeIfPresent(String.self, forKey: .source) ?? d.source
+            measurers = try c.decodeIfPresent([String].self, forKey: .measurers) ?? d.measurers
+            formFactor = try c.decodeIfPresent(String.self, forKey: .formFactor) ?? d.formFactor
+            cacheDir = try c.decodeIfPresent(String.self, forKey: .cacheDir) ?? d.cacheDir
         }
     }
     public struct Sweep: Codable, Equatable, Sendable {
@@ -127,10 +180,31 @@ public struct Config: Codable, Equatable, Sendable {
             case auditionWidthOctaves = "audition_width_octaves", levelDbfs = "level_dbfs"
             case peakHotkey = "peak_hotkey", dipHotkey = "dip_hotkey", stopHotkey = "stop_hotkey"
         }
+
+        /// Omitted keys fall back to documented defaults.
+        public init(from decoder: Decoder) throws {
+            let d = Self()
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            signal = try c.decodeIfPresent(String.self, forKey: .signal) ?? d.signal
+            octavesPerSecond = try c.decodeIfPresent(Double.self, forKey: .octavesPerSecond) ?? d.octavesPerSecond
+            reactionMs = try c.decodeIfPresent(Double.self, forKey: .reactionMs) ?? d.reactionMs
+            auditionWidthOctaves = try c.decodeIfPresent(Double.self, forKey: .auditionWidthOctaves) ?? d.auditionWidthOctaves
+            levelDbfs = try c.decodeIfPresent(Double.self, forKey: .levelDbfs) ?? d.levelDbfs
+            peakHotkey = try c.decodeIfPresent(String.self, forKey: .peakHotkey) ?? d.peakHotkey
+            dipHotkey = try c.decodeIfPresent(String.self, forKey: .dipHotkey) ?? d.dipHotkey
+            stopHotkey = try c.decodeIfPresent(String.self, forKey: .stopHotkey) ?? d.stopHotkey
+        }
     }
     public struct Log: Codable, Equatable, Sendable {
         public var level: String
         public init(level: String = "info") { self.level = level }
+
+        /// Omitted keys fall back to documented defaults.
+        public init(from decoder: Decoder) throws {
+            let d = Self()
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            level = try c.decodeIfPresent(String.self, forKey: .level) ?? d.level
+        }
     }
 
     public var state: EarqState
@@ -163,17 +237,17 @@ public struct Config: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let d = Config()
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        state = try c.decodeIfPresent(EarqState.self, forKey: .state) ?? d.state
-        slots = try c.decodeIfPresent(Slots.self, forKey: .slots) ?? d.slots
-        output = try c.decodeIfPresent(Output.self, forKey: .output) ?? d.output
-        input = try c.decodeIfPresent(Input.self, forKey: .input) ?? d.input
+            state = try c.decodeIfPresent(EarqState.self, forKey: .state) ?? d.state
+            slots = try c.decodeIfPresent(Slots.self, forKey: .slots) ?? d.slots
+            output = try c.decodeIfPresent(Output.self, forKey: .output) ?? d.output
+            input = try c.decodeIfPresent(Input.self, forKey: .input) ?? d.input
         `switch` = try c.decodeIfPresent(Switch.self, forKey: .switch) ?? d.switch
-        headroom = try c.decodeIfPresent(Headroom.self, forKey: .headroom) ?? d.headroom
-        profiles = try c.decodeIfPresent(Profiles.self, forKey: .profiles) ?? d.profiles
-        autoeq = try c.decodeIfPresent(AutoEq.self, forKey: .autoeq) ?? d.autoeq
-        sweep = try c.decodeIfPresent(Sweep.self, forKey: .sweep) ?? d.sweep
-        log = try c.decodeIfPresent(Log.self, forKey: .log) ?? d.log
-        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
+            headroom = try c.decodeIfPresent(Headroom.self, forKey: .headroom) ?? d.headroom
+            profiles = try c.decodeIfPresent(Profiles.self, forKey: .profiles) ?? d.profiles
+            autoeq = try c.decodeIfPresent(AutoEq.self, forKey: .autoeq) ?? d.autoeq
+            sweep = try c.decodeIfPresent(Sweep.self, forKey: .sweep) ?? d.sweep
+            log = try c.decodeIfPresent(Log.self, forKey: .log) ?? d.log
+            launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
     }
 }
 

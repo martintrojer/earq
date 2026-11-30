@@ -39,3 +39,15 @@ import Foundation
         #expect(t.split(separator: "\n").filter { $0.hasPrefix("Filter") }.count == 10)
     }
 }
+
+@Test func partialNestedConfigUsesDefaults() throws {
+    let c = try JSONDecoder().decode(Config.self, from: Data(#"{"sweep":{"level_dbfs":-50},"autoeq":{"form_factor":"over-ear"},"switch":{},"slots":{"a":"arya"}}"#.utf8))
+    #expect(c.sweep.levelDbfs == -50)
+    #expect(c.sweep.signal == "pink-third")
+    #expect(c.sweep.octavesPerSecond == 0.12)
+    #expect(c.sweep.stopHotkey == "ctrl+opt+cmd+x")
+    #expect(c.autoeq.formFactor == "over-ear")
+    #expect(c.autoeq.cacheDir == "~/Library/Application Support/earq/autoeq-cache")
+    #expect(c.switch.crossfadeMs == 10)
+    #expect(c.slots.a == "arya" && c.slots.b == nil)
+}

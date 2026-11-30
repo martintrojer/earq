@@ -9,6 +9,13 @@ struct earq_engine { double sample_rate; uint32_t max_frames; };
 
 earq_status earq_chain_validate(const earq_chain_desc *desc, double sample_rate) {
     if (!desc || !(sample_rate > 0) || desc->band_count > EARQ_MAX_BANDS) return EARQ_ERR_INVALID;
+    uint32_t l = 0, r = 0;
+    for (uint32_t i = 0; i < desc->band_count; i++) {
+        if (!desc->bands[i].enabled) continue;
+        if (desc->bands[i].channel != EARQ_CH_RIGHT) l++;
+        if (desc->bands[i].channel != EARQ_CH_LEFT) r++;
+    }
+    if (l > EARQ_MAX_BANDS_PER_CHANNEL || r > EARQ_MAX_BANDS_PER_CHANNEL) return EARQ_ERR_INVALID;
     return EARQ_OK;
 }
 earq_chain *earq_chain_create(const earq_chain_desc *desc, double sample_rate) {
@@ -46,6 +53,9 @@ void earq_engine_render(earq_engine *engine, const float *in_l, const float *in_
     }
 }
 earq_status earq_tone_start_sweep(earq_engine *e, const earq_sweep_params *p, uint64_t id) {
+    (void)e; (void)p; (void)id; return EARQ_ERR_NOT_IMPLEMENTED;
+}
+earq_status earq_tone_start_audition(earq_engine *e, const earq_audition_params *p, uint64_t id) {
     (void)e; (void)p; (void)id; return EARQ_ERR_NOT_IMPLEMENTED;
 }
 earq_status earq_tone_stop(earq_engine *e) { (void)e; return EARQ_OK; }
