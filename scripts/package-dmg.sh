@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Package build/earqd.app (with the bundled earq CLI and built-in skill), earq, and install.sh into a .dmg.
-# Usage: scripts/package-dmg.sh [version]   (default: 0.1.0)
+# Usage: scripts/package-dmg.sh [version]   (default: version from Sources/EarqCore/Version.swift)
 set -euo pipefail
 
-VERSION="${1:-0.1.0}"
-ARCH="$(uname -m)"
 cd "$(dirname "$0")/.."
+VERSION="${1:-$(sed -n 's/.*current = "\(.*\)".*/\1/p' Sources/EarqCore/Version.swift)}"
+ARCH="$(uname -m)"
 
 if [ ! -d "build/earqd.app" ] || [ ! -f "build/earq" ]; then
   ./scripts/bundle-earqd.sh release

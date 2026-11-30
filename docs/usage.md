@@ -8,7 +8,7 @@ Every ear is different, so earq personalizes twice: it finds **your** EQ for eac
 
 ## 1. First-time setup
 
-1. **Install from the prebuilt DMG** (recommended): download `earq-<version>-macos-arm64.dmg` from GitHub Releases, double-click it, and drag **`earqd.app`** to **Applications**. Then open the macOS **Terminal** app (`⌘ Space` → type `Terminal` → press Return) and run:
+1. **Install from the prebuilt DMG** (recommended): download `earq-<version>-macos-<arch>.dmg` from GitHub Releases, double-click it, and drag **`earqd.app`** to **Applications**. Then open the macOS **Terminal** app (`⌘ Space` → type `Terminal` → press Return) and run:
    ```bash
    bash /Volumes/earq*/install.sh
    ```
@@ -17,7 +17,7 @@ Every ear is different, so earq personalizes twice: it finds **your** EQ for eac
 3. **Launch `earqd.app`** — it appears in the macOS menubar with no dock icon.
 4. **Pick your output DAC:** Open the menubar → **Output** → select your USB DAC. `earq` requires an explicit output device so headphone EQ never silently applies to laptop speakers or AirPods.
 5. **Grant System Audio Recording permission:** Start a track in **Music**, switch `earq` to **Off** or **Preset A**, and approve the macOS System Audio Recording prompt. *(Note: after upgrading an ad-hoc signed release, you may need to re-toggle `earqd` in System Settings → Privacy & Security → Screen & System Audio Recording.)*
-6. **Verify everything:** Ask your agent to run `earq doctor` and `earq status` (or run them yourself). Both should report your DAC UID, sample rate, and `tcc: "ok"`.
+6. **Verify everything:** Ask your agent to run `earq doctor` and `earq status` (or run them yourself). Both should report your DAC UID, sample rate, and `tcc: "granted"`.
 
 ---
 
@@ -48,7 +48,7 @@ The agent drives the CLI while you listen and answer short questions:
 
 1. **Step 1 — Bass from measurement:** The agent searches AutoEq (`earq autoeq search`), lets you pick a measurer, and imports only the bass-region filters (`--up-to 1000`), since headphone bass is consistent from head to head when the seal is good.
 2. **Step 2 — Treble by ear (low-fatigue):**
-   - Click **Arm tones for current output** in the menubar.
+   - Click **Allow Test Tones on …** in the menubar.
    - The agent runs three short overlapping `1/3`-octave pink-noise chunks (`800–4500`, `3200–11500`, `8500–16000 Hz`). Each stops automatically to silence.
    - Before each sweep the agent tells you what you'll hear and what a peak (a harsh, whistly or ringing edge poking out of the hiss) or a dip (the hiss briefly thinning or going hollow) sounds like.
    - Press **⌘'** (Command + apostrophe) the moment something sticks out, then just tell the agent "peak" or "dip". It is the only hotkey, it works whichever app is in front, and it exists only while a sweep plays (the menubar also has **Stop**). The agent rehearses it once with a short tone before the first scan. If it doesn't work, turn off **Secure Keyboard Entry** in your terminal's menu, or use the menubar Stop.
@@ -92,6 +92,6 @@ Profiles live as plain JSON files grouped by headphone in `~/Library/Application
 | --- | --- |
 | `daemon_not_running` from CLI | Launch `earqd.app` (`open /Applications/earqd.app`). |
 | Audio is silent when Preset A or Off is active | Run `earq doctor`. If `tcc` reports denied/zeros while Music is playing, re-enable `earqd` in *System Settings → Privacy & Security → Screen & System Audio Recording* and make sure `earqd.app` is signed with a stable self-signed certificate ([Building & signing](building.md)). |
-| Tone command refused with `armed_required` | Click **Arm tones for current output** in the menubar (required again after sleep, DAC reconnect, or restart). |
+| Tone command refused with `not_armed` | Click **Allow Test Tones on …** in the menubar (required again after sleep, DAC reconnect, or restart). |
 | `config_invalid` on status line | A hand-edit to `~/Library/Application Support/earq/config.json` has invalid JSON or out-of-range values. `earqd` keeps the last good config until you fix or delete the file. |
 | Clipping warning on status line | Lower `preamp_db` in the active profile (or switch `headroom.mode` to `auto`). |
