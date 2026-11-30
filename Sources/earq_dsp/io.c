@@ -184,7 +184,12 @@ OSStatus earq_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioB
     (void)now;
     (void)in_time;
     (void)out_time;
-    if (client) earq_io_render((earq_io *)client, in, out);
+    if (client) {
+        earq_io_render((earq_io *)client, in, out);
+    } else if (out) { /* no boundary to render through: silence, never stale buffer contents */
+        for (uint32_t b = 0; b < out->mNumberBuffers; ++b)
+            if (out->mBuffers[b].mData) memset(out->mBuffers[b].mData, 0, out->mBuffers[b].mDataByteSize);
+    }
     return 0;
 }
 #endif
