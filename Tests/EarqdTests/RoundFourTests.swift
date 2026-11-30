@@ -334,3 +334,32 @@ private func quizDone() -> [Trial] {
         }
     }
 }
+
+@Suite("listener apply on the live daemon")
+struct ListenerApplyLiveTests {
+    @Test func everyAppliedSettingReadsBackThroughIPC() throws {
+        let d = try Daemon()
+        // three precise sine hits at 0.06 oct/s, stopped 0.7 s after the onset
+        let trials = (0..<3).map { i -> Trial in
+            let onset = 2000 / pow(2, Trial.spreadOctaves(signal: .sine, q: 8))
+            return Trial(
+                runId: "s\(i)", date: "", headphone: nil, profile: nil, signal: .sine, pulse: true, ops: 0.06,
+                fault: .band(fcHz: 2000, gainDb: 9, q: 8), fromHz: 1000, toHz: 4000, detected: true,
+                stopHz: onset * pow(2, 0.06 * 0.7), reactionMs: nil)
+        }
+        try ListenerStore(url: d.paths.listenerURL).update { $0.trials = trials }
+        let applied = d.cli(["listener", "apply"])["applied"]
+        let want: [String: JSONValue] = [
+            "sweep.reaction_ms": .number(700), "sweep.signal": .string("sine"), "sweep.pulse": .bool(true),
+            "sweep.octaves_per_second": .number(0.06),
+        ]
+        #expect(applied == .object(want))
+        for (k, v) in want {
+            #expect(try d.call("config", ["key": .string(k)])["value"] == v, "\(k)")
+        }
+        try d.restart()  // persisted, not just held in memory
+        for (k, v) in want {
+            #expect(try d.call("config", ["key": .string(k)])["value"] == v, "\(k)")
+        }
+    }
+}
