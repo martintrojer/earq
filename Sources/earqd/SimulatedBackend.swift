@@ -1,0 +1,187 @@
+import AudioToolbox
+import EarqCore
+import Foundation
+
+/// In-process stand-in for Core Audio (`earqd --simulate`). It renders through the same
+/// `earqdRender` path at real-time pace on its own thread, so tone timing, marks, idle gating,
+/// the watchdog and the TCC heuristic all behave as with a live DAC. Hot-plug, process
+/// launch/playback, rate changes, sleep and stalls are injected via `debug.*` IPC methods.
+final class SimulatedBackend: AudioBackend {
+    struct Device { var uid: String; var name: String; var rate: Double; var present: Bool }
+    struct App { var bundleID: String; var name: String; var pid: Int32; var present: Bool; var runningOutput: Bool }
+
+    weak var delegate: AudioBackendDelegate?
+    let context: UnsafeMutablePointer<IOContext>
+    private(set) var snapshot = AudioSnapshot()
+
+    var devices: [Device] = [
+        Device(uid: "sim-dac", name: "Simulated USB DAC", rate: 48000, present: true),
+        Device(uid: "sim-speakers", name: "Simulated Speakers", rate: 44100, present: true),
+    ]
+    var appList: [App] = [App(bundleID: "com.apple.Music", name: "Music", pid: 90001, present: true, runningOutput: false)]
+
+    private let renderQueue = DispatchQueue(label: "earqd.sim.io", qos: .userInteractive)
+    private var timer: DispatchSourceTimer?
+    private let lock = NSLock()
+    private var stalled = false          // guarded by lock
+    private var feedInput = false        // guarded by lock
+    private var rate: Double = 48000     // guarded by lock
+    private var framesDue: Double = 0
+    private var lastTick: UInt64 = 0
+    private var phase: Double = 0
+    var tccDenied = false
+    private let chunk = 512
+    private let inABL: UnsafeMutableAudioBufferListPointer
+    private let outABL: UnsafeMutableAudioBufferListPointer
+
+    init(maxFrames: UInt32) {
+        context = IOContext.allocate(maxFrames: maxFrames)
+        inABL = AudioBufferList.allocate(maximumBuffers: 1)
+        outABL = AudioBufferList.allocate(maximumBuffers: 1)
+        for abl in [inABL, outABL] {
+            let bytes = chunk * 2 * MemoryLayout<Float>.size
+            abl[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(bytes),
+                                 mData: UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: 16))
+            memset(abl[0].mData, 0, bytes)
+        }
+    }
+
+    func start(queue: DispatchQueue) {}
+
+    func outputDevices() -> [OutputDevice] {
+        devices.filter(\.present).map { OutputDevice(uid: $0.uid, name: $0.name, rate: $0.rate) }
+    }
+    func apps() -> [AppProcess] {
+        appList.filter(\.present).map { AppProcess(bundleID: $0.bundleID, name: $0.name, pid: $0.pid, runningOutput: $0.runningOutput) }
+    }
+
+    func configure(outputUID: String?, tapSource: String?) {
+        let dev = devices.first { $0.uid == outputUID && $0.present }
+        snapshot.outputUID = outputUID
+        snapshot.outputPresent = dev != nil
+        snapshot.outputName = dev?.name
+        if snapshot.aggregateReady && (dev == nil || aggregateUID != outputUID || snapshot.sampleRate != dev?.rate) {
+            setIO(false)
+            snapshot.aggregateReady = false; snapshot.tapAttached = false; aggregateUID = nil
+            clearMaps()
+        }
+        if !snapshot.aggregateReady, let dev {
+            snapshot.aggregateReady = true; aggregateUID = dev.uid
+            snapshot.sampleRate = dev.rate
+            lock.lock(); rate = dev.rate; lock.unlock()
+            snapshot.formatGeneration += 1
+        }
+        snapshot.tapSource = tapSource
+        let m = tapSource.map(matching) ?? []
+        snapshot.sourcePresent = tapSource == "system" || !m.isEmpty
+        snapshot.sourceRunningOutput = m.contains { $0.runningOutput }
+        let attach = snapshot.aggregateReady && tapSource != nil && snapshot.sourcePresent
+        if attach != snapshot.tapAttached || (attach && snapshot.tapPIDs != m.map(\.pid)) {
+            setIO(false)
+            snapshot.tapAttached = attach
+            snapshot.tapPIDs = attach && tapSource != "system" ? m.map(\.pid) : []
+        }
+        if snapshot.aggregateReady { mapChannels() }
+        updateFeed()
+    }
+
+    private var aggregateUID: String?
+
+    private func matching(_ source: String) -> [App] {
+        appList.filter { $0.present && (source == "system" || $0.bundleID == source) }
+    }
+
+    private func clearMaps() {
+        context.pointee.gate = 1
+        context.pointee.inL = ChannelMap(); context.pointee.inR = ChannelMap()
+        context.pointee.outL = ChannelMap(); context.pointee.outR = ChannelMap()
+    }
+
+    private func mapChannels() {
+        let running = snapshot.ioRunning
+        if running { setIO(false) }
+        (context.pointee.outL, context.pointee.outR) = channelMaps(layout: [2])
+        (context.pointee.inL, context.pointee.inR) = snapshot.tapAttached ? channelMaps(layout: [2]) : (ChannelMap(), ChannelMap())
+        if running { setIO(true) }
+    }
+
+    private func updateFeed() {
+        lock.lock(); feedInput = snapshot.tapAttached && snapshot.sourceRunningOutput && !tccDenied; lock.unlock()
+    }
+
+    func revalidateFormat() {
+        setIO(false)
+        clearMaps()
+        guard snapshot.aggregateReady, let d = devices.first(where: { $0.uid == aggregateUID && $0.present }) else {
+            snapshot.aggregateReady = false; snapshot.tapAttached = false; return
+        }
+        snapshot.sampleRate = d.rate
+        lock.lock(); rate = d.rate; lock.unlock()
+        snapshot.formatGeneration += 1
+        mapChannels()
+    }
+
+    func setIO(_ on: Bool) {
+        if on && !snapshot.ioRunning && snapshot.aggregateReady {
+            lock.lock(); stalled = false; lock.unlock()
+            context.pointee.gate = 0
+            snapshot.ioRunning = true
+            lastTick = DispatchTime.now().uptimeNanoseconds; framesDue = 0
+            let t = DispatchSource.makeTimerSource(queue: renderQueue)
+            t.schedule(deadline: .now(), repeating: .milliseconds(5))
+            t.setEventHandler { [weak self] in self?.renderTick() }
+            timer = t; t.resume()
+        } else if !on && snapshot.ioRunning {
+            context.pointee.gate = 1
+            timer?.cancel(); timer = nil
+            renderQueue.sync {}   // quiesce: no render in flight after this returns
+            snapshot.ioRunning = false
+        }
+    }
+
+    private func renderTick() {
+        lock.lock(); let st = stalled, feed = feedInput, sr = rate; lock.unlock()
+        let now = DispatchTime.now().uptimeNanoseconds
+        framesDue += Double(now - lastTick) * sr / 1e9; lastTick = now
+        if st { framesDue = 0; return }   // IOProc hang: no heartbeat
+        framesDue = min(framesDue, sr)     // never try to catch up more than 1 s
+        while framesDue >= Double(chunk) {
+            let inp = inABL[0].mData!.assumingMemoryBound(to: Float.self)
+            for f in 0..<chunk {
+                let v = feed ? Float(0.01 * sin(phase)) : 0
+                phase += 2 * .pi * 440 / sr
+                inp[2 * f] = v; inp[2 * f + 1] = v
+            }
+            if phase > 2 * .pi * 1000 { phase = fmod(phase, 2 * .pi) }
+            earqdRender(context, UnsafePointer(inABL.unsafePointer), outABL.unsafeMutablePointer)
+            framesDue -= Double(chunk)
+        }
+    }
+
+    func shutdown() {
+        setIO(false)
+        snapshot = AudioSnapshot()
+    }
+
+    // MARK: injected events (control queue)
+
+    func simulateStall() { lock.lock(); stalled = true; lock.unlock() }
+    func setDevice(uid: String, present: Bool, rate: Double?, name: String?) {
+        if let i = devices.firstIndex(where: { $0.uid == uid }) {
+            devices[i].present = present
+            if let rate { devices[i].rate = rate }
+            if let name { devices[i].name = name }
+        } else {
+            devices.append(Device(uid: uid, name: name ?? uid, rate: rate ?? 48000, present: present))
+        }
+    }
+    func setApp(bundleID: String, present: Bool, runningOutput: Bool) {
+        if let i = appList.firstIndex(where: { $0.bundleID == bundleID }) {
+            appList[i].present = present; appList[i].runningOutput = runningOutput
+        } else {
+            appList.append(App(bundleID: bundleID, name: bundleID, pid: Int32(90001 + appList.count),
+                               present: present, runningOutput: runningOutput))
+        }
+    }
+    func setTCC(denied: Bool) { tccDenied = denied; updateFeed() }
+}

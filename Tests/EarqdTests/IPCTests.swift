@@ -1,0 +1,261 @@
+import Darwin
+import Foundation
+import Testing
+@testable import EarqCore
+
+@Suite("earqd IPC round-trips")
+struct IPCTests {
+    @Test func statusReportsDesiredEffectiveAndDoctorContract() throws {
+        let d = try Daemon()
+        let s = try d.status()
+        #expect(s["desired_state"].string == "detached")
+        #expect(s["effective_state"].string == "detached")
+        #expect(["enabled", "requiresApproval", "notRegistered", "notFound"].contains(s["smappservice"].string ?? ""))
+        #expect(["granted", "denied", "unknown"].contains(s["tcc"].string ?? ""))
+        #expect(s["mode"]["simulated"].bool == true && s["mode"]["headless"].bool == true)
+        #expect(s["config"]["input"]["source"].string == "com.apple.Music")
+        #expect(s["tone"]["status"].string == "armed_required")
+        #expect(s["io"]["running"].bool == false)
+        // first start writes the default config atomically
+        #expect(FileManager.default.fileExists(atPath: d.paths.configURL.path))
+    }
+
+    @Test func devicesListsOutputsAndApps() throws {
+        let d = try Daemon()
+        let v = try d.call("devices")
+        let outs = v["outputs"].array
+        #expect(outs.contains { $0["uid"].string == "sim-dac" && $0["rate"].number == 48000 && $0["name"].string != nil })
+        #expect(v["apps"].array.contains { $0["bundle_id"].string == "com.apple.Music" })
+    }
+
+    @Test func configGetSetPersistsAtomically() throws {
+        let d = try Daemon()
+        let all = try d.call("config")
+        #expect(all["switch"]["crossfade_ms"].number == 10)
+        #expect(try d.call("config", ["key": .string("sweep.level_dbfs")])["value"].number == -45)
+
+        let r = try d.call("config", ["key": .string("switch.crossfade_ms"), "value": .number(25)])
+        #expect(r["saved"].bool == true && r["value"].number == 25)
+        let disk = try EarqPaths(supportDir: d.dir).loadConfig()
+        #expect(disk.switch.crossfadeMs == 25)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: d.dir.path).filter { $0.contains(".tmp-") }
+        #expect(leftovers.isEmpty)
+
+        // config.get / config.set aliases
+        try d.call("config.set", ["key": .string("log.level"), "value": .string("debug")])
+        #expect(try d.call("config.get", ["key": .string("log.level")])["value"].string == "debug")
+
+        // CLI passes JSON-decoded values: a numeric-looking device UID is coerced back to a string
+        try d.call("config", ["key": .string("output.device"), "value": .number(123)])
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().output.device == "123")
+        try d.call("config", ["key": .string("output.device"), "value": .null])
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().output.device == nil)
+
+        #expect(d.error("config", ["key": .string("nope.key"), "value": .number(1)]) == "unknown_key")
+        #expect(d.error("config", ["key": .string("sweep.signal"), "value": .string("square")]) == "invalid_value")
+        #expect(d.error("config", ["key": .string("sweep.peak_hotkey"), "value": .string("ctrl+")]) == "invalid_value")
+        #expect(d.error("config", ["key": .string("switch.crossfade_ms"), "value": .string("fast")]) == "invalid_value")
+        #expect(d.error("config", ["key": .string("input.source"), "value": .null]) == "invalid_value")
+        // rejected writes leave disk untouched
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().sweep.signal == "pink-third")
+    }
+
+    @Test func useAndSlots() throws {
+        let d = try Daemon()
+        #expect(d.error("use", ["state": .string("a")]) == "no_slot")
+        #expect(d.error("use", ["state": .string("z")]) == "usage")
+        #expect(d.error("slots", ["a": .string("missing")]) == "profile_not_found")
+        let rev = try d.profile("arya")
+        let r = try d.call("slots", ["a": .string("arya")])
+        #expect(r["slots"]["a"].string == "arya")
+        #expect(r["loaded"]["a"]["rev"].string == rev && r["loaded"]["a"]["loaded"].bool == true)
+
+        // desired a, but no output device: effective stays detached and says why
+        let u = try d.call("use", ["state": .string("a")])
+        #expect(u["desired_state"].string == "a" && u["effective_state"].string == "detached")
+        #expect(u["state_reason"].string?.contains("output.device") == true)
+
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-dac")])
+        let s = try d.status()
+        #expect(s["effective_state"].string == "a")
+        #expect(s["input"]["tap"].string == "attached")
+        #expect(s["slots"]["a"]["name"].string == "arya")
+
+        #expect(try d.call("use", ["state": .string("off")])["effective_state"].string == "off")
+        #expect(try d.call("use", ["state": .string("detached")])["effective_state"].string == "detached")
+        #expect(try d.status()["input"]["tap"].string == "detached")
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().state == .detached)
+
+        // clearing a slot
+        try d.call("slots", ["a": .string("")])
+        #expect(try d.status()["slots"]["a"]["name"].isNull)
+    }
+
+    @Test func profileReloadReportsActive() throws {
+        let d = try Daemon()
+        try d.setUpPresetA("p1")
+        let rev2 = try d.profile("p1", gain: -6)
+        let r = try d.call("profile.reload", ["name": .string("p1"), "rev": .string(rev2)])
+        #expect(r["active"].bool == true)
+        #expect(r["rev"].string == rev2)
+
+        try d.profile("other")
+        let o = try d.call("profile.reload", ["name": .string("other"), "rev": .string("x")])
+        #expect(o["active"].bool == false && o["reason"].string?.contains("not assigned") == true)
+
+        // assigned to B but A is playing: saved, not active
+        try d.call("slots", ["b": .string("other")])
+        let b = try d.call("profile.reload", ["name": .string("other")])
+        #expect(b["active"].bool == false && b["slots"].array == [.string("b")])
+
+        // stale rev
+        let stale = try d.call("profile.reload", ["name": .string("p1"), "rev": .string("deadbeef")])
+        #expect(stale["active"].bool == false)
+    }
+
+    @Test func toneRequiresLocalArming() throws {
+        let d = try Daemon()
+        let sweep: [String: JSONValue] = ["from_hz": .number(1000), "to_hz": .number(2000)]
+        #expect(d.error("tone.sweep", sweep) == "no_output")
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-dac")])
+        #expect(d.error("tone.sweep", sweep) == "not_armed")
+        #expect(d.error("tone.audition", ["at_hz": .number(3000)]) == "not_armed")
+        #expect(try d.call("tone.status")["status"].string == "armed_required")
+        // arming is local-only: there is no agent-facing arm method
+        #expect(d.error("tone.arm") == "unknown_method")
+        try d.arm()
+        #expect(try d.call("tone.status")["status"].string == "idle")
+        #expect(try d.call("tone.status")["armed"].bool == true)
+    }
+
+    @Test func armedSweepMarkStopStatus() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.fastSweeps(0.5)       // 1 kHz → 2 kHz in 2 s
+        try d.arm()
+        let r = try d.call("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "level_dbfs": .number(-5)])
+        #expect(r["status"].string == "running")
+        #expect(r["level_dbfs"].number == -20)        // post-DSP ceiling is not agent-overridable
+        let run = try #require(r["run_id"].string)
+        #expect(try d.status()["io"]["running"].bool == true)
+
+        #expect(eventually { (try? d.call("tone.status"))?["current_hz"].number ?? 0 > 1000 })
+        let st = try d.call("tone.status")
+        #expect(st["status"].string == "running" && st["run_id"].string == run)
+
+        let m = try d.call("tone.mark", ["kind": .string("peak")])
+        let raw = try #require(m["raw_hz"].number), adj = try #require(m["adjusted_hz"].number)
+        #expect(raw >= 1000 && raw <= 2000)
+        #expect(adj <= raw && adj >= 1000)              // reaction-delay correction on an upward sweep
+        #expect(m["run_id"].string == run && m["kind"].string == "peak")
+        try d.call("tone.mark", ["kind": .string("dip")])
+        #expect(d.error("tone.mark", ["kind": .string("bump")]) == "usage")
+
+        let stop = try d.call("tone.stop")
+        #expect(stop["stopped"].bool == true && stop["run_id"].string == run)
+        let after = try d.call("tone.status")
+        #expect(after["status"].string == "idle")
+        #expect(after["run"]["outcome"].string == "stopped")
+        #expect(after["marks"].array.count == 2)
+        #expect(d.error("tone.mark", ["kind": .string("peak")]) == "no_active_sweep")
+    }
+
+    @Test func auditionRunsAndAutoStops() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        // locate burst with --wait: 2.5 s, then silence
+        let w = try d.client.call("tone.audition", ["at_hz": .number(3000), "signal": .string("sine"), "wait": .bool(true)], timeout: 30)
+        #expect(w["status"].string == "completed")
+        // OFF-vs-ON with a candidate band; marks are sweep-only
+        let a = try d.call("tone.audition", ["band": .object(["fc_hz": .number(5600), "gain_db": .number(-3), "q": .number(4)]),
+                                             "vs": .object(["gain_db": .number(-6)]), "order": .string("abab")])
+        #expect(a["status"].string == "running" && a["has_vs"].bool == true)
+        #expect(a["duration_s"].number == 4 * 2.5 + 3 * 0.4)
+        #expect(eventually { (try? d.call("tone.status"))?["current_hz"].number != nil })
+        #expect(d.error("tone.mark", ["kind": .string("peak")]) == "marks_unavailable")
+        // a new tone replaces the running one cleanly
+        let b = try d.call("tone.audition", ["at_hz": .number(2000), "channel": .string("alt-lr")])
+        #expect(b["run_id"] != a["run_id"])
+        try d.call("tone.stop")
+        // invalid requests
+        #expect(d.error("tone.audition", ["vs": .object(["gain_db": .number(-6)])]) == "usage")
+        #expect(d.error("tone.audition", ["at_hz": .number(3000), "order": .string("aab")]) == "usage")
+        #expect(d.error("tone.sweep", ["from_hz": .number(8000), "to_hz": .number(23000)]) == "invalid_tone")  // Nyquist
+        try d.fastSweeps(0.02)
+        #expect(d.error("tone.sweep", ["from_hz": .number(20), "to_hz": .number(20000)]) == "invalid_tone")   // ~500 s > 300 s cap
+    }
+
+    @Test func holdSilenceKeepsIOUntilStop() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let r = try d.client.call("tone.audition", ["at_hz": .number(1000), "hold_silence": .bool(true), "wait": .bool(true)], timeout: 30)
+        #expect(r["status"].string == "completed")
+        let s = try d.status()
+        #expect(s["tone"]["hold_silence"].bool == true && s["io"]["running"].bool == true)
+        let stop = try d.call("tone.stop")
+        #expect(stop["released_hold"].bool == true)
+        #expect(eventually { (try? d.status())?["io"]["running"].bool == false })
+    }
+
+    @Test func malformedRequestsGetStructuredErrors() throws {
+        let d = try Daemon()
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var addr = sockaddr_un(); addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(d.paths.socketURL.path.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { p in for (i, b) in bytes.enumerated() { p[i] = b }; p[bytes.count] = 0 }
+        let rc = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        #expect(rc == 0)
+        // two requests on one connection: garbage, then a valid ping
+        let msg = "not json\n" + #"{"id":"7","method":"ping","params":{}}"# + "\n"
+        _ = msg.withCString { write(fd, $0, strlen($0)) }
+        var data = Data(); var buf = [UInt8](repeating: 0, count: 4096)
+        while data.filter({ $0 == 0x0A }).count < 2 {
+            let n = read(fd, &buf, buf.count); if n <= 0 { break }
+            data.append(contentsOf: buf[0..<n])
+        }
+        let lines = data.split(separator: 0x0A).map { try? JSONDecoder().decode(IPCResponse.self, from: Data($0)) }
+        #expect(lines.count == 2)
+        #expect(lines.first??.error?.code == "bad_request")
+        #expect(lines.last??.ok == true && lines.last??.id == "7")
+        #expect(d.error("frobnicate") == "unknown_method")
+    }
+
+    @Test func secondInstanceRefusesLiveSocket() throws {
+        let d = try Daemon()
+        let p = Process()
+        p.executableURL = try Bin.earqd()
+        p.arguments = ["--headless", "--simulate"]
+        p.environment = ProcessInfo.processInfo.environment.merging(["EARQ_SUPPORT_DIR": d.dir.path]) { $1 }
+        p.standardError = FileHandle.nullDevice
+        try p.run(); p.waitUntilExit()
+        #expect(p.terminationStatus == 3)
+        #expect((try? d.call("ping")) != nil)
+    }
+
+    @Test func cliTalksToDaemon() throws {
+        let d = try Daemon()
+        try d.profile("arya")
+        let env = CLIEnv(paths: d.paths, appSearchPaths: [])
+        func run(_ a: [String]) -> JSONValue {
+            let r = runCLI(a, env: env)
+            return (try? JSONDecoder().decode(JSONValue.self, from: Data(r.stdout.utf8))) ?? .null
+        }
+        #expect(run(["config", "output.device", "sim-dac"])["saved"].bool == true)
+        #expect(run(["slots", "--a", "arya"])["slots"]["a"].string == "arya")
+        #expect(run(["use", "a"])["effective_state"].string == "a")
+        #expect(run(["status"])["effective_state"].string == "a")
+        #expect(run(["tone", "sweep", "--from", "1k", "--to", "2k"])["error"].string == "not_armed")
+        let apply = run(["profile", "apply", "arya", #"{"bands":[{"type":"peak","fc_hz":200,"gain_db":-2,"q":1}]}"#])
+        #expect(apply["saved"].bool == true && apply["active"].bool == true)
+        let doc = run(["doctor"])
+        let checks = Dictionary(uniqueKeysWithValues: doc["checks"].array.compactMap { c in c["check"].string.map { ($0, c["status"].string ?? "") } })
+        #expect(checks["daemon"] == "ok")
+        #expect(checks["output_device"] == "ok")
+        #expect(checks["input_source"] == "ok")
+        #expect(checks["smappservice"] != nil && checks["tcc"] != nil)
+        #expect(run(["use", "detach"])["desired_state"].string == "detached")
+    }
+}
