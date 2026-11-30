@@ -88,7 +88,8 @@ struct IPCAdmissionTests {
         let d = try Daemon()
         try d.setUpPresetA()
         try d.arm()
-        let w = BackgroundWait(d, "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "octaves_per_second": .number(0.01)])
+        let w = BackgroundWait(
+            d, "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "octaves_per_second": .number(0.01)])
         #expect(running(d))
         var clients: [Int32] = []
         defer { for fd in clients { close(fd) } }
@@ -165,10 +166,12 @@ struct IPCAdmissionTests {
         let d = try Daemon()
         try d.setUpPresetA()
         try d.arm()
-        let w = BackgroundWait(d, "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "octaves_per_second": .number(0.01)])
+        let w = BackgroundWait(
+            d, "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "octaves_per_second": .number(0.01)])
         #expect(running(d))
         let id = try d.call("tone.status")["run_id"]
-        #expect(d.cli(["tone", "audition", "--at", "1000", "--burst", "0.1", "--wait"], exit: 2)["error"].string == "usage")
+        #expect(
+            d.cli(["tone", "audition", "--at", "1000", "--burst", "0.1", "--wait"], exit: 2)["error"].string == "usage")
         #expect(
             d.error("tone.sweep", ["from_hz": .number(-1), "to_hz": .number(2000), "wait": .bool(true)]) == "usage")
         // a valid second wait is still refused, and nothing replaced the first run

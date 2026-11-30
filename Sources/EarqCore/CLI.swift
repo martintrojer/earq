@@ -682,7 +682,8 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             "window": .object(["from_hz": .number(w.fromHz), "to_hz": .number(w.toHz)]),
             "sweep": .object(["from_hz": .number(place.fromHz), "to_hz": .number(place.toHz)]),
             "note": .string(
-                unfinishedNote(ro["status"]) ?? "blind trial: fault position hidden; the user presses \(hotkeyDisplay(cfg.sweep.stopHotkey)) when they hear it. "
+                unfinishedNote(ro["status"])
+                    ?? "blind trial: fault position hidden; the user presses \(hotkeyDisplay(cfg.sweep.stopHotkey)) when they hear it. "
                     + "The first \(fmt(TrainingTiming.leadSeconds)) s never contain the fault."),
         ])
     case "answer":

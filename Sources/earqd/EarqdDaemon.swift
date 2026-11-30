@@ -1035,7 +1035,10 @@ final class EarqdDaemon: AudioBackendDelegate {
         do { try ListenerStore(url: paths.listenerURL).update { $0.trials.append(trial) } } catch {
             log(.warn, "could not record training trial \(t.runId): \(error)")
         }
-        log(.info, "training \(t.runId): \(spec.mode.rawValue) \(spec.fault.kind.rawValue) \(trial.outcome?.rawValue ?? "recorded")")
+        log(
+            .info,
+            "training \(t.runId): \(spec.mode.rawValue) \(spec.fault.kind.rawValue) \(trial.outcome?.rawValue ?? "recorded")"
+        )
     }
 
     private func finish(_ outcome: RunState) {
@@ -1545,7 +1548,8 @@ final class EarqdDaemon: AudioBackendDelegate {
             if waiting {
                 // A usage error is reported as such even when another --wait holds the slot.
                 try queue.sync {
-                    _ = try req.method == "tone.sweep"
+                    _ =
+                        try req.method == "tone.sweep"
                         ? startSweep(req.params, dryRun: true) : startAudition(req.params, dryRun: true)
                 }
                 guard ctx.admitWait() else {
