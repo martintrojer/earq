@@ -103,14 +103,34 @@ public enum EQMath {
         (0..<points).map { lo * pow(hi / lo, Double($0) / Double(points - 1)) }
     }
 
-    /// max over the grid of the larger of L/R response (dB). Negative when the profile only cuts.
-    public static func peakDb(bands: [Band], tilt: Tilt = Tilt(), fs: Double = referenceRate) -> Double {
-        var m = -Double.infinity
-        for f in logGrid() where f < fs / 2 {
-            m = max(m, responseDb(bands: bands, tilt: tilt, left: true, at: f, fs: fs),
-                    responseDb(bands: bands, tilt: tilt, left: false, at: f, fs: fs))
+    /// Peak of the combined response for one channel over the whole supported domain (1 Hz … Nyquist).
+    /// Dense log grid + every band centre, then golden-section refinement around each local maximum.
+    public static func peakDb(bands: [Band], tilt: Tilt = Tilt(), left: Bool, fs: Double = referenceRate) -> Double {
+        let all = bands.filter { appliesTo($0, left: left) } + tiltBands(tilt)
+        func h(_ f: Double) -> Double { all.reduce(0) { $0 + bandDb($1, at: f, fs: fs) } }
+        let nyq = fs / 2
+        var fs_ = logGrid(from: 1, to: nyq, points: 3000)
+        fs_ += all.map(\.fcHz).filter { $0 > 0 && $0 <= nyq }
+        fs_.sort()
+        let v = fs_.map(h)
+        var best = v.max() ?? 0
+        for i in fs_.indices {
+            let l = i > 0 ? v[i - 1] : -Double.infinity, r = i < fs_.count - 1 ? v[i + 1] : -Double.infinity
+            guard v[i] >= l, v[i] >= r else { continue }
+            var a = fs_[max(0, i - 1)], b = fs_[min(fs_.count - 1, i + 1)]
+            let g = (5.0.squareRoot() - 1) / 2
+            for _ in 0..<40 {
+                let c = b - g * (b - a), d = a + g * (b - a)
+                if h(c) > h(d) { b = d } else { a = c }
+            }
+            best = max(best, h((a + b) / 2))
         }
-        return m
+        return best
+    }
+
+    /// max over both channels (dB). Negative when the profile only cuts.
+    public static func peakDb(bands: [Band], tilt: Tilt = Tilt(), fs: Double = referenceRate) -> Double {
+        max(peakDb(bands: bands, tilt: tilt, left: true, fs: fs), peakDb(bands: bands, tilt: tilt, left: false, fs: fs))
     }
 
     /// Steady-state attenuation `-max(peakL, peakR) - 1.0 dB`, never positive.
@@ -155,8 +175,22 @@ public struct ProfileStore {
         guard let data = try? Data(contentsOf: u) else {
             throw EarqError("profile_not_found", "no profile named \(name)")
         }
-        do { return try JSONDecoder().decode(Profile.self, from: data) }
-        catch { throw EarqError("profile_invalid", "\(name).json: \(error)") }
+        do {
+            var p = try JSONDecoder().decode(Profile.self, from: data)
+            p.rev = Self.computeRev(p)   // content hash, so hand edits can't hide behind a stale stored rev
+            return p
+        } catch { throw EarqError("profile_invalid", "\(name).json: \(error)") }
+    }
+
+    /// Serialises check-then-write across processes/threads with an flock on `<dir>/.lock`.
+    func locked<T>(_ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fd = open(dir.appendingPathComponent(".lock").path, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else { throw EarqError("lock_failed", "cannot open profile lock: \(String(cString: strerror(errno)))") }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw EarqError("lock_failed", "flock failed") }
+        defer { flock(fd, LOCK_UN) }
+        return try body()
     }
 
     public func list() throws -> [ProfileSummary] {
@@ -248,6 +282,10 @@ public struct ProfileStore {
 
     public func apply(name: String, json: Data, ifRev: String? = nil, unlock: Bool = false) throws -> ApplyResult {
         var p = try Self.parseInput(json, name: name)
+        return try locked { try applyLocked(&p, name: name, ifRev: ifRev, unlock: unlock) }
+    }
+
+    private func applyLocked(_ p: inout Profile, name: String, ifRev: String?, unlock: Bool) throws -> ApplyResult {
         let existing = exists(name) ? try load(name) : nil
         if let ex = existing {
             if ex.locked && !unlock {
@@ -269,6 +307,10 @@ public struct ProfileStore {
 
     /// Used by AutoEq import: overwrite guard + locked guard.
     public func create(_ profile: Profile, overwrite: Bool) throws -> Profile {
+        try locked { try createLocked(profile, overwrite: overwrite) }
+    }
+
+    private func createLocked(_ profile: Profile, overwrite: Bool) throws -> Profile {
         if exists(profile.name) {
             let ex = try? load(profile.name)
             if ex?.locked == true { throw EarqError("locked", "profile \(profile.name) is locked") }
@@ -294,10 +336,8 @@ public struct ProfileStore {
             (hz: f, left: EQMath.responseDb(bands: p.bands, tilt: p.tilt, left: true, at: f),
              right: EQMath.responseDb(bands: p.bands, tilt: p.tilt, left: false, at: f))
         }
-        func pk(_ l: Bool) -> Double {
-            EQMath.logGrid().map { EQMath.responseDb(bands: p.bands, tilt: p.tilt, left: l, at: $0) }.max() ?? 0
-        }
-        let pl = pk(true), pr = pk(false)
+        let pl = EQMath.peakDb(bands: p.bands, tilt: p.tilt, left: true)
+        let pr = EQMath.peakDb(bands: p.bands, tilt: p.tilt, left: false)
         let boost = max(pl, pr, 0)
         let warn: String? = p.preampDb + max(pl, pr) > 0.0001
             ? "preamp_db (\(fmt(p.preampDb)) dB) does not cover peak boost (\(fmt(max(pl, pr))) dB): possible clipping"

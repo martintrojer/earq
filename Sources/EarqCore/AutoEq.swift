@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public struct AutoEqFilter: Equatable, Sendable {
     public var n: Int
@@ -47,12 +48,21 @@ public enum AutoEq {
                 Range(m.range(at: k), in: line).map { String(line[$0]) }
             }
             if let m = preampRe.firstMatch(in: line, range: r) {
-                if out.preamp != nil { bad(ln, line, "duplicate Preamp") } else { out.preamp = Double(g(m, 1)!) }
+                if out.preamp != nil { bad(ln, line, "duplicate Preamp") } else { 
+                    if let v = Double(g(m, 1)!), v.isFinite { out.preamp = v } else { bad(ln, line, "number out of range") }
+                }
             } else if let m = filterRe.firstMatch(in: line, range: r) {
-                let f = AutoEqFilter(n: Int(g(m, 1)!)!, on: g(m, 2) == "ON", type: g(m, 3)!,
-                                     fc: Double(g(m, 4)!)!, gain: Double(g(m, 5)!)!, q: g(m, 6).flatMap(Double.init))
+                guard let n = Int(g(m, 1)!), let fc = Double(g(m, 4)!), let gain = Double(g(m, 5)!),
+                      fc.isFinite, gain.isFinite, g(m, 6).map({ Double($0)?.isFinite ?? false }) ?? true else {
+                    bad(ln, line, "number out of range"); continue
+                }
+                let f = AutoEqFilter(n: n, on: g(m, 2) == "ON", type: g(m, 3)!,
+                                     fc: fc, gain: gain, q: g(m, 6).flatMap(Double.init))
                 if f.fc <= 0 { bad(ln, line, "Fc must be positive") }
                 else if ["PK", "LSC", "HSC"].contains(f.type) && f.q == nil { bad(ln, line, "\(f.type) requires Q") }
+                else if ["LS", "HS"].contains(f.type) && f.q != nil {
+                    bad(ln, line, "\(f.type) is a fixed-slope (S=\(slope)) shelf and does not take Q; use LSC/HSC for explicit Q")
+                }
                 else if let q = f.q, q <= 0 { bad(ln, line, "Q must be positive") }
                 else { out.filters.append(f) }
             } else {
@@ -79,10 +89,10 @@ public enum AutoEq {
         return 1 / ((A + 1 / A) * (1 / s - 1) + 2).squareRoot()
     }
 
-    /// APO LS/HS corner -> RBJ midpoint. Midpoint sits sqrt(A_total) = 10^(|g|/80) from the corner
-    /// (above it for low shelves, below it for high shelves).
-    public static func centerHz(corner: Double, gainDb: Double, low: Bool) -> Double {
-        let k = pow(10, abs(gainDb) / 80)
+    /// APO LS/HS corner -> RBJ midpoint (Equalizer APO corner mode): the midpoint sits 10^(|g|/80/S)
+    /// from the corner (above it for low shelves, below it for high shelves).
+    public static func centerHz(corner: Double, gainDb: Double, low: Bool, s: Double = slope) -> Double {
+        let k = pow(10, abs(gainDb) / 80 / s)
         return low ? corner * k : corner / k
     }
 
@@ -111,7 +121,9 @@ public enum AutoEq {
         let kept = all.filter { $0.fcHz <= cut }
         let dropped = all.filter { $0.fcHz > cut }
         let pre = EQMath.steadyStatePreamp(bands: kept)
+        let nyq = EQMath.referenceRate / 2
         func range(_ bs: [Band], _ lo: Double, _ hi: Double) -> JSONValue {
+            guard lo < hi else { return .null }   // empty range (e.g. cutoff at/above Nyquist)
             let r = EQMath.logGrid(from: lo, to: hi, points: 400).map { f in bs.reduce(0.0) { $0 + EQMath.bandDb($1, at: f) } }
             return .object(["from_hz": .number(lo), "to_hz": .number(hi),
                             "max_db": .number(r.max() ?? 0), "min_db": .number(r.min() ?? 0)])
@@ -123,8 +135,8 @@ public enum AutoEq {
             "dropped_bands": .array(dropped.map { .string($0.id) }),
             "original_preamp_db": parsed.preamp.map { .number($0) } ?? .null,
             "preamp_db": .number(pre),
-            "retained_response_above": range(kept, cut, min(20000, EQMath.referenceRate / 2 - 1)),
-            "dropped_correction_below": range(dropped, 20, cut),
+            "retained_response_above": range(kept, cut, nyq),
+            "dropped_correction_below": range(dropped, min(20, cut / 2), min(cut, nyq)),
         ])
         return ImportResult(profile: Profile(name: name, preampDb: pre, bands: kept, source: source), upTo: report)
     }
@@ -141,26 +153,67 @@ public enum AutoEq {
         return r
     }
 
+    /// Shortest decimal that round-trips the Double, never in exponent form (the grammar has none).
+    static func exact(_ x: Double) throws -> String {
+        var s = "\(x)"
+        if s.contains("e") || s.contains("E") {
+            s = String(format: "%.60f", x)
+            while s.contains(".") && (s.hasSuffix("0") || s.hasSuffix(".")) { s.removeLast() }
+        } else if s.hasSuffix(".0") { s.removeLast(2) }
+        guard Double(s) == x else {
+            throw EarqError("export_unrepresentable", "value \(x) cannot be written in ParametricEQ.txt without loss")
+        }
+        return s
+    }
+
     public static func export(_ p: Profile, allowLossy: Bool) throws -> Export {
         let lossy = lossyReasons(p)
         if !lossy.isEmpty && !allowLossy {
             throw EarqError("lossy_export", "export would lose information; pass --allow-lossy (or --flatten)",
                             details: ["lossy": .array(lossy.map { .string($0) })])
         }
-        var lines = ["Preamp: \(fmt(p.preampDb)) dB"]
+        var lines = ["Preamp: \(try exact(p.preampDb)) dB"]
         for (i, b) in p.bands.sorted(by: { $0.fcHz < $1.fcHz }).enumerated() {
             let t = b.type == .peak ? "PK" : b.type == .lowshelf ? "LSC" : "HSC"
-            lines.append("Filter \(i + 1): \(b.enabled ? "ON" : "OFF") \(t) Fc \(fmt(b.fcHz)) Hz Gain \(fmt(b.gainDb)) dB Q \(fmt(b.q))")
+            lines.append("Filter \(i + 1): \(b.enabled ? "ON" : "OFF") \(t) Fc \(try exact(b.fcHz)) Hz Gain \(try exact(b.gainDb)) dB Q \(try exact(b.q))")
         }
         return Export(text: lines.joined(separator: "\n") + "\n", lossy: lossy)
     }
 
     // MARK: index + fetch
 
+    public static func shortHash(_ s: String) -> String {
+        SHA256.hash(data: Data(s.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Network-first fetch of one URL with an on-disk copy at `cacheFile`; falls back to that copy offline.
+    public static func fetchCached(_ url: String, cacheFile: URL?,
+                                   download: (String) throws -> String = AutoEq.download) throws -> String {
+        do {
+            let s = try download(url)
+            if let cf = cacheFile {
+                try? FileManager.default.createDirectory(at: cf.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? s.write(to: cf, atomically: true, encoding: .utf8)
+            }
+            return s
+        } catch {
+            if let cf = cacheFile, let s = try? String(contentsOf: cf, encoding: .utf8) { return s }
+            throw error
+        }
+    }
+
+    /// Cache location for an explicit URL import.
+    public static func urlCacheFile(_ url: String, cacheDir: URL?) -> URL? {
+        cacheDir?.appendingPathComponent("urls").appendingPathComponent(shortHash(url) + ".txt")
+    }
+
     public struct Source {
         public var base: String            // local dir or http(s) URL
         public var cacheDir: URL?
-        public init(base: String, cacheDir: URL? = nil) { self.base = base; self.cacheDir = cacheDir }
+        public var download: (String) throws -> String
+        public init(base: String, cacheDir: URL? = nil, download: @escaping (String) throws -> String = AutoEq.download) {
+            self.base = base; self.cacheDir = cacheDir; self.download = download
+        }
         var isURL: Bool { base.hasPrefix("http://") || base.hasPrefix("https://") }
 
         func fetch(_ rel: String) throws -> String {
@@ -171,22 +224,15 @@ public enum AutoEq {
                 return s
             }
             let enc = rel.split(separator: "/").map { $0.addingPathComponent() }.joined(separator: "/")
-            let cacheFile = cacheDir?.appendingPathComponent(rel.replacingOccurrences(of: "/", with: "__"))
-            do {
-                let s = try AutoEq.download(base.hasSuffix("/") ? base + enc : base + "/" + enc)
-                if let cf = cacheFile {
-                    try? FileManager.default.createDirectory(at: cf.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try? s.write(to: cf, atomically: true, encoding: .utf8)
-                }
-                return s
-            } catch {
-                if let cf = cacheFile, let s = try? String(contentsOf: cf, encoding: .utf8) { return s }
-                throw error
-            }
+            // cache is keyed by origin so a fork can never be served another origin's files
+            let cacheFile = cacheDir?.appendingPathComponent(AutoEq.shortHash(base))
+                .appendingPathComponent(rel.replacingOccurrences(of: "/", with: "__"))
+            return try AutoEq.fetchCached(base.hasSuffix("/") ? base + enc : base + "/" + enc,
+                                          cacheFile: cacheFile, download: download)
         }
     }
 
-    static func download(_ urlString: String) throws -> String {
+    public static func download(_ urlString: String) throws -> String {
         guard let url = URL(string: urlString) else { throw EarqError("fetch_failed", "bad URL \(urlString)") }
         var req = URLRequest(url: url); req.timeoutInterval = 20
         let sem = DispatchSemaphore(value: 0)
@@ -201,22 +247,33 @@ public enum AutoEq {
         return s
     }
 
-    /// INDEX.md lines look like `- [Name](./measurer/form/Name) by measurer`.
+    /// INDEX.md lines look like `- [Name](./measurer/form/Name) by measurer`; the link target may itself
+    /// contain balanced parentheses, e.g. `Aero (ANC Off)`.
     public static func parseIndex(_ md: String) -> [AutoEqEntry] {
-        let re = try! NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)]+)\)"#)
         var out: [AutoEqEntry] = []
         for line in md.components(separatedBy: "\n") {
-            guard let m = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-                  let n = Range(m.range(at: 1), in: line), let p = Range(m.range(at: 2), in: line) else { continue }
-            var path = String(line[p]).removingPercentEncoding ?? String(line[p])
+            guard let open = line.range(of: "["), let mid = line.range(of: "](", range: open.upperBound..<line.endIndex)
+            else { continue }
+            var depth = 1
+            var end: String.Index?
+            var i = mid.upperBound
+            while i < line.endIndex {
+                if line[i] == "(" { depth += 1 }
+                else if line[i] == ")" { depth -= 1; if depth == 0 { end = i; break } }
+                i = line.index(after: i)
+            }
+            guard let close = end else { continue }
+            let name = String(line[open.upperBound..<mid.lowerBound])
+            let raw = String(line[mid.upperBound..<close])
+            var path = raw.removingPercentEncoding ?? raw
             if path.hasPrefix("./") { path.removeFirst(2) }
             while path.hasSuffix("/") { path.removeLast() }
             let comps = path.split(separator: "/").map(String.init)
             guard comps.count >= 2 else { continue }
-            let mid = comps.dropFirst().dropLast().joined(separator: " ").lowercased()
-            let form = mid.contains("in-ear") ? "in-ear" : mid.contains("over-ear") ? "over-ear"
-                : mid.contains("earbud") ? "earbud" : (comps.count >= 3 ? comps[1] : "")
-            out.append(AutoEqEntry(name: String(line[n]), measurer: comps[0], formFactor: form, path: path))
+            let midc = comps.dropFirst().dropLast().joined(separator: " ").lowercased()
+            let form = midc.contains("in-ear") ? "in-ear" : midc.contains("over-ear") ? "over-ear"
+                : midc.contains("earbud") ? "earbud" : (comps.count >= 3 ? comps[1] : "")
+            out.append(AutoEqEntry(name: name, measurer: comps[0], formFactor: form, path: path))
         }
         return out
     }

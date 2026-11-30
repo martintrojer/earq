@@ -6,8 +6,15 @@ public struct CLIResult: Equatable { public var stdout: String; public var exit:
 public struct CLIEnv {
     public var paths: EarqPaths
     public var readStdin: () -> Data
-    public init(paths: EarqPaths = EarqPaths(), readStdin: @escaping () -> Data = { FileHandle.standardInput.readDataToEndOfFile() }) {
-        self.paths = paths; self.readStdin = readStdin
+    public var download: (String) throws -> String
+    /// Where `doctor` looks for the earqd app bundle.
+    public var appSearchPaths: [String]
+    public init(paths: EarqPaths = EarqPaths(), readStdin: @escaping () -> Data = { FileHandle.standardInput.readDataToEndOfFile() },
+                download: @escaping (String) throws -> String = AutoEq.download,
+                appSearchPaths: [String]? = nil) {
+        self.paths = paths; self.readStdin = readStdin; self.download = download
+        self.appSearchPaths = appSearchPaths ?? ["/Applications/earqd.app",
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/earqd.app").path]
     }
 }
 
@@ -15,22 +22,30 @@ struct Args {
     var pos: [String] = []
     var opts: [String: String] = [:]
     var flags: Set<String> = []
-    static let boolFlags: Set<String> = ["overwrite", "unlock", "raw", "allow-lossy", "flatten", "hold-silence", "wait", "help"]
 
-    init(_ a: [String]) throws {
+    /// Strict: only `opts` (take a value) and `flags` (take none) are accepted; anything else is a usage error.
+    init(_ a: [String], opts allowedOpts: Set<String> = [], flags allowedFlags: Set<String> = [], maxPos: Int = 0) throws {
         var i = 0
         while i < a.count {
             let t = a[i]
             if t.hasPrefix("--") && t.count > 2 {
                 var k = String(t.dropFirst(2)); var v: String?
                 if let eq = k.firstIndex(of: "=") { v = String(k[k.index(after: eq)...]); k = String(k[..<eq]) }
-                if Args.boolFlags.contains(k) { flags.insert(k) }
-                else if let v = v { opts[k] = v }
-                else if i + 1 < a.count { opts[k] = a[i + 1]; i += 1 }
-                else { throw EarqError("usage", "--\(k) requires a value") }
+                if allowedFlags.contains(k) {
+                    guard v == nil else { throw EarqError("usage", "--\(k) does not take a value") }
+                    flags.insert(k)
+                } else if allowedOpts.contains(k) {
+                    if v == nil {
+                        guard i + 1 < a.count, !a[i + 1].hasPrefix("--") else { throw EarqError("usage", "--\(k) requires a value") }
+                        v = a[i + 1]; i += 1
+                    }
+                    guard opts[k] == nil else { throw EarqError("usage", "--\(k) given more than once") }
+                    opts[k] = v
+                } else { throw EarqError("usage", "unknown option --\(k)") }
             } else { pos.append(t) }
             i += 1
         }
+        if pos.count > maxPos { throw EarqError("usage", "unexpected argument \(pos[maxPos])") }
     }
     func num(_ k: String) throws -> Double? {
         guard let s = opts[k] else { return nil }
@@ -92,18 +107,18 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
     case "devices": return try client.call("devices")
     case "doctor": return try doctor(env, client)
     case "use":
-        let a = try Args(rest)
+        let a = try Args(rest, maxPos: 1)
         guard a.pos.count == 1, ["a", "b", "off", "detach"].contains(a.pos[0]) else {
             throw EarqError("usage", "use a|b|off|detach") }
         return try client.call("use", ["state": .string(a.pos[0] == "detach" ? "detached" : a.pos[0])])
     case "slots":
-        let a = try Args(rest)
+        let a = try Args(rest, opts: ["a", "b"])
         var p: [String: JSONValue] = [:]
         if let x = a.opts["a"] { p["a"] = .string(x) }
         if let x = a.opts["b"] { p["b"] = .string(x) }
         return try client.call("slots", p)
     case "config":
-        let a = try Args(rest)
+        let a = try Args(rest, maxPos: 2)
         guard a.pos.count <= 2 else { throw EarqError("usage", "config [<key> [<value>]]") }
         var p: [String: JSONValue] = [:]
         if a.pos.count >= 1 { p["key"] = .string(a.pos[0]) }
@@ -127,7 +142,15 @@ private func store(_ env: CLIEnv) throws -> (ProfileStore, Config) {
 
 private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
     guard let sub = argv.first else { throw EarqError("usage", "profile list|show|apply|export|curve") }
-    let a = try Args(Array(argv.dropFirst()))
+    let a: Args
+    switch sub {
+    case "list": a = try Args(Array(argv.dropFirst()))
+    case "show": a = try Args(Array(argv.dropFirst()), maxPos: 1)
+    case "apply": a = try Args(Array(argv.dropFirst()), opts: ["if-rev"], flags: ["unlock"], maxPos: 2)
+    case "export": a = try Args(Array(argv.dropFirst()), flags: ["raw", "allow-lossy", "flatten"], maxPos: 1)
+    case "curve": a = try Args(Array(argv.dropFirst()), opts: ["at"], maxPos: 1)
+    default: throw EarqError("usage", "unknown profile subcommand \(sub)")
+    }
     let (st, _) = try store(env)
     func name() throws -> String {
         guard let n = a.pos.first else { throw EarqError("usage", "profile \(sub) <name>") }
@@ -157,9 +180,12 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
         ]
         if r.changed {
             // Single reload notification; saved != active.
+            // `active` only on explicit daemon evidence: result {"active": true}. A bare ack means saved only.
             do {
                 let res = try client.call("profile.reload", ["name": .string(n), "rev": .string(r.profile.rev)])
-                o["active"] = .bool(true); o["daemon"] = res
+                var active = false
+                if case .object(let ro) = res, case .bool(true)? = ro["active"] { active = true }
+                o["active"] = .bool(active); o["daemon"] = res
             } catch let e as EarqError where e.code == "daemon_not_running" {
                 o["active"] = .bool(false); o["daemon"] = .string("not_running")
             } catch let e as EarqError {
@@ -201,9 +227,14 @@ struct RawOutput: Error { var text: String }
 
 private func autoeqCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
     guard let sub = argv.first else { throw EarqError("usage", "autoeq search|import") }
-    let a = try Args(Array(argv.dropFirst()))
+    let a: Args
+    switch sub {
+    case "search": a = try Args(Array(argv.dropFirst()), opts: ["measurer"], maxPos: 64)
+    case "import": a = try Args(Array(argv.dropFirst()), opts: ["name", "measurer", "up-to"], flags: ["overwrite"], maxPos: 1)
+    default: throw EarqError("usage", "unknown autoeq subcommand \(sub)")
+    }
     let (st, cfg) = try store(env)
-    let src = AutoEq.Source(base: cfg.autoeq.source, cacheDir: env.paths.cacheDir(cfg))
+    let src = AutoEq.Source(base: cfg.autoeq.source, cacheDir: env.paths.cacheDir(cfg), download: env.download)
     switch sub {
     case "search":
         guard a.pos.count >= 1 else { throw EarqError("usage", "autoeq search <query>") }
@@ -222,7 +253,9 @@ private func autoeqCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
         }
         let text: String, source: String
         if input.hasPrefix("http://") || input.hasPrefix("https://") {
-            text = try AutoEq.download(input); source = "url: \(input)"
+            text = try AutoEq.fetchCached(input, cacheFile: AutoEq.urlCacheFile(input, cacheDir: env.paths.cacheDir(cfg)),
+                                          download: env.download)
+            source = "url: \(input)"
         } else if FileManager.default.fileExists(atPath: EarqPaths.expand(input)) {
             let p = EarqPaths.expand(input)
             guard let s = try? String(contentsOfFile: p, encoding: .utf8) else { throw EarqError("fetch_failed", "cannot read \(p)") }
@@ -252,7 +285,16 @@ private func autoeqCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
 
 private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue {
     guard let sub = argv.first else { throw EarqError("usage", "tone sweep|audition|mark|stop|status") }
-    let a = try Args(Array(argv.dropFirst()))
+    let a: Args
+    let rest = Array(argv.dropFirst())
+    switch sub {
+    case "sweep": a = try Args(rest, opts: ["from", "to", "on", "signal", "channel", "level"], flags: ["hold-silence", "wait"])
+    case "audition": a = try Args(rest, opts: ["at", "band", "vs", "order", "on", "signal", "channel", "width", "level"],
+                                  flags: ["hold-silence", "wait"])
+    case "mark": a = try Args(rest, maxPos: 1)
+    case "stop", "status": a = try Args(rest)
+    default: throw EarqError("usage", "unknown tone subcommand \(sub)")
+    }
     func common(_ p: inout [String: JSONValue], signals: [String], channels: [String]) throws {
         if let x = try a.choice("on", ["a", "b", "off"]) { p["on"] = .string(x) }
         if let x = try a.choice("signal", signals) { p["signal"] = .string(x) }
@@ -294,11 +336,18 @@ private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue 
 }
 
 // MARK: doctor (read-only)
+//
+// Daemon contract used here:
+//   status  -> {"smappservice": "enabled|requiresApproval|notRegistered|notFound", "tcc": "granted|denied|unknown", ...}
+//   devices -> {"outputs": [{"uid","name","rate"}], "apps": [{"bundle_id","name"}]}
 
 private func doctor(_ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
     var checks: [JSONValue] = []
     func add(_ n: String, _ s: String, _ d: String) {
         checks.append(.object(["check": .string(n), "status": .string(s), "detail": .string(d)]))
+    }
+    func str(_ v: JSONValue?, _ k: String) -> String? {
+        if case .object(let o)? = v, case .string(let s)? = o[k] { return s } else { return nil }
     }
     let fm = FileManager.default
     var cfg = Config()
@@ -306,20 +355,67 @@ private func doctor(_ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
         do { cfg = try env.paths.loadConfig(); add("config", "ok", env.paths.configURL.path) }
         catch let e as EarqError { add("config", "error", e.message) } catch {}
     } else { add("config", "warn", "no config.json (defaults in use)") }
+
     let dir = env.paths.profilesDir(cfg)
     var isDir: ObjCBool = false
     if fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue {
         let n = (try? ProfileStore(dir: dir).list().count) ?? 0
         add("profiles_dir", "ok", "\(dir.path) (\(n) profiles)")
-        add("profiles_git", fm.fileExists(atPath: dir.appendingPathComponent(".git").path) ? "ok" : "warn",
-            fm.fileExists(atPath: dir.appendingPathComponent(".git").path) ? "git repository initialized"
-                : "not a git repository; run `git init` in \(dir.path)")
+        let git = fm.fileExists(atPath: dir.appendingPathComponent(".git").path)
+        add("profiles_git", git ? "ok" : "warn", git ? "git repository initialized" : "not a git repository; run `git init` in \(dir.path)")
     } else { add("profiles_dir", "warn", "\(dir.path) does not exist yet") }
+
+    // install: bundle + signature
+    if let app = env.appSearchPaths.first(where: { fm.fileExists(atPath: $0) }) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        p.arguments = ["--verify", "--deep", "--strict", app]
+        let err = Pipe(); p.standardError = err; p.standardOutput = Pipe()
+        do {
+            try p.run(); p.waitUntilExit()
+            let msg = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            add("bundle_signing", p.terminationStatus == 0 ? "ok" : "error",
+                p.terminationStatus == 0 ? "\(app) signature valid" : "\(app): \(msg.isEmpty ? "signature invalid" : msg)")
+        } catch { add("bundle_signing", "warn", "\(app) found but codesign could not run: \(error)") }
+    } else {
+        add("bundle_signing", "error", "earqd.app not found in: \(env.appSearchPaths.joined(separator: ", "))")
+    }
+
+    // daemon-reported: SMAppService, TCC, devices
     var daemon = "not_running"
-    do { _ = try client.call("status", timeout: 2); daemon = "running"; add("daemon", "ok", "earqd reachable") }
+    var status: JSONValue?
+    do { status = try client.call("status", timeout: 2); daemon = "running"; add("daemon", "ok", "earqd reachable") }
     catch let e as EarqError { add("daemon", e.code == "daemon_not_running" ? "warn" : "error", e.message) } catch {}
-    add("output_device", cfg.output.device == nil ? "warn" : "ok", cfg.output.device ?? "output.device is not set")
-    add("bundle_signing_tcc", "unknown", "checked by earqd; see `earq status` when the daemon is running")
+
+    if daemon == "running" {
+        if let sm = str(status, "smappservice") { add("smappservice", sm == "enabled" ? "ok" : "warn", sm) }
+        else { add("smappservice", "warn", "earqd did not report SMAppService status") }
+        switch str(status, "tcc") {
+        case "granted": add("tcc", "ok", "system audio recording permission granted")
+        case "denied": add("tcc", "error", "system audio recording permission denied (tap would capture silence)")
+        case let t?: add("tcc", "warn", "permission state: \(t)")
+        case nil: add("tcc", "warn", "earqd did not report the system audio permission state")
+        }
+        do {
+            let dev = try client.call("devices", timeout: 5)
+            var uids: [String] = [], apps: [String] = []
+            if case .object(let o) = dev {
+                if case .array(let outs)? = o["outputs"] { uids = outs.compactMap { str($0, "uid") } }
+                if case .array(let a)? = o["apps"] { apps = a.compactMap { str($0, "bundle_id") } }
+            }
+            if let want = cfg.output.device {
+                add("output_device", uids.contains(want) ? "ok" : "error",
+                    uids.contains(want) ? want : "configured output.device \(want) is not among \(uids.count) connected outputs")
+            } else { add("output_device", "warn", "output.device is not set (\(uids.count) outputs available)") }
+            let src = cfg.input.source
+            add("input_source", src == "system" || apps.contains(src) ? "ok" : "warn",
+                src == "system" || apps.contains(src) ? src : "\(src) is not currently a tappable app")
+        } catch let e as EarqError { add("devices", "error", "\(e.code): \(e.message)") } catch {}
+    } else {
+        add("output_device", cfg.output.device == nil ? "warn" : "unknown",
+            cfg.output.device.map { "\($0) (cannot verify: daemon not running)" } ?? "output.device is not set")
+    }
     let ok = !checks.contains { if case .object(let o) = $0, case .string("error")? = o["status"] { return true } else { return false } }
     return .object(["ok": .bool(ok), "daemon": .string(daemon), "checks": .array(checks)])
 }

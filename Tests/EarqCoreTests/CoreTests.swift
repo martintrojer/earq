@@ -78,7 +78,7 @@ func cli(_ args: [String], _ dir: URL, stdin: String = "") -> (obj: [String: Any
     #expect(b[0].type == .lowshelf && b[1].type == .highshelf)
     #expect(abs(b[0].q - AutoEq.qForSlope(gainDb: 6)) < 1e-12)
     #expect(b[0].fcHz > 100 && b[1].fcHz < 8000)
-    #expect(abs(b[0].fcHz - 100 * pow(10, 6.0 / 80)) < 1e-9)
+    #expect(abs(b[0].fcHz - 100 * pow(10, 6.0 / 80 / 0.9)) < 1e-9)
 }
 
 // MARK: math
@@ -159,7 +159,7 @@ func cli(_ args: [String], _ dir: URL, stdin: String = "") -> (obj: [String: Any
     #expect(r.profile.bands[0].channel == .both && r.profile.bands[0].enabled)
     #expect(r.profile.rev.count == 12 && r.previousRev == nil)
     // no temp files left behind
-    #expect(try FileManager.default.contentsOfDirectory(atPath: st.dir.path) == ["p.json"])
+    #expect(try FileManager.default.contentsOfDirectory(atPath: st.dir.path).filter { !$0.hasPrefix(".") } == ["p.json"])
     // same content -> same rev, unchanged
     let r2 = try st.apply(name: "p", json: Data(j.utf8), ifRev: r.profile.rev)
     #expect(r2.profile.rev == r.profile.rev && !r2.changed)
@@ -320,40 +320,263 @@ func makeClone() throws -> URL {
 
 // MARK: IPC against a mock daemon
 
-@Test func ipcRoundTripAgainstMockDaemon() throws {
+/// Serves newline-JSON requests on a Unix socket; returns the support dir that holds `earqd.sock`.
+func startMock(_ handler: @escaping (IPCRequest) -> IPCResponse) -> URL {
     let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("eq\(UUID().uuidString.prefix(6))")
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let path = dir.appendingPathComponent("earqd.sock").path
     let srv = socket(AF_UNIX, SOCK_STREAM, 0)
     var addr = sockaddr_un(); addr.sun_family = sa_family_t(AF_UNIX)
     withUnsafeMutableBytes(of: &addr.sun_path) { p in for (i, b) in path.utf8.enumerated() { p[i] = b }; p[path.utf8.count] = 0 }
-    let rc = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(srv, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
-    #expect(rc == 0); listen(srv, 4)
+    _ = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(srv, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    listen(srv, 8)
     DispatchQueue.global().async {
         while true {
             let c = accept(srv, nil, nil); if c < 0 { return }
             var buf = [UInt8](repeating: 0, count: 8192); var data = Data()
             while !data.contains(10) { let n = read(c, &buf, buf.count); if n <= 0 { break }; data.append(contentsOf: buf[0..<n]) }
-            let req = try? JSONDecoder().decode(IPCRequest.self, from: data)
-            let resp: IPCResponse = req?.method == "use"
-                ? .failure(id: req!.id, code: "no_slot", message: "slot empty")
-                : .success(id: req?.id ?? "", .object(["method": .string(req?.method ?? "?"), "params": .object(req?.params ?? [:])]))
-            var out = (try? JSONEncoder().encode(resp)) ?? Data(); out.append(10)
-            _ = out.withUnsafeBytes { write(c, $0.baseAddress, out.count) }
+            if let req = try? JSONDecoder().decode(IPCRequest.self, from: data) {
+                var out = (try? JSONEncoder().encode(handler(req))) ?? Data(); out.append(10)
+                _ = out.withUnsafeBytes { write(c, $0.baseAddress, out.count) }
+            }
             close(c)
         }
     }
-    defer { close(srv); try? FileManager.default.removeItem(at: dir) }
-    let client = IPCClient(socketPath: path)
+    return dir
+}
+
+@Test func ipcRoundTripAgainstMockDaemon() throws {
+    let dir = startMock { req in
+        req.method == "use" ? .failure(id: req.id, code: "no_slot", message: "slot empty")
+            : .success(id: req.id, .object(["method": .string(req.method), "params": .object(req.params)]))
+    }
+    let client = IPCClient(socketPath: dir.appendingPathComponent("earqd.sock").path)
     let res = try client.call("tone.sweep", ["from_hz": .number(800)])
     #expect(res == .object(["method": .string("tone.sweep"), "params": .object(["from_hz": .number(800)])]))
     do { _ = try client.call("use"); Issue.record("expected error") }
     catch let e as EarqError { #expect(e.code == "no_slot" && e.message == "slot empty") }
-    // CLI through the same socket
     let r = cli(["tone", "mark", "dip"], dir)
     #expect(r.exit == 0 && r.obj["method"] as? String == "tone.mark")
     let r2 = cli(["use", "detach"], dir)
     #expect(r2.exit == 1 && r2.obj["error"] as? String == "no_slot")
-    let r3 = cli(["profile", "apply", "z", #"{"bands":[]}"#], dir)
-    #expect(r3.obj["active"] as? Bool == true)
+}
+
+// MARK: review findings
+
+@Test func reloadActiveRequiresDaemonEvidence() throws {
+    let dir = startMock { req in
+        let name = { if case .string(let n)? = req.params["name"] { return n } else { return "" } }()
+        switch name {
+        case "live": return .success(id: req.id, .object(["active": .bool(true), "slot": .string("a")]))
+        case "unslotted": return .success(id: req.id, .object(["active": .bool(false), "reason": .string("not in a slot")]))
+        default: return .success(id: req.id, .object(["queued": .bool(true)]))   // bare ack
+        }
+    }
+    let body = #"{"bands":[]}"#
+    #expect(cli(["profile", "apply", "live", body], dir).obj["active"] as? Bool == true)
+    var r = cli(["profile", "apply", "unslotted", body], dir)
+    #expect(r.obj["saved"] as? Bool == true && r.obj["active"] as? Bool == false)
+    r = cli(["profile", "apply", "queued", body], dir)
+    #expect(r.obj["saved"] as? Bool == true && r.obj["active"] as? Bool == false)
+}
+
+@Test func handEditedBodyInvalidatesRevToken() throws {
+    let st = ProfileStore(dir: tmpDir())
+    let r = try st.apply(name: "p", json: Data(#"{"bands":[{"type":"peak","fc_hz":1000,"gain_db":1,"q":1}]}"#.utf8))
+    // hand edit: change gain, leave the stored "rev" field alone
+    let url = st.dir.appendingPathComponent("p.json")
+    let edited = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "\"gain_db\" : 1", with: "\"gain_db\" : 5")
+    #expect(edited.contains("\"gain_db\" : 5"))
+    try edited.write(to: url, atomically: true, encoding: .utf8)
+    #expect(try st.load("p").rev != r.profile.rev)
+    do { _ = try st.apply(name: "p", json: Data("{}".utf8), ifRev: r.profile.rev); Issue.record("stale token accepted") }
+    catch let e as EarqError { #expect(e.code == "rev_mismatch") }
+}
+
+@Test func concurrentWritersCannotBothUseOneToken() throws {
+    let st = ProfileStore(dir: tmpDir())
+    let r = try st.apply(name: "p", json: Data(#"{"preamp_db":0}"#.utf8))
+    let n = 8
+    let results = Locked<[Bool]>([])
+    DispatchQueue.concurrentPerform(iterations: n) { i in
+        let ok = (try? st.apply(name: "p", json: Data(#"{"preamp_db":-\#(i + 1)}"#.utf8), ifRev: r.profile.rev)) != nil
+        results.mutate { $0.append(ok) }
+    }
+    #expect(results.value.filter { $0 }.count == 1)
+}
+
+final class Locked<T>: @unchecked Sendable {
+    private var v: T; private let l = NSLock()
+    init(_ v: T) { self.v = v }
+    var value: T { l.lock(); defer { l.unlock() }; return v }
+    func mutate(_ f: (inout T) -> Void) { l.lock(); f(&v); l.unlock() }
+}
+
+@Test func importCreatedAfterCheckIsNotOverwritten() throws {
+    let st = ProfileStore(dir: tmpDir())
+    let p = Profile(name: "x")
+    _ = try st.create(p, overwrite: false)
+    #expect(throws: EarqError.self) { try st.create(p, overwrite: false) }
+}
+
+@Test func strictOptionParsing() throws {
+    let dir = tmpDir()
+    _ = cli(["profile", "apply", "p", #"{"locked":true}"#], dir)
+    let ok = #"{"bands":[]}"#
+    for args in [["profile", "apply", "p", ok, "--unlock=false"],
+                 ["profile", "apply", "p", ok, "--if-revv", "stale"],
+                 ["profile", "apply", "p", ok, "--if-rev"],
+                 ["profile", "apply", "p", ok, "--if-rev", "--unlock"],
+                 ["profile", "export", "p", "--allow-lossy=false"],
+                 ["profile", "export", "p", "--raw=0"],
+                 ["autoeq", "import", "f", "--name", "p", "--overwrite=false"],
+                 ["autoeq", "import", "f", "--name", "p", "--nme", "q"],
+                 ["profile", "show", "p", "extra"],
+                 ["use", "a", "--now"],
+                 ["tone", "stop", "--wait"],
+                 ["tone", "sweep", "--from", "1", "--to", "2", "--wiat"]] {
+        let r = cli(args, dir)
+        #expect(r.exit == 2 && r.obj["error"] as? String == "usage", "\(args)")
+    }
+    // the locked profile was never touched
+    #expect(try ProfileStore(dir: dir.appendingPathComponent("profiles")).load("p").locked)
+    #expect(cli(["profile", "apply", "p", ok, "--unlock"], dir).exit == 0)
+}
+
+@Test func headroomCoversWholeDomain() throws {
+    let hi = Profile(name: "h", preampDb: -2, bands: [Band(id: "b1", type: .peak, fcHz: 23000, gainDb: 6, q: 4)])
+    let c = ProfileStore.curve(hi, at: [])
+    #expect(abs(c.peakBoostDb - 6) < 0.01)
+    #expect(abs(c.steadyStatePreampDb + 7) < 0.01)
+    #expect(c.warning != nil)
+    // narrow high-Q peak between grid points is still found
+    let narrow = Profile(name: "n", bands: [Band(id: "b1", type: .peak, fcHz: 3333.3, gainDb: 9, q: 100)])
+    #expect(abs(ProfileStore.curve(narrow, at: []).peakBoostDb - 9) < 0.01)
+    // high shelf boost peaks at Nyquist
+    let hs = Profile(name: "s", bands: [Band(id: "b1", type: .highshelf, fcHz: 10000, gainDb: 6, q: 0.7)])
+    #expect(ProfileStore.curve(hs, at: []).peakBoostDb > 5.9)
+}
+
+@Test func upToBoundaryRanges() throws {
+    let parsed = try AutoEq.parse(try fixture("arya-organic-kr0mka"))
+    guard case .object(let o)? = AutoEq.makeProfile(name: "a", parsed: parsed, source: "s", upTo: 23000).upTo,
+          case .object(let above)? = o["retained_response_above"] else {
+        // at 23 kHz the range above is (23000, 24000]; must lie above the cutoff
+        Issue.record("no above range"); return }
+    #expect(above["from_hz"] == .number(23000) && above["to_hz"] == .number(24000))
+    guard case .object(let o2)? = AutoEq.makeProfile(name: "a", parsed: parsed, source: "s", upTo: 30000).upTo else { return }
+    #expect(o2["retained_response_above"] == .null)   // nothing above Nyquist
+    guard case .object(let below)? = o2["dropped_correction_below"] else { return }
+    #expect(below["to_hz"] == .number(24000))
+}
+
+@Test func shelfCornerConversionUsesSlope() {
+    let hi = AutoEq.centerHz(corner: 1000, gainDb: 24, low: true)
+    let hs = AutoEq.centerHz(corner: 1000, gainDb: 24, low: false)
+    #expect(abs(hi - 2154.43) < 0.01 && abs(hs - 464.16) < 0.01)
+}
+
+@Test func fixedSlopeShelfRejectsExplicitQ() throws {
+    do { _ = try AutoEq.parse("Filter 1: ON LS Fc 100 Hz Gain 3 dB Q 1.5"); Issue.record("accepted") }
+    catch let e as EarqError { #expect(e.code == "unsupported_directive" && e.message.contains("line 1")) }
+    _ = try AutoEq.parse("Filter 1: ON LSC Fc 100 Hz Gain 3 dB Q 1.5")
+}
+
+@Test func hugeNumbersAreStructuredErrorsNotTraps() throws {
+    for text in ["Filter 999999999999999999999: ON PK Fc 1000 Hz Gain 1 dB Q 1",
+                 "Filter 1: ON PK Fc \(String(repeating: "9", count: 400)) Hz Gain 1 dB Q 1",
+                 "Preamp: -\(String(repeating: "9", count: 400)) dB"] {
+        do { _ = try AutoEq.parse(text); Issue.record("accepted") }
+        catch let e as EarqError { #expect(e.code == "unsupported_directive" && e.message.contains("line 1")) }
+    }
+}
+
+@Test func indexRowsWithParentheses() throws {
+    let row = "- [1MORE Aero (ANC Off)](./HypetheSonics/GRAS RA0045 in-ear/1MORE Aero (ANC Off)) by HypetheSonics on in-ear"
+    let e = try #require(AutoEq.parseIndex(row).first)
+    #expect(e.name == "1MORE Aero (ANC Off)" && e.measurer == "HypetheSonics" && e.formFactor == "in-ear")
+    #expect(e.path == "HypetheSonics/GRAS RA0045 in-ear/1MORE Aero (ANC Off)")
+    // through resolve + fetch on a local clone
+    let d = tmpDir()
+    try row.write(to: d.appendingPathComponent("INDEX.md"), atomically: true, encoding: .utf8)
+    let folder = d.appendingPathComponent(e.path)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try "Preamp: -1 dB\nFilter 1: ON PK Fc 100 Hz Gain 1 dB Q 1\n"
+        .write(to: folder.appendingPathComponent("1MORE Aero (ANC Off) ParametricEQ.txt"), atomically: true, encoding: .utf8)
+    let src = AutoEq.Source(base: d.path)
+    let hit = try AutoEq.resolve("1more aero anc off", measurer: nil, entries: try AutoEq.loadIndex(src), measurers: [], formFactor: nil)
+    #expect(try AutoEq.parse(try AutoEq.fetchParametric(hit, from: src)).preamp == -1)
+}
+
+@Test func downloadsCachedByOriginAndForExplicitUrls() throws {
+    let dir = tmpDir()
+    let txt = "Preamp: -2 dB\nFilter 1: ON PK Fc 100 Hz Gain 1 dB Q 1\n"
+    nonisolated(unsafe) var online = true
+    let dl: (String) throws -> String = { url in
+        guard online else { throw EarqError("fetch_failed", "offline") }
+        return url.hasSuffix("INDEX.md") ? "- [Foo](./m/over-ear/Foo) by m\n" : txt
+    }
+    func run(_ args: [String]) -> (obj: [String: Any], exit: Int32) {
+        let r = runCLI(args, env: CLIEnv(paths: EarqPaths(supportDir: dir), download: dl))
+        return ((try? JSONSerialization.jsonObject(with: Data(r.stdout.utf8))) as? [String: Any] ?? [:], r.exit)
+    }
+    // explicit URL import, then offline re-import
+    #expect(run(["autoeq", "import", "https://example.com/a/ParametricEQ.txt", "--name", "u1"]).exit == 0)
+    online = false
+    let again = run(["autoeq", "import", "https://example.com/a/ParametricEQ.txt", "--name", "u2"])
+    #expect(again.exit == 0 && again.obj["preamp_db"] as? Double == -2)
+    #expect(run(["autoeq", "import", "https://example.com/other.txt", "--name", "u3"]).exit == 1)
+
+    // origin A cached; origin B (offline fork) must not be served A's index
+    online = true
+    let cache = dir.appendingPathComponent("autoeq-cache")
+    let a = AutoEq.Source(base: "https://a.example/results", cacheDir: cache, download: dl)
+    #expect(try AutoEq.loadIndex(a).count == 1)
+    online = false
+    #expect(try AutoEq.loadIndex(a).count == 1)   // same origin offline: cached
+    let b = AutoEq.Source(base: "https://b.example/results", cacheDir: cache, download: dl)
+    #expect(throws: EarqError.self) { try AutoEq.loadIndex(b) }
+}
+
+@Test func exportPreservesPrecision() throws {
+    let p = Profile(name: "q", preampDb: -0.0001234, bands: [Band(id: "b1", type: .peak, fcHz: 1000.123456, gainDb: 3, q: 0.0004)])
+    let ex = try AutoEq.export(p, allowLossy: false)
+    #expect(!ex.text.contains("e-") && !ex.text.contains("E"))
+    let back = try AutoEq.parse(ex.text)
+    #expect(back.filters[0].q == 0.0004 && back.filters[0].fc == 1000.123456 && back.preamp == -0.0001234)
+    let tiny = Profile(name: "t", bands: [Band(id: "b1", type: .peak, fcHz: 1000, gainDb: 1, q: 1e-80)])
+    #expect(throws: EarqError.self) { try AutoEq.export(tiny, allowLossy: false) }
+}
+
+@Test func doctorReportsRouteAndInstallDiagnostics() throws {
+    func doctor(_ cfg: [String: Any], status: JSONValue, devices: JSONValue, apps: [String] = []) throws -> [String: String] {
+        let dir = startMock { req in
+            req.method == "status" ? .success(id: req.id, status)
+                : req.method == "devices" ? .success(id: req.id, devices) : .failure(id: req.id, code: "x", message: "x")
+        }
+        try JSONSerialization.data(withJSONObject: cfg).write(to: dir.appendingPathComponent("config.json"))
+        let r = runCLI(["doctor"], env: CLIEnv(paths: EarqPaths(supportDir: dir), appSearchPaths: apps))
+        let o = try #require(try JSONSerialization.jsonObject(with: Data(r.stdout.utf8)) as? [String: Any])
+        #expect(r.exit == 0)
+        var out: [String: String] = ["ok": "\(o["ok"] as! Bool)"]
+        for c in o["checks"] as! [[String: Any]] { out[c["check"] as! String] = c["status"] as? String }
+        return out
+    }
+    let devs: JSONValue = .object(["outputs": .array([.object(["uid": .string("DAC-1"), "name": .string("DAC"), "rate": .number(44100)])]),
+                                   "apps": .array([.object(["bundle_id": .string("com.apple.Music")])])])
+    let fake = tmpDir().appendingPathComponent("earqd.app")
+    try FileManager.default.createDirectory(at: fake, withIntermediateDirectories: true)
+
+    let healthy = try doctor(["output": ["device": "DAC-1"]],
+                             status: .object(["smappservice": .string("enabled"), "tcc": .string("granted")]), devices: devs)
+    #expect(healthy["output_device"] == "ok" && healthy["smappservice"] == "ok" && healthy["tcc"] == "ok" && healthy["input_source"] == "ok")
+    #expect(healthy["bundle_signing"] == "error" && healthy["ok"] == "false")   // no app installed in the search path
+
+    let bad = try doctor(["output": ["device": "GONE"]],
+                         status: .object(["smappservice": .string("requiresApproval"), "tcc": .string("denied")]), devices: devs, apps: [fake.path])
+    #expect(bad["output_device"] == "error" && bad["tcc"] == "error" && bad["smappservice"] == "warn")
+    #expect(bad["bundle_signing"] == "error")   // unsigned bundle fails codesign --verify
+
+    let silent = try doctor([:], status: .object([:]), devices: devs)
+    #expect(silent["output_device"] == "warn" && silent["tcc"] == "warn" && silent["smappservice"] == "warn")
 }
