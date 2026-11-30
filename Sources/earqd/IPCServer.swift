@@ -4,18 +4,37 @@ import Foundation
 
 // MARK: - Unix socket server
 
+/// Per-request state shared by the socket queue and the handler thread: wait admission and
+/// cancellation when the client disconnects.
+final class IPCRequestContext: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    fileprivate var admit: () -> Bool = { false }
+
+    init() {}
+
+    /// The client went away: a handler blocked in `--wait` can return (its run keeps playing).
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    fileprivate func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+
+    /// Takes the server's single `--wait` slot for this request (until it returns or the client
+    /// disconnects). Call only after validating the request, so usage errors are never masked.
+    func admitWait() -> Bool { admit() }
+}
+
 /// Newline-delimited JSON over `earqd.sock`: one `IPCRequest` per line, one `IPCResponse` per line.
 /// Socket I/O is nonblocking on a serial queue. Only complete requests use workers, never idle
 /// sockets, and a waiting tone cannot consume the workers needed by Stop and Status.
 final class IPCServer {
     let path: String
-    private let handler: (IPCRequest) -> IPCResponse
+    private let handler: (IPCRequest, IPCRequestContext) -> IPCResponse
     private let acceptQueue = DispatchQueue(label: "earqd.ipc.accept")
     private let connQueue = DispatchQueue(label: "earqd.ipc.conn", attributes: .concurrent)
     private var source: DispatchSourceRead?
     private var idleTimer: DispatchSourceTimer?
     private var connections: [Int32: Connection] = [:]
-    private var waitInProgress = false
+    /// The connection holding the single `--wait` slot.
+    private var waitOwner: Connection?
     private static let maxConnections = 192
 
     private final class Connection {
@@ -26,7 +45,11 @@ final class IPCServer {
         var output = Data()
         var sent = 0
         var eof = false
+        /// A request is being handled or its response written.
         var busy = false
+        var readsSuspended = false
+        /// Set while the handler runs.
+        var context: IPCRequestContext?
         var activity = DispatchTime.now()
 
         init(_ fd: Int32, queue: DispatchQueue) {
@@ -38,7 +61,7 @@ final class IPCServer {
     private var fd: Int32 = -1
     static let maxLine = 1 << 20
 
-    init(path: String, handler: @escaping (IPCRequest) -> IPCResponse) {
+    init(path: String, handler: @escaping (IPCRequest, IPCRequestContext) -> IPCResponse) {
         self.path = path; self.handler = handler
     }
 
@@ -120,11 +143,17 @@ final class IPCServer {
             guard getpeereid(fd, &uid, &gid) == 0, uid == getuid(), fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
                 setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size)) == 0
             else { close(fd); continue }
+            // At the cap, make room by closing the longest-idle connection that is not inside a
+            // request (or wait); refuse only when every connection is busy.
             if connections.count >= Self.maxConnections {
-                let data = encode(.failure(id: nil, code: "ipc_busy", message: "too many IPC connections"))
-                _ = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
-                close(fd)
-                continue
+                guard let idle = connections.values.filter({ !$0.busy }).min(by: { $0.activity < $1.activity })
+                else {
+                    let data = encode(.failure(id: nil, code: "ipc_busy", message: "too many IPC connections"))
+                    _ = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
+                    close(fd)
+                    continue
+                }
+                disconnect(idle)
             }
             let c = Connection(fd, queue: acceptQueue)
             connections[fd] = c
@@ -143,23 +172,53 @@ final class IPCServer {
         }
     }
 
+    private func suspendReads(_ c: Connection) {
+        guard !c.readsSuspended else { return }
+        c.readsSuspended = true; c.readSource.suspend()
+    }
+
+    private func resumeReads(_ c: Connection) {
+        guard c.readsSuspended else { return }
+        c.readsSuspended = false; c.readSource.resume()
+    }
+
     private func disconnect(_ c: Connection) {
         connections[c.fd] = nil
+        if waitOwner === c { waitOwner = nil }
+        c.context?.cancel(); c.context = nil
         c.writeSource?.cancel(); c.writeSource = nil
         c.readSource.cancel()
-        if c.busy { c.readSource.resume() }  // cancellation needs a resumed source
+        resumeReads(c)  // cancellation needs a resumed source
+    }
+
+    /// A full close (not a half-close after the request) leaves the socket unconnected.
+    private static func peerConnected(_ fd: Int32) -> Bool {
+        var addr = sockaddr_storage()
+        var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        return withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &len) == 0 }
+        }
     }
 
     private func readReady(_ c: Connection) {
-        guard connections[c.fd] === c, !c.busy else { return }
+        guard connections[c.fd] === c, !c.readsSuspended else { return }
         var chunk = [UInt8](repeating: 0, count: 8192)
         let n = read(c.fd, &chunk, chunk.count)
         if n < 0 {
             if errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK { disconnect(c) }
             return
         }
-        c.activity = .now()
         if n == 0 { c.eof = true } else { c.input.append(contentsOf: chunk[..<n]) }
+        if c.busy {
+            // Reads stay on while the handler runs, only to notice the client leaving.
+            if n == 0 {
+                if Self.peerConnected(c.fd) { suspendReads(c) } else { disconnect(c) }
+            } else if c.input.count > Self.maxLine {
+                suspendReads(c)  // pipelined bytes wait for this response
+            }
+            return
+        }
+        c.activity = .now()
         nextLine(c)
     }
 
@@ -172,7 +231,7 @@ final class IPCServer {
                 respond(c, .failure(id: nil, code: "bad_request", message: "request line too long"))
                 return
             }
-            guard nl != nil || c.eof else { return }
+            guard nl != nil || c.eof else { break }
             let line = c.input.prefix(upTo: end)
             c.input = nl.map { Data(c.input.suffix(from: c.input.index(after: $0))) } ?? Data()
             if line.allSatisfy({ $0 == 0x20 || $0 == 0x0D }) { continue }
@@ -183,35 +242,39 @@ final class IPCServer {
                         id: nil, code: "bad_request", message: "malformed IPC request (expected {id, method, params})"))
                 return
             }
-            let waiting =
-                (req.method == "tone.sweep" || req.method == "tone.audition") && bool(req.params["wait"]) == true
-            if waiting && waitInProgress {
-                respond(
-                    c, .failure(id: req.id, code: "ipc_busy", message: "another tone --wait is already in progress"))
-                return
-            }
-            if waiting { waitInProgress = true }
-            pauseReads(c)
-            connQueue.async { [weak self, weak c] in
-                guard let self, let c else { return }
-                let result = self.handler(req)
-                self.acceptQueue.async {
-                    if waiting { self.waitInProgress = false }
-                    if self.connections[c.fd] === c { self.respond(c, result) }
-                }
-            }
+            dispatch(req, on: c)
             return
         }
-        if c.eof { disconnect(c) }
+        if c.eof { disconnect(c) } else { resumeReads(c) }
     }
 
-    private func pauseReads(_ c: Connection) {
-        guard !c.busy else { return }
-        c.busy = true; c.readSource.suspend()
+    private func dispatch(_ req: IPCRequest, on c: Connection) {
+        let ctx = IPCRequestContext()
+        ctx.admit = { [weak self, weak c] in
+            guard let self else { return false }
+            return self.acceptQueue.sync {
+                guard let c, self.connections[c.fd] === c, self.waitOwner == nil else { return false }
+                self.waitOwner = c
+                return true
+            }
+        }
+        c.busy = true; c.context = ctx
+        if c.eof { suspendReads(c) } else { resumeReads(c) }
+        connQueue.async { [weak self, weak c] in
+            guard let self, let c else { return }
+            let result = self.handler(req, ctx)
+            self.acceptQueue.async {
+                if self.waitOwner === c { self.waitOwner = nil }
+                guard self.connections[c.fd] === c else { return }
+                c.context = nil
+                self.respond(c, result)
+            }
+        }
     }
 
     private func respond(_ c: Connection, _ response: IPCResponse) {
-        pauseReads(c)
+        c.busy = true
+        suspendReads(c)
         c.output = encode(response); c.sent = 0; c.activity = .now()
         flush(c)
     }
@@ -238,15 +301,15 @@ final class IPCServer {
         }
         c.writeSource?.cancel(); c.writeSource = nil
         c.output = Data()
-        c.busy = false; c.readSource.resume()
+        c.busy = false
         // Process buffered pipelined lines before reading any more bytes, without recursion.
         if !c.input.isEmpty || c.eof {
-            pauseReads(c)
             acceptQueue.async { [weak self, weak c] in
-                guard let self, let c, self.connections[c.fd] === c else { return }
-                c.busy = false; c.readSource.resume()
+                guard let self, let c, self.connections[c.fd] === c, !c.busy else { return }
                 self.nextLine(c)
             }
+        } else {
+            resumeReads(c)
         }
     }
 

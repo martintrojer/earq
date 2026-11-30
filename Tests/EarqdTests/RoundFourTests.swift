@@ -80,3 +80,84 @@ struct CanceledTeardownTests {
         #expect(s["tone"]["route"].string == "sim-dac" && s["io"]["sample_rate"].number == 48000)
     }
 }
+
+@Suite("IPC admission (round four)")
+struct IPCAdmissionTests {
+    @Test func shortControlsWorkWithTheConnectionCapFullOfIdleClients() throws {
+        raiseFileLimit()
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let w = BackgroundWait(d, "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "octaves_per_second": .number(0.01)])
+        #expect(running(d))
+        var clients: [Int32] = []
+        defer { for fd in clients { close(fd) } }
+        for _ in 0..<200 { clients.append(try rawConnect(d)) }
+        #expect(try d.client.call("status", timeout: 5)["tone"]["status"].string == "running")
+        #expect(try d.client.call("ping", timeout: 5)["pong"].bool == true)
+        let r = d.cli(["tone", "stop"])
+        #expect(r["stopped"].bool == true)
+        // the waiting connection is inside a request and is never evicted
+        #expect(try w.result()["status"].string == "stopped")
+    }
+
+    @Test func aDisconnectedWaiterReleasesTheWaitSlotWithoutStoppingTheRun() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let fd = try rawConnect(d)
+        let req = IPCRequest(
+            method: "tone.sweep",
+            params: [
+                "from_hz": .number(1000), "to_hz": .number(2000), "octaves_per_second": .number(0.01),
+                "wait": .bool(true),
+            ])
+        var line = try JSONEncoder().encode(req)
+        line.append(0x0A)
+        #expect(line.withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) } == line.count)
+        #expect(running(d))
+        let id = try d.call("tone.status")["run_id"]
+        close(fd)
+        #expect(eventually(5) { d.log.contains("client disconnected") })
+        #expect(try d.call("tone.status")["run_id"] == id)
+        #expect(try d.call("tone.status")["status"].string == "running")  // a disconnect is not a stop
+        let r = try d.client.call(
+            "tone.sweep",
+            [
+                "from_hz": .number(1000), "to_hz": .number(1010), "octaves_per_second": .number(20),
+                "wait": .bool(true),
+            ], timeout: 10)
+        #expect(r["status"].string == "completed")
+    }
+
+    /// A client may half-close after its request: that is not a disconnect, and it gets its answer.
+    @Test func aHalfClosedWaiterStillGetsItsResponse() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let fd = try rawConnect(d)
+        defer { close(fd) }
+        var tv = timeval(tv_sec: 10, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        let req = IPCRequest(
+            method: "tone.sweep",
+            params: [
+                "from_hz": .number(1000), "to_hz": .number(1100), "octaves_per_second": .number(0.5),
+                "wait": .bool(true),
+            ])
+        var line = try JSONEncoder().encode(req)
+        line.append(0x0A)
+        #expect(line.withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) } == line.count)
+        #expect(running(d))
+        shutdown(fd, SHUT_WR)
+        var data = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while !data.contains(0x0A) {
+            let n = read(fd, &chunk, chunk.count)
+            if n <= 0 { break }
+            data.append(contentsOf: chunk[0..<n])
+        }
+        let r = try JSONDecoder().decode(IPCResponse.self, from: data.prefix { $0 != 0x0A })
+        #expect(r.ok && r.result?["status"].string == "completed")
+    }
+}

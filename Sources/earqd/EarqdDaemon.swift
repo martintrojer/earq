@@ -283,7 +283,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             earq_engine_set_state_once(engine, Self.engineIndex(config.state), 0)
             reconcile()
         }
-        let srv = IPCServer(path: paths.socketURL.path) { [unowned self] in self.handle($0) }
+        let srv = IPCServer(path: paths.socketURL.path) { [unowned self] in self.handle($0, $1) }
         do { try srv.start() } catch {
             queue.sync { backend.shutdown() }
             throw error
@@ -1499,13 +1499,18 @@ final class EarqdDaemon: AudioBackendDelegate {
 
     // MARK: IPC
 
-    func handle(_ req: IPCRequest) -> IPCResponse {
+    func handle(_ req: IPCRequest, _ ctx: IPCRequestContext) -> IPCResponse {
         do {
+            let waiting =
+                (req.method == "tone.sweep" || req.method == "tone.audition") && bool(req.params["wait"]) == true
+            if waiting {
+                guard ctx.admitWait() else {
+                    throw EarqError("ipc_busy", "another tone --wait is already in progress")
+                }
+            }
             var result = try queue.sync { try dispatch(req.method, req.params) }
-            if req.method == "tone.sweep" || req.method == "tone.audition", bool(req.params["wait"]) == true,
-                case .object(let o) = result, let rid = str(o["run_id"])
-            {
-                result = try waitFor(rid, duration: num(o["duration_s"]) ?? Self.maxRunSeconds)
+            if waiting, case .object(let o) = result, let rid = str(o["run_id"]) {
+                result = try waitFor(rid, start: o, duration: num(o["duration_s"]) ?? Self.maxRunSeconds, ctx)
             }
             return .success(id: req.id, result)
         } catch let e as EarqError {
@@ -1516,10 +1521,17 @@ final class EarqdDaemon: AudioBackendDelegate {
     }
 
     /// `--wait`: block this connection (never the control queue) until the run ends.
-    /// Never reports success while the run is still active.
-    private func waitFor(_ runId: String, duration: Double) throws -> JSONValue {
+    /// Never reports success while the run is still active. A client that disconnects ends the
+    /// wait, not the run.
+    private func waitFor(
+        _ runId: String, start: [String: JSONValue], duration: Double, _ ctx: IPCRequestContext
+    ) throws -> JSONValue {
         let deadline = ProcessInfo.processInfo.systemUptime + min(duration, Self.maxRunSeconds) + 5  // monotonic
         while ProcessInfo.processInfo.systemUptime < deadline {
+            if ctx.isCancelled {
+                queue.sync { log(.info, "--wait for \(runId) ended: client disconnected; the run continues") }
+                throw EarqError("canceled", "client disconnected")
+            }
             if let r = queue.sync(execute: { () -> JSONValue? in
                 guard let o = outcomes[runId] else { return nil }
                 return .object([
