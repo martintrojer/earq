@@ -485,4 +485,34 @@ public enum TrainingTiming {
     public static let leadSeconds = 4.0
     /// Seconds after the fault so the user can still react within the sweep.
     public static let tailSeconds = 3.0
+    /// Least range (octaves) the fault centre may move over, so its position stays unpredictable.
+    public static let minTravelOctaves = 1.0 / 3
+
+    public struct Placement: Equatable, Sendable {
+        public var fromHz, toHz: Double  // the sweep
+        public var fcRange: ClosedRange<Double>  // where the fault centre may land
+    }
+
+    /// Sweep range and fault positions for a training window, using the grader's audible-spread model:
+    /// the fault's audible onset (`fc / 2^spread`) comes `leadSeconds` or more after the sweep starts, its
+    /// audible end leaves `tailSeconds`, and the audible fault stays inside the window. When the window is
+    /// too narrow for that plus `minTravelOctaves` of travel, the sweep starts earlier and ends later
+    /// (never by more than the lead/tail themselves). The sweep range does not depend on the fault position.
+    public static func placement(
+        fromHz wf: Double, toHz wt: Double, signal: Signal, q: Double, ops: Double
+    ) -> Placement? {
+        guard wf > 0, wt > wf, ops > 0 else { return nil }
+        let spread = Trial.spreadOctaves(signal: signal, q: q)
+        let lead = ops * leadSeconds, tail = ops * tailSeconds
+        let spare = log2(wt / wf) - 2 * spread - lead - tail - minTravelOctaves
+        var below = 0.0, above = 0.0
+        if spare < 0 {
+            below = min(lead, -spare * lead / (lead + tail))
+            above = min(tail, -spare - below)
+        }
+        let from = wf / pow(2, below), to = wt * pow(2, above)
+        let lo = from * pow(2, lead + spread), hi = to / pow(2, tail + spread)
+        guard lo <= hi else { return nil }
+        return Placement(fromHz: from, toHz: to, fcRange: lo...hi)
+    }
 }

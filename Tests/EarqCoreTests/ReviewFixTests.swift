@@ -184,3 +184,62 @@ private final class Recorder {
     _ = cli(["train", "trial", "--kind", "none"], rec.dir)
     #expect(rec.last("tone.sweep")?["signal"] == .string("warble"))
 }
+
+// MARK: 4. fault placement uses the grader's audible onset
+
+private func num(_ v: JSONValue?) -> Double? { if case .number(let d)? = v { return d } else { return nil } }
+
+@Test func faultPlacementKeepsTheModelledOnsetAfterTheLead() throws {
+    let rec = Recorder()
+    try rec.setUp([:])
+    let cases: [[String]] = [
+        ["--signal", "pink-oct", "--q", "2", "--fc", "1"],  // review repro: clamped to the lowest position
+        ["--signal", "pink-oct", "--q", "2", "--fc", "20k"],  // and the highest
+        ["--signal", "pink-oct", "--q", "0.5", "--fc", "1"],
+        ["--signal", "pink-third", "--q", "4", "--fc", "1"],
+        ["--signal", "sine", "--q", "20", "--fc", "1"],
+        ["--signal", "pink-oct", "--q", "2", "--speed", "0.3", "--fc", "1"],
+    ] + (0..<20).map { ["--signal", "pink-oct", "--q", "2", "--seed", "\($0)"] }
+    for extra in cases {
+        for window in ["0", "1"] {
+            let r = cli(["train", "trial", "--window", window] + extra, rec.dir)
+            guard r.exit == 0 else {
+                Issue.record("\(extra): \(r.raw)")
+                continue
+            }
+            let p = try #require(rec.last("tone.sweep"))
+            let from = try #require(num(p["from_hz"])), to = try #require(num(p["to_hz"]))
+            let ops = try #require(num(p["octaves_per_second"]))
+            guard case .object(let inj)? = p["inject"], let fc = num(inj["fc_hz"]), let q = num(inj["q"]) else {
+                Issue.record("no inject"); continue
+            }
+            let signal = try #require(Signal(rawValue: r.obj["signal"] as! String))
+            let spread = Trial.spreadOctaves(signal: signal, q: q)
+            let onset = fc / pow(2, spread), end = fc * pow(2, spread)
+            // the modelled onset comes at least `lead` seconds into the sweep, the end leaves `tail` seconds
+            #expect(log2(onset / from) / ops >= TrainingTiming.leadSeconds - 1e-9, "\(extra): onset too early")
+            #expect(log2(to / end) / ops >= TrainingTiming.tailSeconds - 1e-9, "\(extra): no time to react")
+            // the audible fault stays inside the flat training window
+            let w = try #require(r.obj["window"] as? [String: Double])
+            #expect(onset >= w["from_hz"]! * (1 - 1e-12) && end <= w["to_hz"]! * (1 + 1e-12), "\(extra)")
+            // and an immediate reaction to the onset grades as a hit, not too_early
+            let g = Trial.grade(
+                fault: .band(fcHz: fc, gainDb: 9, q: q), fromHz: from, ops: ops,
+                stopHz: onset * pow(2, ops * 0.3), signal: signal)
+            #expect(g.outcome == .hit, "\(extra): \(g.outcome)")
+        }
+    }
+}
+
+@Test func faultPositionStaysRandomAtDefaults() throws {
+    let rec = Recorder()
+    try rec.setUp([:])
+    var fcs = Set<Double>()
+    for seed in 0..<10 {
+        #expect(cli(["train", "trial", "--seed", "\(seed)"], rec.dir).exit == 0)
+        if case .object(let inj)? = rec.last("tone.sweep")?["inject"], let fc = num(inj["fc_hz"]) { fcs.insert(fc) }
+    }
+    #expect(fcs.count == 10)
+    let lo = fcs.min()!, hi = fcs.max()!
+    #expect(log2(hi / lo) > 0.15)  // spread over a real range, not pinned to one spot
+}

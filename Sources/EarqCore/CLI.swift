@@ -596,35 +596,36 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         let kind = try a.pick("kind", FaultKind.allCases) ?? .peak
         let ops = try a.num("speed") ?? cfg.sweep.octavesPerSecond
         guard ops > 0, ops <= 1 else { throw EarqError("usage", "--speed must be in (0, 1] octaves per second") }
-        // The fault never lands in the first seconds and leaves time afterwards to react.
-        let lo = w.fromHz * pow(2, ops * TrainingTiming.leadSeconds),
-            hi = w.toHz / pow(2, ops * TrainingTiming.tailSeconds)
-        guard lo < hi else { throw EarqError("usage", "window too narrow at \(fmt(ops)) oct/s; use a slower --speed") }
+        let mag = abs(try a.num("gain") ?? 9)
+        guard mag >= 0.5, mag <= 12 else { throw EarqError("usage", "--gain must be within 0.5…12 dB") }
+        // catch trials are placed with the same Q, so their sweep is indistinguishable
+        let q = try a.num("q") ?? 4
+        guard q >= 0.5, q <= 20 else { throw EarqError("usage", "--q must be within 0.5…20") }
+        // Grading needs a stop frequency, so never fall back to broadband pink.
+        let signal = try a.pick("signal", Signal.auditionCases) ?? cfg.sweep.signal.withFrequency
+        let seed = try a.int("seed", range: -(1 << 53)...(1 << 53))
+        // The fault's audible onset never lands in the first seconds and leaves time afterwards to react.
+        guard let place = TrainingTiming.placement(fromHz: w.fromHz, toHz: w.toHz, signal: signal, q: q, ops: ops)
+        else { throw EarqError("usage", "window too narrow at \(fmt(ops)) oct/s; use a slower --speed") }
+        let lo = place.fcRange.lowerBound, hi = place.fcRange.upperBound
         var fc =
             try a.hz("fc")
             ?? {
                 var rng: any RandomNumberGenerator = SystemRandomNumberGenerator()
-                if let s = try a.int("seed", range: -(1 << 53)...(1 << 53)) { rng = SeededRNG(seed: UInt64(abs(s))) }
+                if let s = seed { rng = SeededRNG(seed: UInt64(abs(s))) }
                 return lo * pow(hi / lo, Double.random(in: 0...1, using: &rng))
             }()
         fc = min(max(fc, lo), hi)
-        // Grading needs a stop frequency, so never fall back to broadband pink.
-        let signal = try a.pick("signal", Signal.auditionCases) ?? cfg.sweep.signal.withFrequency
         var params: [String: JSONValue] = [
-            "from_hz": .number(w.fromHz), "to_hz": .number(w.toHz), "signal": .string(signal.rawValue),
+            "from_hz": .number(place.fromHz), "to_hz": .number(place.toHz), "signal": .string(signal.rawValue),
             "octaves_per_second": .number(ops), "pulse": .bool(a.flags.contains("pulse")), "on": .string("off"),
         ]
         let (hp, _) = ProfileStore.splitName(p.name)
         var trial: [String: JSONValue] = ["kind": .string(kind.rawValue), "profile": .string(p.name)]
         if let h = hp ?? cfg.headphone { trial["headphone"] = .string(h) }
         params["trial"] = .object(trial)
-        var gain = 0.0, q = 0.0
+        let gain = kind == .none ? 0 : kind == .dip ? -mag : mag
         if kind != .none {
-            let mag = abs(try a.num("gain") ?? 9)
-            guard mag >= 0.5, mag <= 12 else { throw EarqError("usage", "--gain must be within 0.5…12 dB") }
-            gain = kind == .dip ? -mag : mag
-            q = try a.num("q") ?? 4
-            guard q >= 0.5, q <= 20 else { throw EarqError("usage", "--q must be within 0.5…20") }
             params["inject"] = .object([
                 "type": .string("peak"), "fc_hz": .number(fc), "gain_db": .number(gain), "q": .number(q),
             ])
@@ -635,10 +636,11 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         // The fault position stays hidden until `earq train result` / `answer`.
         return .object([
             "run_id": ro["run_id"] ?? .null, "status": ro["status"] ?? .null, "duration_s": ro["duration_s"] ?? .null,
-            "kind": .string(kind.rawValue), "gain_db": .number(gain), "q": .number(q),
+            "kind": .string(kind.rawValue), "gain_db": .number(gain), "q": .number(kind == .none ? 0 : q),
             "signal": .string(signal.rawValue),
             "pulse": .bool(a.flags.contains("pulse")), "octaves_per_second": .number(ops),
             "window": .object(["from_hz": .number(w.fromHz), "to_hz": .number(w.toHz)]),
+            "sweep": .object(["from_hz": .number(place.fromHz), "to_hz": .number(place.toHz)]),
             "note": .string(
                 "blind trial: fault position hidden; the user presses \(hotkeyDisplay(cfg.sweep.stopHotkey)) when they hear it. "
                     + "The first \(fmt(TrainingTiming.leadSeconds)) s never contain the fault."),
