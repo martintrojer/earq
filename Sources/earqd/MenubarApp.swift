@@ -255,16 +255,10 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refresh() {
         model = daemon.menuModel()
-        let t: String
-        switch model.effective {
-        case .a: t = "A"
-        case .b: t = "B"
-        case .off: t = "Off"
-        case .detached: t = "–"
-        }
         item.button?.image = statusIcon
         item.button?.imagePosition = .imageLeading
-        item.button?.title = model.toneRunning ? " \(t) ♪" : " \(t)"
+        item.button?.title =
+            " " + MenubarTitle.text(state: model.effective, headphone: model.headphone, toneRunning: model.toneRunning)
         item.button?.toolTip = "earq: \(model.statusLine)"
         syncHotkeys()
         syncLiveTimer()

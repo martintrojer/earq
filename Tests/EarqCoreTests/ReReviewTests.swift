@@ -282,3 +282,14 @@ private func sweepRange(_ rec: Recorder) -> (Double, Double)? {
     #expect(cli(["headphone", "hd600"], rec.dir).exit == 0)
     #expect(rec.last("headphone") == ["name": .string("hd600")])
 }
+
+@Test func menubarTitleNamesTheHeadphone() {
+    #expect(MenubarTitle.text(state: .a, headphone: nil, toneRunning: false) == "A")
+    #expect(MenubarTitle.text(state: .b, headphone: "aune-ar5000", toneRunning: false) == "aune-ar5000 · B")
+    #expect(MenubarTitle.text(state: .off, headphone: "hd600", toneRunning: true) == "hd600 · Off ♪")
+    #expect(MenubarTitle.text(state: .detached, headphone: "hd600", toneRunning: false) == "hd600 · –")
+    // long names are shortened so the status item stays small
+    #expect(
+        MenubarTitle.text(state: .a, headphone: "sennheiser-hd800s-modded", toneRunning: false)
+            == "sennheiser-hd80… · A")
+}
