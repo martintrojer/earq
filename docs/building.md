@@ -1,77 +1,69 @@
-# Building, signing, and installing earq
+# Installing, building, and signing earq
 
-## Requirements
+## Option A: Install a prebuilt DMG (recommended)
 
-- macOS 14.4 or later (Apple silicon or Intel)
-- Xcode Command Line Tools (`swift` 5.9+ / 6.x)
-- No third-party packages or paid Apple Developer account required
+Download `earq-<version>-macos-arm64.dmg` from [GitHub Releases](../../releases). Each DMG contains:
+- `earqd.app` (menubar daemon)
+- `earq` (JSON CLI binary)
+- `skill/SKILL.md` (the `earq-setup` guided setup skill)
 
-## Build & test
-
-```bash
-swift build --disable-sandbox
-swift test --disable-sandbox
-```
-
-> **Note:** Tests use `swift-testing` (`import Testing`), which works with Command Line Tools alone (full Xcode / `XCTest` is not required).
-
-## Code signing & TCC permissions
-
-macOS tracks **System Audio Recording** permissions (TCC) by an app's **code-signing identity** (its Designated Requirement):
-
-- **Ad-hoc signing (`codesign --sign -`, the default):** binds the grant to the exact binary hash. Every rebuild invalidates the permission, causing macOS to re-prompt or silently feed zeros to the tap.
-- **Local self-signed certificate (recommended, free):** binds the grant to your certificate + bundle ID (`com.earq.earqd`), so TCC permissions **survive rebuilds**.
-
-### Create a local self-signed certificate (one-time, ~30 seconds)
-
-1. Open **Keychain Access** (Spotlight → `Keychain Access`).
-2. Menu bar: **Keychain Access → Certificate Assistant → Create a Certificate…**
-3. Enter:
-   - **Name:** `earq-dev` (or any name you prefer)
-   - **Identity Type:** `Self Signed Root`
-   - **Certificate Type:** `Code Signing`
-4. Click **Create** (accept defaults).
-5. Confirm it is visible to `codesign`:
-   ```bash
-   security find-identity -v -p codesigning
-   ```
-
-## Bundle `earqd.app` and `earq`
+Install:
 
 ```bash
-SIGN_IDENTITY="earq-dev" ./scripts/bundle-earqd.sh
-```
+# 1. Mount the DMG (double-click it) and copy the app + CLI
+cp -R /Volumes/earq*/earqd.app /Applications/
+cp /Volumes/earq*/earq /usr/local/bin/earq
 
-This produces:
-- `build/earqd.app` — signed menubar app bundle with `LSUIElement = true` and `NSAudioCaptureUsageDescription`
-- `build/earq` — release CLI binary
+# 2. Clear macOS Gatekeeper quarantine (release builds are ad-hoc signed, not notarized)
+xattr -dr com.apple.quarantine /Applications/earqd.app /usr/local/bin/earq
 
-Verify the bundle signature:
-```bash
-codesign --verify --verbose build/earqd.app
-```
-
-## Install
-
-```bash
-# Copy app to /Applications and CLI to PATH
-cp -R build/earqd.app /Applications/
-cp build/earq /usr/local/bin/earq
-
-# Initialize the profiles git repository
-mkdir -p ~/Library/Application\ Support/earq/profiles
+# 3. Install the agent skill and initialize the profiles git repo
+mkdir -p ~/.agents/skills/earq-setup ~/Library/Application\ Support/earq/profiles
+cp /Volumes/earq*/skill/SKILL.md ~/.agents/skills/earq-setup/SKILL.md
 git -C ~/Library/Application\ Support/earq/profiles init
 
-# Launch earqd
+# 4. Launch earqd
 open /Applications/earqd.app
 ```
 
-Install the guided setup skill (`skills/earq-setup/SKILL.md`) into your agent's skills directory (for example `~/.agents/skills/earq-setup/SKILL.md`).
+> **Note on ad-hoc signed releases:** Because prebuilt DMGs are ad-hoc signed, upgrading to a new release changes the binary's hash and may require re-toggling `earqd` in *System Settings → Privacy & Security → Screen & System Audio Recording*. If you rebuild or upgrade frequently, see the optional self-signed certificate section below.
 
-## First-run hardware checklist
+---
 
-1. Run `earq doctor` and `earq devices`.
-2. Select your USB DAC explicitly (`earq config output.device <uid>` or from the menubar **Output** menu).
-3. Play a track in Music and switch to **Preset A** or **Off**; approve the macOS System Audio Recording prompt when it appears.
-4. Confirm `earq status` reports `effective_state` matching `desired_state`, `tcc: "ok"`, and your DAC's sample rate.
-5. Before running your first sweep or audition, click **Arm tones for current output** in the menubar.
+## Option B: Build from source
+
+### Requirements
+- macOS 14.4 or later (Apple silicon or Intel)
+- Xcode Command Line Tools (`swift` 5.9+ / 6.x)
+- No third-party packages or paid Apple Developer account
+
+### Build, test, and bundle
+
+```bash
+swift build --disable-sandbox
+swift test --disable-sandbox        # uses swift-testing (no full Xcode / XCTest needed)
+./scripts/bundle-earqd.sh release   # builds build/earqd.app + build/earq
+./scripts/package-dmg.sh 0.1.0      # optional: packages build/earq-0.1.0-macos-<arch>.dmg + .sha256
+```
+
+---
+
+## Optional extra: local self-signed certificate (keeps TCC across rebuilds)
+
+macOS tracks **System Audio Recording** permissions (TCC) by code-signing identity. Ad-hoc signing (`-`) ties the grant to the exact binary hash, so every rebuild resets it. Creating a free local self-signed certificate in Keychain Access ties the grant to your certificate + bundle ID (`com.earq.earqd`), so TCC survives rebuilds:
+
+1. Open **Keychain Access** → menu bar **Keychain Access → Certificate Assistant → Create a Certificate…**
+2. Set **Name:** `earq-dev`, **Identity Type:** `Self Signed Root`, **Certificate Type:** `Code Signing`, then click **Create**.
+3. Verify and build:
+   ```bash
+   security find-identity -v -p codesigning
+   SIGN_IDENTITY="earq-dev" ./scripts/bundle-earqd.sh release
+   codesign --verify --verbose build/earqd.app
+   ```
+
+---
+
+## CI & Releases
+
+- **CI (`.github/workflows/ci.yml`):** Runs `swift build`, `swift test`, `./scripts/bundle-earqd.sh release`, and `codesign --verify` on every push to `main` and pull request (`macos-15`).
+- **Release (`.github/workflows/release.yml`):** Tagging `v*` (e.g. `git tag v0.1.0 && git push --tags`) or triggering `workflow_dispatch` runs tests, builds the release DMG + SHA-256 checksum, and publishes them to a GitHub Release.

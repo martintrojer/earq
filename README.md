@@ -15,13 +15,17 @@
 
 ## Quick start
 
+Download the latest `.dmg` from [GitHub Releases](../../releases), open it, and:
+
 ```bash
-SIGN_IDENTITY="earq-dev" ./scripts/bundle-earqd.sh   # see docs/building.md for self-signed cert
-open build/earqd.app
-./build/earq doctor && ./build/earq devices
+cp -R /Volumes/earq*/earqd.app /Applications/
+cp /Volumes/earq*/earq /usr/local/bin/earq
+xattr -dr com.apple.quarantine /Applications/earqd.app /usr/local/bin/earq   # ad-hoc signed release
+open /Applications/earqd.app
+earq doctor && earq devices
 ```
 
-Point your agent at `skills/earq-setup/SKILL.md` and say *"set up my headphones"*.
+Point your agent at `skills/earq-setup/SKILL.md` (also inside the DMG) and say *"set up my headphones"*. See [Building & signing](docs/building.md) to build from source or optionally sign with a local certificate.
 
 ## Menubar & CLI
 

@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-bundle:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          sw_vers
+          swift --version
+
+      - name: Build and test
+        run: |
+          swift build --disable-sandbox
+          swift test --disable-sandbox
+
+      - name: Bundle and verify earqd.app
+        run: |
+          ./scripts/bundle-earqd.sh release
+          codesign --verify --verbose build/earqd.app

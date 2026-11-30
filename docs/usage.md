@@ -6,11 +6,15 @@
 
 ## 1. First-time setup
 
-1. **Build, sign, and install** following [Building, signing & installing](building.md).
+1. **Install from the prebuilt DMG** (recommended): download `earq-<version>-macos-arm64.dmg` from GitHub Releases, drag `earqd.app` to `/Applications`, copy `earq` to `/usr/local/bin/earq`, and copy `skill/SKILL.md` to your agent's skills directory (e.g. `~/.agents/skills/earq-setup/SKILL.md`). Because release builds are ad-hoc signed, clear macOS quarantine once:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/earqd.app /usr/local/bin/earq
+   ```
+   *(Prefer building from source or keeping TCC grants across upgrades? See [Building & signing](building.md).)*
 2. **Set your DAC sample rate:** Open **Audio MIDI Setup**, pick your USB DAC, and set it to **96 kHz** (see [DSP design & tradeoffs](dsp.md) for why 96 kHz is the recommended default).
 3. **Launch `earqd.app`** — it appears in the macOS menubar with no dock icon.
 4. **Pick your output DAC:** Open the menubar → **Output** → select your USB DAC. `earq` requires an explicit output device so headphone EQ never silently applies to laptop speakers or AirPods.
-5. **Grant System Audio Recording permission:** Start a track in **Music**, switch `earq` to **Off** or **Preset A**, and approve the macOS System Audio Recording prompt.
+5. **Grant System Audio Recording permission:** Start a track in **Music**, switch `earq` to **Off** or **Preset A**, and approve the macOS System Audio Recording prompt. *(Note: after upgrading an ad-hoc signed release, you may need to re-toggle `earqd` in System Settings → Privacy & Security → Screen & System Audio Recording.)*
 6. **Verify everything:** Ask your agent to run `earq doctor` and `earq status` (or run them yourself). Both should report your DAC UID, sample rate, and `tcc: "ok"`.
 
 ---
