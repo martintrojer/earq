@@ -413,3 +413,21 @@ private func band(fc: Double = 1000, gain: Double = 1, q: Double = 1, type: Stri
         #expect(raw.exit == 0 && raw.raw == ex.text)
     }
 }
+
+// MARK: 11. doctor reports a config the daemon rejects
+
+@Test func doctorReportsTheDaemonsConfigError() throws {
+    func configCheck(_ status: JSONValue) throws -> (status: String?, detail: String?, ok: Bool?) {
+        let mock = MockDaemon { req in .success(id: req.id, req.method == "status" ? status : .object([:])) }
+        try Data(#"{"sweep":{"stop_hotkey":"ctrl+nope"}}"#.utf8).write(to: mock.dir.appendingPathComponent("config.json"))
+        let r = runCLI(["doctor"], env: CLIEnv(paths: EarqPaths(supportDir: mock.dir), appSearchPaths: []))
+        _ = mock
+        let o = try #require(try JSONSerialization.jsonObject(with: Data(r.stdout.utf8)) as? [String: Any])
+        let c = (o["checks"] as? [[String: Any]])?.first { $0["check"] as? String == "config" }
+        return (c?["status"] as? String, c?["detail"] as? String, o["ok"] as? Bool)
+    }
+    let bad = try configCheck(.object(["config_error": .string("sweep.stop_hotkey: unparseable hotkey")]))
+    #expect(bad.status == "error" && bad.detail?.contains("unparseable hotkey") == true && bad.ok == false)
+    let good = try configCheck(.object(["config_error": .null]))
+    #expect(good.status == "ok")
+}

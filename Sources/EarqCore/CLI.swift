@@ -844,6 +844,14 @@ private func doctor(_ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
     } catch let e as EarqError { add("daemon", e.code == "daemon_not_running" ? .warn : .error, e.message) } catch {}
 
     if daemonUp {
+        // The daemon also validates config.json semantically (hotkeys, ranges) and keeps the last good one.
+        if let err = str(status, "config_error"), let i = checks.firstIndex(where: { str($0, "check") == "config" }) {
+            failed = true
+            checks[i] = .object([
+                "check": .string("config"), "status": .string(CheckStatus.error.rawValue),
+                "detail": .string("earqd rejects config.json (running on the last good config): \(err)"),
+            ])
+        }
         if let raw = str(status, "smappservice"), let sm = LoginItemStatus(rawValue: raw) {
             add("smappservice", sm == .enabled ? .ok : .warn, sm.rawValue)
         } else {
