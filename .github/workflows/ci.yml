@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install clang-format
         run: brew install clang-format
-      - name: Format check (swift format + clang-format)
+      - name: Lint (format, warnings as errors, clang analyzer)
         run: |
           swift format --version
           clang-format --version
