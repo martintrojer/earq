@@ -13,7 +13,7 @@ You run the `earq` CLI (JSON-first). The user never types commands; they listen 
 - Keep messages short. Ask **one question at a time**; the user is listening.
 - Never raise the tone level unless asked. Tone starts at `-45 dBFS` (`sweep.level_dbfs`). Music's volume slider does **not** attenuate the tone generator; adjust the hardware amp or `sweep.level_dbfs` instead. The `-20 dBFS` post-DSP ceiling is local-only and not agent-writable.
 - Fatigue hygiene: short chunks, silence between bursts, music resets between chunks, stop once the top 2-4 anomalies are fixed.
-- After every step, commit the profiles repo, scoping **both** git commands to it and quoting the path (it contains spaces): `P="$(earq config profiles.dir)"; git -C "$P" add -A && git -C "$P" commit -m "<msg>"` (`profiles.dir` defaults to `~/Library/Application Support/earq/profiles`; use the actual value from the JSON) so the user can revert to any stage.
+- After every step, commit the profiles repo, decoding the JSON path from `earq config profiles.dir` (fail if empty), scoping **both** git commands to it, and quoting the path (it contains spaces): `P="$(earq config profiles.dir | python3 -c 'import sys,json; v=json.load(sys.stdin); print(v.get("value", v) if isinstance(v,dict) else v)')" && [ -n "$P" ] && git -C "$P" add -A && git -C "$P" commit -m "<msg>"` (defaults to `~/Library/Application Support/earq/profiles`) so the user can revert to any stage.
 - Propose preference changes; never apply them silently.
 - Profile edits: `earq profile show <name>` first, then `earq profile apply <name> <json> --if-rev <rev>`. Profile history, copy, rename, delete use `git` in `profiles.dir`.
 
