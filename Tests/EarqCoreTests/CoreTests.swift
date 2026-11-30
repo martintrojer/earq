@@ -149,9 +149,12 @@ func cli(
     let expect = EQMath.steadyStatePreamp(bands: r.profile.bands)
     #expect(r.profile.preampDb == expect)
     guard case .object(let o)? = r.upTo else { Issue.record("no report"); return }
-    #expect(o["retained_response_above"] != nil && o["dropped_correction_below"] != nil)
-    guard case .array(let dropped)? = o["dropped_bands"] else { return }
-    #expect(dropped.count == 6)
+    guard case .object(let above)? = o["retained_response_above"], case .object(let below)? = o["dropped_correction_below"]
+    else { Issue.record("range reports missing or null: \(o)"); return }
+    #expect(above["from_hz"] == .number(1000) && above["to_hz"] == .number(24000))
+    #expect(below["from_hz"] == .number(20) && below["to_hz"] == .number(1000))
+    guard case .array(let dropped)? = o["dropped_bands"] else { Issue.record("no dropped_bands"); return }
+    #expect(dropped == ["b2", "b3", "b5", "b6", "b9", "b10"].map { .string($0) })
     // full import keeps the file preamp
     #expect(AutoEq.makeProfile(name: "a", parsed: parsed, source: "s").profile.preampDb == -4.9)
 }
@@ -609,10 +612,12 @@ final class Locked<T>: @unchecked Sendable {
     }
     #expect(above["from_hz"] == .number(23000) && above["to_hz"] == .number(24000))
     guard case .object(let o2)? = AutoEq.makeProfile(name: "a", parsed: parsed, source: "s", upTo: 30000).upTo else {
-        return
+        Issue.record("no report at 30 kHz"); return
     }
     #expect(o2["retained_response_above"] == .null)  // nothing above Nyquist
-    guard case .object(let below)? = o2["dropped_correction_below"] else { return }
+    guard case .object(let below)? = o2["dropped_correction_below"] else {
+        Issue.record("no dropped_correction_below at 30 kHz"); return
+    }
     #expect(below["to_hz"] == .number(24000))
 }
 
@@ -876,16 +881,36 @@ private func trial(
     #expect(s.thresholdDb[.peak] == 6 && s.thresholdDb[.dip] == 9)
     #expect(s.falseAlarmRate == 0.5 && s.catchTrials == 2)
     #expect(s.identification == 1)
-    #expect(s.best?.key == "warble@0.12" || s.best?.key == "pink-third@0.12")
+    #expect(s.best?.key == "pink-third@0.12")  // 4/7 beats warble's 2/4
     let pinkThird = s.stimuli.first { $0.key == "pink-third@0.12" }!
     #expect(pinkThird.trials == 7 && pinkThird.hits == 4)
-    // after correcting with the listener's own 800 ms, the 800 ms hits localize exactly
+    // after correcting with the listener's own 800 ms, the 800 ms hits localize exactly and the
+    // 600 ms ones 0.2 s * 0.12 oct/s early: mean (0.024 + 0.024 + 0 + 0) / 4
+    #expect(abs((pinkThird.meanErrorOct ?? 9) - 0.012) < 1e-9)
+    let warble = s.stimuli.first { $0.key == "warble@0.12" }!
+    #expect(abs((warble.meanErrorOct ?? 9) - 0.012) < 1e-9)  // 900 ms hits: 0.1 s late
     let j = ListenerStats.json(s)
     if case .object(let o) = j, case .object(let r)? = o["recommendations"] {
         #expect(r["reaction_ms"] == .number(800) && r["hunt_peaks_from_db"] == .number(6))
     } else {
         Issue.record("bad json")
     }
+}
+
+@Test func bestStimulusBreaksHitRateTiesByLocalizationError() {
+    // equal hit rates (2 of 3); warble's hits land on the listener's reaction time, pink-third's do not
+    var p = ListenerProfile()
+    for (i, r) in [700.0, 700, 700].enumerated() {
+        p.trials.append(trial(.peak, gain: 9, hit: i < 2, signal: .warble, reaction: r, id: i))
+    }
+    for (i, r) in [400.0, 1000, 700].enumerated() {
+        p.trials.append(trial(.peak, gain: 9, hit: i < 2, signal: .pinkThird, reaction: r, id: 10 + i))
+    }
+    let s = ListenerStats.summarize(p, defaultReactionMs: 700)
+    #expect(abs((s.reactionMs ?? 0) - 700) < 1e-6)  // median of 700, 700, 400, 1000
+    let w = s.stimuli.first { $0.key == "warble@0.12" }!, pt = s.stimuli.first { $0.key == "pink-third@0.12" }!
+    #expect(w.hitRate == pt.hitRate && (w.meanErrorOct ?? 9) < 1e-9 && abs((pt.meanErrorOct ?? 0) - 0.036) < 1e-9)
+    #expect(s.best?.key == "warble@0.12")
 }
 
 private func quiz(_ kind: FaultKind, gain: Double, correct: Bool, id: Int) -> Trial {
