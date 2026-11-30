@@ -243,3 +243,44 @@ private func num(_ v: JSONValue?) -> Double? { if case .number(let d)? = v { ret
     let lo = fcs.min()!, hi = fcs.max()!
     #expect(log2(hi / lo) > 0.15)  // spread over a real range, not pinned to one spot
 }
+
+// MARK: 5. training windows see the retained measured corrections (training plays EQ off)
+
+@Test func trainingWindowsAvoidEnabledCorrectionsKeptInTheProfile() throws {
+    let flat = AutoEq.trainingWindows(Profile(name: "h/main")).map(\.centerHz)
+    // review repro: full import with an enabled -6 dB Q 6 correction at 1.4 kHz, no hints
+    let full = Profile(name: "h/main", bands: [Band(id: "b1", type: .peak, fcHz: 1400, gainDb: -6, q: 6)])
+    let ws = AutoEq.trainingWindows(full)
+    #expect(!ws.isEmpty)
+    for w in ws {
+        #expect(!(w.fromHz < 1400 && w.toHz > 1400), "window \(w.fromHz)-\(w.toHz) covers the 1.4 kHz feature")
+    }
+    // the same correction as a hint (an --up-to import) is avoided the same way
+    let hinted = AutoEq.trainingWindows(Profile(name: "h/main", hints: full.bands)).map(\.centerHz)
+    #expect(hinted == ws.map(\.centerHz))
+    // a narrow correction nearby but outside the fault zone still shows up in the deviation score
+    let near = Profile(name: "h/main", bands: [Band(id: "b1", type: .peak, fcHz: 2300, gainDb: -1.5, q: 2)])
+    let scored = AutoEq.trainingWindows(near)
+    #expect(scored.contains { $0.fromHz < 2300 && $0.toHz > 1000 && $0.maxDeviationDb > 0 })
+    // disabled filters are not features of the headphone's correction
+    var off = full
+    off.bands[0].enabled = false
+    #expect(AutoEq.trainingWindows(off).map(\.centerHz) == flat)
+    #expect(AutoEq.trainingWindows(Profile(name: "h/main", hints: off.bands)).map(\.centerHz) == flat)
+}
+
+// MARK: 9. disabled AutoEq filters are not hints
+
+@Test func disabledFiltersAreNotHints() throws {
+    let txt = """
+        Preamp: -6 dB
+        Filter 1: ON LSC Fc 105 Hz Gain 5.0 dB Q 0.70
+        Filter 2: OFF PK Fc 4400 Hz Gain -9 dB Q 8
+        Filter 3: ON PK Fc 2000 Hz Gain -4 dB Q 4
+        """
+    let r = AutoEq.makeProfile(name: "x", parsed: try AutoEq.parse(txt), source: "t", upTo: 1000)
+    let (hs, skipped) = AutoEq.hints(r.profile)
+    #expect(hs.map(\.band.fcHz) == [2000])
+    #expect(skipped.map(\.fcHz) == [4400])
+    #expect(hs.allSatisfy { $0.audition.enabled })
+}

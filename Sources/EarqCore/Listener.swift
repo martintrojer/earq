@@ -438,13 +438,14 @@ public enum ListenerStats {
 extension AutoEq {
     public struct TrainingWindow: Sendable { public var fromHz, toHz, centerHz, maxDeviationDb: Double }
 
-    /// Regions (1.2 octaves wide) where the measured correction this profile does not apply has no
-    /// local bumps: the response of its local features (peaking filters with Q >= 1), after removing a
-    /// straight-line trend over log-frequency, stays within `maxDb`. Broad shelves and tilts do not mask
-    /// a narrow fault, so they are ignored. Avoids the 2.5-3.5 kHz ear-gain region and the top octave.
-    /// A real fault of the headphone then cannot be mistaken for the injected training fault.
+    /// Regions (1.2 octaves wide) where the headphone's measured correction has no local bumps.
+    /// Training plays with the EQ off, so that is every enabled correction: the profile's bands and the
+    /// hints `--up-to` left out. The response of their local features (peaking filters with Q >= 1),
+    /// after removing a straight-line trend over log-frequency, stays within `maxDb`. Broad shelves and
+    /// tilts do not mask a narrow fault, so they are ignored. Avoids the 2.5-3.5 kHz ear-gain region and
+    /// the top octave. A real fault of the headphone then cannot be mistaken for the injected training fault.
     public static func trainingWindows(_ p: Profile, maxDb: Double = 1.5, count: Int = 2) -> [TrainingWindow] {
-        let local = (p.hints ?? []).filter { $0.type == .peak && $0.q >= 1 }
+        let local = (p.bands + (p.hints ?? [])).filter { $0.enabled && $0.type == .peak && $0.q >= 1 }
         let half = 0.6
         var cands: [TrainingWindow] = []
         var c = 1000.0
