@@ -1,0 +1,325 @@
+import Foundation
+
+/// The earq command dispatcher. `Sources/earq/main.swift` is a thin wrapper so tests can drive it in-process.
+public struct CLIResult: Equatable { public var stdout: String; public var exit: Int32 }
+
+public struct CLIEnv {
+    public var paths: EarqPaths
+    public var readStdin: () -> Data
+    public init(paths: EarqPaths = EarqPaths(), readStdin: @escaping () -> Data = { FileHandle.standardInput.readDataToEndOfFile() }) {
+        self.paths = paths; self.readStdin = readStdin
+    }
+}
+
+struct Args {
+    var pos: [String] = []
+    var opts: [String: String] = [:]
+    var flags: Set<String> = []
+    static let boolFlags: Set<String> = ["overwrite", "unlock", "raw", "allow-lossy", "flatten", "hold-silence", "wait", "help"]
+
+    init(_ a: [String]) throws {
+        var i = 0
+        while i < a.count {
+            let t = a[i]
+            if t.hasPrefix("--") && t.count > 2 {
+                var k = String(t.dropFirst(2)); var v: String?
+                if let eq = k.firstIndex(of: "=") { v = String(k[k.index(after: eq)...]); k = String(k[..<eq]) }
+                if Args.boolFlags.contains(k) { flags.insert(k) }
+                else if let v = v { opts[k] = v }
+                else if i + 1 < a.count { opts[k] = a[i + 1]; i += 1 }
+                else { throw EarqError("usage", "--\(k) requires a value") }
+            } else { pos.append(t) }
+            i += 1
+        }
+    }
+    func num(_ k: String) throws -> Double? {
+        guard let s = opts[k] else { return nil }
+        guard let d = Double(s), d.isFinite else { throw EarqError("usage", "--\(k) must be a number, got \(s)") }
+        return d
+    }
+    func hz(_ k: String) throws -> Double? {
+        guard let s = opts[k] else { return nil }
+        guard let d = ProfileStore.parseHz(s) else { throw EarqError("usage", "--\(k) must be a frequency, got \(s)") }
+        return d
+    }
+    func choice(_ k: String, _ allowed: [String]) throws -> String? {
+        guard let s = opts[k] else { return nil }
+        guard allowed.contains(s) else { throw EarqError("usage", "--\(k) must be one of \(allowed.joined(separator: "|"))") }
+        return s
+    }
+}
+
+public func jsonValue<T: Encodable>(_ v: T) -> JSONValue {
+    (try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(v))) ?? .null
+}
+
+private func render(_ v: JSONValue) -> String {
+    let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    return String(decoding: (try? e.encode(v)) ?? Data("{}".utf8), as: UTF8.self) + "\n"
+}
+
+private let usageText = """
+earq status | doctor | devices | use a|b|off|detach | slots [--a P] [--b P] | config [key [value]]
+earq profile list|show <n>|apply <n> [json|-] [--if-rev R] [--unlock]|export <n> [--raw] [--allow-lossy]|curve <n> [--at ..]
+earq autoeq search <q> | import <name|file|url> --name P [--measurer M] [--up-to HZ] [--overwrite]
+earq tone sweep|audition|mark peak|dip|stop|status
+"""
+
+public func runCLI(_ argv: [String], env: CLIEnv = CLIEnv()) -> CLIResult {
+    do {
+        let v = try dispatch(argv, env)
+        return CLIResult(stdout: render(v), exit: 0)
+    } catch let r as RawOutput {
+        return CLIResult(stdout: r.text, exit: 0)
+    } catch let e as EarqError {
+        var o = e.details
+        o["error"] = .string(e.code); o["message"] = .string(e.message)
+        return CLIResult(stdout: render(.object(o)), exit: e.code == "usage" ? 2 : 1)
+    } catch {
+        return CLIResult(stdout: render(.object(["error": .string("internal"), "message": .string("\(error)")])), exit: 1)
+    }
+}
+
+private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
+    guard let cmd = argv.first else { throw EarqError("usage", "missing command\n" + usageText) }
+    if cmd == "--help" || cmd == "help" || cmd == "-h" {
+        return .object(["usage": .array(usageText.split(separator: "\n").map { .string(String($0)) })])
+    }
+    let rest = Array(argv.dropFirst())
+    let client = IPCClient(socketPath: env.paths.socketURL.path)
+    switch cmd {
+    case "status": return try client.call("status")
+    case "devices": return try client.call("devices")
+    case "doctor": return try doctor(env, client)
+    case "use":
+        let a = try Args(rest)
+        guard a.pos.count == 1, ["a", "b", "off", "detach"].contains(a.pos[0]) else {
+            throw EarqError("usage", "use a|b|off|detach") }
+        return try client.call("use", ["state": .string(a.pos[0] == "detach" ? "detached" : a.pos[0])])
+    case "slots":
+        let a = try Args(rest)
+        var p: [String: JSONValue] = [:]
+        if let x = a.opts["a"] { p["a"] = .string(x) }
+        if let x = a.opts["b"] { p["b"] = .string(x) }
+        return try client.call("slots", p)
+    case "config":
+        let a = try Args(rest)
+        guard a.pos.count <= 2 else { throw EarqError("usage", "config [<key> [<value>]]") }
+        var p: [String: JSONValue] = [:]
+        if a.pos.count >= 1 { p["key"] = .string(a.pos[0]) }
+        if a.pos.count == 2 {
+            p["value"] = (try? JSONDecoder().decode(JSONValue.self, from: Data(a.pos[1].utf8))) ?? .string(a.pos[1])
+        }
+        return try client.call("config", p)
+    case "profile": return try profileCmd(rest, env, client)
+    case "autoeq": return try autoeqCmd(rest, env)
+    case "tone": return try toneCmd(rest, client)
+    default: throw EarqError("usage", "unknown command \(cmd)\n" + usageText)
+    }
+}
+
+private func store(_ env: CLIEnv) throws -> (ProfileStore, Config) {
+    let c = try env.paths.loadConfig()
+    return (ProfileStore(dir: env.paths.profilesDir(c)), c)
+}
+
+// MARK: profile
+
+private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
+    guard let sub = argv.first else { throw EarqError("usage", "profile list|show|apply|export|curve") }
+    let a = try Args(Array(argv.dropFirst()))
+    let (st, _) = try store(env)
+    func name() throws -> String {
+        guard let n = a.pos.first else { throw EarqError("usage", "profile \(sub) <name>") }
+        return n
+    }
+    switch sub {
+    case "list":
+        return .object(["profiles": .array(try st.list().map { jsonValue($0) }), "dir": .string(st.dir.path)])
+    case "show":
+        var p = try st.load(try name()); p.bands.sort { $0.fcHz < $1.fcHz }
+        return jsonValue(p)
+    case "apply":
+        let n = try name()
+        let input: Data
+        if a.pos.count >= 2, a.pos[1] != "-" {
+            let s = a.pos[1]
+            input = s.trimmingCharacters(in: .whitespaces).hasPrefix("{") ? Data(s.utf8)
+                : (try? Data(contentsOf: URL(fileURLWithPath: s))) ?? Data(s.utf8)
+        } else { input = env.readStdin() }
+        let r = try st.apply(name: n, json: input, ifRev: a.opts["if-rev"], unlock: a.flags.contains("unlock"))
+        let curve = ProfileStore.curve(r.profile, at: [])
+        var o: [String: JSONValue] = [
+            "saved": .bool(true), "name": .string(n), "rev": .string(r.profile.rev),
+            "previous_rev": r.previousRev.map { .string($0) } ?? .null, "changed": .bool(r.changed),
+            "peak_boost_db": .number(curve.peakBoostDb), "steady_state_preamp_db": .number(curve.steadyStatePreampDb),
+            "warnings": .array(curve.warning.map { [.string($0)] } ?? []),
+        ]
+        if r.changed {
+            // Single reload notification; saved != active.
+            do {
+                let res = try client.call("profile.reload", ["name": .string(n), "rev": .string(r.profile.rev)])
+                o["active"] = .bool(true); o["daemon"] = res
+            } catch let e as EarqError where e.code == "daemon_not_running" {
+                o["active"] = .bool(false); o["daemon"] = .string("not_running")
+            } catch let e as EarqError {
+                o["active"] = .bool(false); o["daemon"] = .string("\(e.code): \(e.message)")
+            }
+        } else { o["active"] = .null }
+        return .object(o)
+    case "export":
+        let p = try st.load(try name())
+        let ex = try AutoEq.export(p, allowLossy: a.flags.contains("allow-lossy") || a.flags.contains("flatten"))
+        if a.flags.contains("raw") { throw RawOutput(text: ex.text) }
+        return .object(["format": .string("autoeq-parametric-eq"), "text": .string(ex.text),
+                        "lossy": .array(ex.lossy.map { .string($0) })])
+    case "curve":
+        let p = try st.load(try name())
+        var fs: [Double] = [60, 200, 1000, 3000, 8000, 16000]
+        if let at = a.opts["at"] {
+            fs = try at.split(separator: ",").map {
+                guard let f = ProfileStore.parseHz(String($0)) else { throw EarqError("usage", "bad frequency \($0)") }
+                return f }
+        }
+        let c = ProfileStore.curve(p, at: fs)
+        return .object([
+            "name": .string(p.name), "rev": .string(p.rev), "preamp_db": .number(p.preampDb),
+            "points": .array(c.points.map { .object(["hz": .number($0.hz), "left_db": .number($0.left), "right_db": .number($0.right)]) }),
+            "peak_left_db": .number(c.peakLeft), "peak_right_db": .number(c.peakRight),
+            "peak_boost_db": .number(c.peakBoostDb), "steady_state_preamp_db": .number(c.steadyStatePreampDb),
+            "reference_rate_hz": .number(EQMath.referenceRate),
+            "warning": c.warning.map { .string($0) } ?? .null,
+        ])
+    default: throw EarqError("usage", "unknown profile subcommand \(sub)")
+    }
+}
+
+/// `profile export --raw` prints plain text rather than JSON.
+struct RawOutput: Error { var text: String }
+
+// MARK: autoeq
+
+private func autoeqCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
+    guard let sub = argv.first else { throw EarqError("usage", "autoeq search|import") }
+    let a = try Args(Array(argv.dropFirst()))
+    let (st, cfg) = try store(env)
+    let src = AutoEq.Source(base: cfg.autoeq.source, cacheDir: env.paths.cacheDir(cfg))
+    switch sub {
+    case "search":
+        guard a.pos.count >= 1 else { throw EarqError("usage", "autoeq search <query>") }
+        let hits = AutoEq.search(a.pos.joined(separator: " "), in: try AutoEq.loadIndex(src),
+                                 measurers: cfg.autoeq.measurers, formFactor: cfg.autoeq.formFactor,
+                                 measurer: a.opts["measurer"])
+        return .object(["matches": .array(hits.map { jsonValue($0) }), "count": .number(Double(hits.count))])
+    case "import":
+        guard let input = a.pos.first else { throw EarqError("usage", "autoeq import <name-or-file-or-url> --name <profile>") }
+        guard let pname = a.opts["name"] else { throw EarqError("usage", "--name <profile> is required") }
+        let upTo = try a.hz("up-to")
+        // fail early, before any network
+        if st.exists(pname) {
+            if (try? st.load(pname))?.locked == true { throw EarqError("locked", "profile \(pname) is locked") }
+            if !a.flags.contains("overwrite") { throw EarqError("profile_exists", "profile \(pname) exists; pass --overwrite") }
+        }
+        let text: String, source: String
+        if input.hasPrefix("http://") || input.hasPrefix("https://") {
+            text = try AutoEq.download(input); source = "url: \(input)"
+        } else if FileManager.default.fileExists(atPath: EarqPaths.expand(input)) {
+            let p = EarqPaths.expand(input)
+            guard let s = try? String(contentsOfFile: p, encoding: .utf8) else { throw EarqError("fetch_failed", "cannot read \(p)") }
+            text = s; source = "file: \(p)"
+        } else {
+            let e = try AutoEq.resolve(input, measurer: a.opts["measurer"], entries: try AutoEq.loadIndex(src),
+                                       measurers: cfg.autoeq.measurers, formFactor: cfg.autoeq.formFactor)
+            text = try AutoEq.fetchParametric(e, from: src)
+            source = "autoeq: measurer \(e.measurer); headphone \(e.name); from \(src.base)/\(e.path)"
+        }
+        let r = AutoEq.makeProfile(name: pname, parsed: try AutoEq.parse(text), source: source, upTo: upTo)
+        let saved = try st.create(r.profile, overwrite: a.flags.contains("overwrite"))
+        let c = ProfileStore.curve(saved, at: [])
+        var o: [String: JSONValue] = [
+            "imported": .bool(true), "name": .string(pname), "rev": .string(saved.rev),
+            "preamp_db": .number(saved.preampDb), "bands": .number(Double(saved.bands.count)),
+            "source": .string(source), "peak_boost_db": .number(c.peakBoostDb),
+            "warnings": .array(c.warning.map { [.string($0)] } ?? []),
+        ]
+        if let u = r.upTo { o["up_to"] = u }
+        return .object(o)
+    default: throw EarqError("usage", "unknown autoeq subcommand \(sub)")
+    }
+}
+
+// MARK: tone
+
+private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue {
+    guard let sub = argv.first else { throw EarqError("usage", "tone sweep|audition|mark|stop|status") }
+    let a = try Args(Array(argv.dropFirst()))
+    func common(_ p: inout [String: JSONValue], signals: [String], channels: [String]) throws {
+        if let x = try a.choice("on", ["a", "b", "off"]) { p["on"] = .string(x) }
+        if let x = try a.choice("signal", signals) { p["signal"] = .string(x) }
+        if let x = try a.choice("channel", channels) { p["channel"] = .string(x) }
+        if let x = try a.num("level") { p["level_dbfs"] = .number(x) }
+        if a.flags.contains("hold-silence") { p["hold_silence"] = .bool(true) }
+        if a.flags.contains("wait") { p["wait"] = .bool(true) }
+    }
+    let waitT: TimeInterval? = a.flags.contains("wait") ? 120 : nil
+    switch sub {
+    case "sweep":
+        guard let f = try a.hz("from"), let t = try a.hz("to") else { throw EarqError("usage", "tone sweep --from <hz> --to <hz>") }
+        var p: [String: JSONValue] = ["from_hz": .number(f), "to_hz": .number(t)]
+        try common(&p, signals: ["pink-third", "sine", "pink-oct", "pink"], channels: ["both", "left", "right"])
+        return try client.call("tone.sweep", p, timeout: waitT)
+    case "audition":
+        var p: [String: JSONValue] = [:]
+        if let h = try a.hz("at") { p["at_hz"] = .number(h) }
+        for k in ["band", "vs"] {
+            if let s = a.opts[k] {
+                guard let v = try? JSONDecoder().decode(JSONValue.self, from: Data(s.utf8)), case .object = v else {
+                    throw EarqError("usage", "--\(k) must be a JSON object") }
+                p[k] = v
+            }
+        }
+        guard p["at_hz"] != nil || p["band"] != nil else { throw EarqError("usage", "tone audition needs --at <hz> and/or --band <json>") }
+        if p["vs"] != nil && p["band"] == nil { throw EarqError("usage", "--vs requires --band") }
+        if let o = try a.choice("order", ["ab", "ba", "abab"]) { p["order"] = .string(o) }
+        if let w = try a.num("width") { p["width_octaves"] = .number(w) }
+        try common(&p, signals: ["pink-third", "sine"], channels: ["both", "left", "right", "alt-lr"])
+        return try client.call("tone.audition", p, timeout: waitT)
+    case "mark":
+        guard a.pos.count == 1, ["peak", "dip"].contains(a.pos[0]) else { throw EarqError("usage", "tone mark peak|dip") }
+        return try client.call("tone.mark", ["kind": .string(a.pos[0])])
+    case "stop": return try client.call("tone.stop")
+    case "status": return try client.call("tone.status")
+    default: throw EarqError("usage", "unknown tone subcommand \(sub)")
+    }
+}
+
+// MARK: doctor (read-only)
+
+private func doctor(_ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
+    var checks: [JSONValue] = []
+    func add(_ n: String, _ s: String, _ d: String) {
+        checks.append(.object(["check": .string(n), "status": .string(s), "detail": .string(d)]))
+    }
+    let fm = FileManager.default
+    var cfg = Config()
+    if fm.fileExists(atPath: env.paths.configURL.path) {
+        do { cfg = try env.paths.loadConfig(); add("config", "ok", env.paths.configURL.path) }
+        catch let e as EarqError { add("config", "error", e.message) } catch {}
+    } else { add("config", "warn", "no config.json (defaults in use)") }
+    let dir = env.paths.profilesDir(cfg)
+    var isDir: ObjCBool = false
+    if fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue {
+        let n = (try? ProfileStore(dir: dir).list().count) ?? 0
+        add("profiles_dir", "ok", "\(dir.path) (\(n) profiles)")
+        add("profiles_git", fm.fileExists(atPath: dir.appendingPathComponent(".git").path) ? "ok" : "warn",
+            fm.fileExists(atPath: dir.appendingPathComponent(".git").path) ? "git repository initialized"
+                : "not a git repository; run `git init` in \(dir.path)")
+    } else { add("profiles_dir", "warn", "\(dir.path) does not exist yet") }
+    var daemon = "not_running"
+    do { _ = try client.call("status", timeout: 2); daemon = "running"; add("daemon", "ok", "earqd reachable") }
+    catch let e as EarqError { add("daemon", e.code == "daemon_not_running" ? "warn" : "error", e.message) } catch {}
+    add("output_device", cfg.output.device == nil ? "warn" : "ok", cfg.output.device ?? "output.device is not set")
+    add("bundle_signing_tcc", "unknown", "checked by earqd; see `earq status` when the daemon is running")
+    let ok = !checks.contains { if case .object(let o) = $0, case .string("error")? = o["status"] { return true } else { return false } }
+    return .object(["ok": .bool(ok), "daemon": .string(daemon), "checks": .array(checks)])
+}

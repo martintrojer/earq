@@ -93,7 +93,7 @@ public struct Config: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            source = try c.decodeIfPresent(String.self, forKey: .source) ?? d.source
+            source = c.contains(.source) ? try c.decode(String.self, forKey: .source) : d.source
         }
     }
     public struct Switch: Codable, Equatable, Sendable {
@@ -105,7 +105,7 @@ public struct Config: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            crossfadeMs = try c.decodeIfPresent(Double.self, forKey: .crossfadeMs) ?? d.crossfadeMs
+            crossfadeMs = c.contains(.crossfadeMs) ? try c.decode(Double.self, forKey: .crossfadeMs) : d.crossfadeMs
         }
     }
     public struct Headroom: Codable, Equatable, Sendable {
@@ -116,7 +116,7 @@ public struct Config: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            mode = try c.decodeIfPresent(HeadroomMode.self, forKey: .mode) ?? d.mode
+            mode = c.contains(.mode) ? try c.decode(HeadroomMode.self, forKey: .mode) : d.mode
         }
     }
     public struct Profiles: Codable, Equatable, Sendable {
@@ -127,7 +127,7 @@ public struct Config: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            dir = try c.decodeIfPresent(String.self, forKey: .dir) ?? d.dir
+            dir = c.contains(.dir) ? try c.decode(String.self, forKey: .dir) : d.dir
         }
     }
     public struct AutoEq: Codable, Equatable, Sendable {
@@ -150,10 +150,10 @@ public struct Config: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            source = try c.decodeIfPresent(String.self, forKey: .source) ?? d.source
-            measurers = try c.decodeIfPresent([String].self, forKey: .measurers) ?? d.measurers
+            source = c.contains(.source) ? try c.decode(String.self, forKey: .source) : d.source
+            measurers = c.contains(.measurers) ? try c.decode([String].self, forKey: .measurers) : d.measurers
             formFactor = try c.decodeIfPresent(String.self, forKey: .formFactor) ?? d.formFactor
-            cacheDir = try c.decodeIfPresent(String.self, forKey: .cacheDir) ?? d.cacheDir
+            cacheDir = c.contains(.cacheDir) ? try c.decode(String.self, forKey: .cacheDir) : d.cacheDir
         }
     }
     public struct Sweep: Codable, Equatable, Sendable {
@@ -185,14 +185,14 @@ public struct Config: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            signal = try c.decodeIfPresent(String.self, forKey: .signal) ?? d.signal
-            octavesPerSecond = try c.decodeIfPresent(Double.self, forKey: .octavesPerSecond) ?? d.octavesPerSecond
-            reactionMs = try c.decodeIfPresent(Double.self, forKey: .reactionMs) ?? d.reactionMs
-            auditionWidthOctaves = try c.decodeIfPresent(Double.self, forKey: .auditionWidthOctaves) ?? d.auditionWidthOctaves
-            levelDbfs = try c.decodeIfPresent(Double.self, forKey: .levelDbfs) ?? d.levelDbfs
-            peakHotkey = try c.decodeIfPresent(String.self, forKey: .peakHotkey) ?? d.peakHotkey
-            dipHotkey = try c.decodeIfPresent(String.self, forKey: .dipHotkey) ?? d.dipHotkey
-            stopHotkey = try c.decodeIfPresent(String.self, forKey: .stopHotkey) ?? d.stopHotkey
+            signal = c.contains(.signal) ? try c.decode(String.self, forKey: .signal) : d.signal
+            octavesPerSecond = c.contains(.octavesPerSecond) ? try c.decode(Double.self, forKey: .octavesPerSecond) : d.octavesPerSecond
+            reactionMs = c.contains(.reactionMs) ? try c.decode(Double.self, forKey: .reactionMs) : d.reactionMs
+            auditionWidthOctaves = c.contains(.auditionWidthOctaves) ? try c.decode(Double.self, forKey: .auditionWidthOctaves) : d.auditionWidthOctaves
+            levelDbfs = c.contains(.levelDbfs) ? try c.decode(Double.self, forKey: .levelDbfs) : d.levelDbfs
+            peakHotkey = c.contains(.peakHotkey) ? try c.decode(String.self, forKey: .peakHotkey) : d.peakHotkey
+            dipHotkey = c.contains(.dipHotkey) ? try c.decode(String.self, forKey: .dipHotkey) : d.dipHotkey
+            stopHotkey = c.contains(.stopHotkey) ? try c.decode(String.self, forKey: .stopHotkey) : d.stopHotkey
         }
     }
     public struct Log: Codable, Equatable, Sendable {
@@ -203,7 +203,7 @@ public struct Config: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            level = try c.decodeIfPresent(String.self, forKey: .level) ?? d.level
+            level = c.contains(.level) ? try c.decode(String.self, forKey: .level) : d.level
         }
     }
 
@@ -237,17 +237,17 @@ public struct Config: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let d = Config()
         let c = try decoder.container(keyedBy: CodingKeys.self)
-            state = try c.decodeIfPresent(EarqState.self, forKey: .state) ?? d.state
-            slots = try c.decodeIfPresent(Slots.self, forKey: .slots) ?? d.slots
-            output = try c.decodeIfPresent(Output.self, forKey: .output) ?? d.output
-            input = try c.decodeIfPresent(Input.self, forKey: .input) ?? d.input
-        `switch` = try c.decodeIfPresent(Switch.self, forKey: .switch) ?? d.switch
-            headroom = try c.decodeIfPresent(Headroom.self, forKey: .headroom) ?? d.headroom
-            profiles = try c.decodeIfPresent(Profiles.self, forKey: .profiles) ?? d.profiles
-            autoeq = try c.decodeIfPresent(AutoEq.self, forKey: .autoeq) ?? d.autoeq
-            sweep = try c.decodeIfPresent(Sweep.self, forKey: .sweep) ?? d.sweep
-            log = try c.decodeIfPresent(Log.self, forKey: .log) ?? d.log
-            launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
+            state = c.contains(.state) ? try c.decode(EarqState.self, forKey: .state) : d.state
+            slots = c.contains(.slots) ? try c.decode(Slots.self, forKey: .slots) : d.slots
+            output = c.contains(.output) ? try c.decode(Output.self, forKey: .output) : d.output
+            input = c.contains(.input) ? try c.decode(Input.self, forKey: .input) : d.input
+        `switch` = c.contains(.switch) ? try c.decode(Switch.self, forKey: .switch) : d.switch
+            headroom = c.contains(.headroom) ? try c.decode(Headroom.self, forKey: .headroom) : d.headroom
+            profiles = c.contains(.profiles) ? try c.decode(Profiles.self, forKey: .profiles) : d.profiles
+            autoeq = c.contains(.autoeq) ? try c.decode(AutoEq.self, forKey: .autoeq) : d.autoeq
+            sweep = c.contains(.sweep) ? try c.decode(Sweep.self, forKey: .sweep) : d.sweep
+            log = c.contains(.log) ? try c.decode(Log.self, forKey: .log) : d.log
+            launchAtLogin = c.contains(.launchAtLogin) ? try c.decode(Bool.self, forKey: .launchAtLogin) : d.launchAtLogin
     }
 }
 

@@ -1,6 +1,6 @@
 import EarqCore
 import Foundation
 
-// earq CLI: commands land in core_cli.
-FileHandle.standardError.write(Data("{\"error\":\"not_implemented\"}\n".utf8))
-exit(1)
+let result = runCLI(Array(CommandLine.arguments.dropFirst()))
+FileHandle.standardOutput.write(Data(result.stdout.utf8))
+exit(result.exit)

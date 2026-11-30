@@ -1,0 +1,323 @@
+import Foundation
+import CryptoKit
+
+// MARK: - Errors & paths
+
+/// Structured error; the CLI prints it as `{"error": code, "message": ..., ...details}`.
+public struct EarqError: Error, Equatable {
+    public var code: String
+    public var message: String
+    public var details: [String: JSONValue]
+    public init(_ code: String, _ message: String, details: [String: JSONValue] = [:]) {
+        self.code = code; self.message = message; self.details = details
+    }
+}
+
+public struct EarqPaths: Sendable {
+    public var supportDir: URL
+    public init(supportDir: URL? = nil) {
+        if let s = supportDir { self.supportDir = s }
+        else if let e = ProcessInfo.processInfo.environment["EARQ_SUPPORT_DIR"], !e.isEmpty {
+            self.supportDir = URL(fileURLWithPath: e)
+        } else {
+            self.supportDir = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/earq")
+        }
+    }
+    public var configURL: URL { supportDir.appendingPathComponent("config.json") }
+    public var socketURL: URL { supportDir.appendingPathComponent("earqd.sock") }
+
+    public static func expand(_ p: String) -> String { (p as NSString).expandingTildeInPath }
+
+    /// Loads config.json (defaults when missing). `~` is NOT expanded in the returned struct.
+    public func loadConfig() throws -> Config {
+        guard let data = try? Data(contentsOf: configURL) else { return Config() }
+        do { return try JSONDecoder().decode(Config.self, from: data) }
+        catch { throw EarqError("config_invalid", "config.json: \(error)") }
+    }
+    public func profilesDir(_ c: Config) -> URL {
+        // default profiles dir follows the support dir when overridden
+        if c.profiles.dir == Config.Profiles().dir { return supportDir.appendingPathComponent("profiles") }
+        return URL(fileURLWithPath: Self.expand(c.profiles.dir))
+    }
+    public func cacheDir(_ c: Config) -> URL {
+        if c.autoeq.cacheDir == Config.AutoEq().cacheDir { return supportDir.appendingPathComponent("autoeq-cache") }
+        return URL(fileURLWithPath: Self.expand(c.autoeq.cacheDir))
+    }
+}
+
+// MARK: - Pure-Swift response math (RBJ biquads, evaluated analytically)
+
+public enum EQMath {
+    public static let referenceRate = 48000.0
+
+    /// Tilt expressed as two shelves (total swing `db`, pivot 1 kHz; mid-excluded uses 200 Hz / 5 kHz).
+    public static func tiltBands(_ t: Tilt) -> [Band] {
+        guard t.db != 0 else { return [] }
+        let (lo, hi) = t.excludeMid ? (200.0, 5000.0) : (1000.0, 1000.0)
+        return [Band(id: "tilt-lo", type: .lowshelf, fcHz: lo, gainDb: -t.db / 2, q: 0.6),
+                Band(id: "tilt-hi", type: .highshelf, fcHz: hi, gainDb: t.db / 2, q: 0.6)]
+    }
+
+    /// |H| in dB of one band at `f`.
+    public static func bandDb(_ b: Band, at f: Double, fs: Double = referenceRate) -> Double {
+        guard b.enabled, b.fcHz > 0, b.fcHz < fs / 2, b.q > 0 else { return 0 }
+        let A = pow(10, b.gainDb / 40)
+        let w0 = 2 * Double.pi * b.fcHz / fs
+        let cs = cos(w0), alpha = sin(w0) / (2 * b.q), sqA = A.squareRoot()
+        var c: [Double]
+        switch b.type {
+        case .peak:
+            c = [1 + alpha * A, -2 * cs, 1 - alpha * A, 1 + alpha / A, -2 * cs, 1 - alpha / A]
+        case .lowshelf:
+            c = [A * ((A + 1) - (A - 1) * cs + 2 * sqA * alpha), 2 * A * ((A - 1) - (A + 1) * cs),
+                 A * ((A + 1) - (A - 1) * cs - 2 * sqA * alpha),
+                 (A + 1) + (A - 1) * cs + 2 * sqA * alpha, -2 * ((A - 1) + (A + 1) * cs),
+                 (A + 1) + (A - 1) * cs - 2 * sqA * alpha]
+        case .highshelf:
+            c = [A * ((A + 1) + (A - 1) * cs + 2 * sqA * alpha), -2 * A * ((A - 1) + (A + 1) * cs),
+                 A * ((A + 1) + (A - 1) * cs - 2 * sqA * alpha),
+                 (A + 1) - (A - 1) * cs + 2 * sqA * alpha, 2 * ((A - 1) - (A + 1) * cs),
+                 (A + 1) - (A - 1) * cs - 2 * sqA * alpha]
+        }
+        let w = 2 * Double.pi * f / fs
+        func mag2(_ x0: Double, _ x1: Double, _ x2: Double) -> Double {
+            let re = x0 + x1 * cos(w) + x2 * cos(2 * w)
+            let im = -(x1 * sin(w) + x2 * sin(2 * w))
+            return re * re + im * im
+        }
+        return 10 * log10(mag2(c[0], c[1], c[2]) / mag2(c[3], c[4], c[5]))
+    }
+
+    public static func appliesTo(_ b: Band, left: Bool) -> Bool {
+        b.channel == .both || (left ? b.channel == .left : b.channel == .right)
+    }
+
+    /// Combined response (bands + tilt, excluding preamp) for one channel.
+    public static func responseDb(bands: [Band], tilt: Tilt = Tilt(), left: Bool, at f: Double,
+                                  fs: Double = referenceRate) -> Double {
+        (bands.filter { appliesTo($0, left: left) } + tiltBands(tilt)).reduce(0) { $0 + bandDb($1, at: f, fs: fs) }
+    }
+
+    public static func logGrid(from lo: Double = 10, to hi: Double = 22000, points: Int = 1200) -> [Double] {
+        (0..<points).map { lo * pow(hi / lo, Double($0) / Double(points - 1)) }
+    }
+
+    /// max over the grid of the larger of L/R response (dB). Negative when the profile only cuts.
+    public static func peakDb(bands: [Band], tilt: Tilt = Tilt(), fs: Double = referenceRate) -> Double {
+        var m = -Double.infinity
+        for f in logGrid() where f < fs / 2 {
+            m = max(m, responseDb(bands: bands, tilt: tilt, left: true, at: f, fs: fs),
+                    responseDb(bands: bands, tilt: tilt, left: false, at: f, fs: fs))
+        }
+        return m
+    }
+
+    /// Steady-state attenuation `-max(peakL, peakR) - 1.0 dB`, never positive.
+    public static func steadyStatePreamp(bands: [Band], tilt: Tilt = Tilt(), fs: Double = referenceRate) -> Double {
+        min(0, -peakDb(bands: bands, tilt: tilt, fs: fs) - 1.0)
+    }
+}
+
+// MARK: - Store
+
+public struct ProfileSummary: Codable, Equatable, Sendable {
+    public var name: String
+    public var rev: String
+    public var locked: Bool
+    public var preampDb: Double
+    public var bands: Int
+    public var source: String?
+    enum CodingKeys: String, CodingKey { case name, rev, locked, bands, source; case preampDb = "preamp_db" }
+}
+
+public struct ProfileStore {
+    public let dir: URL
+    public init(dir: URL) { self.dir = dir }
+
+    public static func validName(_ n: String) -> Bool {
+        n.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"#, options: .regularExpression) != nil
+    }
+    func url(_ name: String) throws -> URL {
+        guard Self.validName(name) else {
+            throw EarqError("invalid_name", "profile name must match [A-Za-z0-9][A-Za-z0-9._-]*: \(name)")
+        }
+        return dir.appendingPathComponent("\(name).json")
+    }
+
+    public func exists(_ name: String) -> Bool {
+        guard let u = try? url(name) else { return false }
+        return FileManager.default.fileExists(atPath: u.path)
+    }
+
+    public func load(_ name: String) throws -> Profile {
+        let u = try url(name)
+        guard let data = try? Data(contentsOf: u) else {
+            throw EarqError("profile_not_found", "no profile named \(name)")
+        }
+        do { return try JSONDecoder().decode(Profile.self, from: data) }
+        catch { throw EarqError("profile_invalid", "\(name).json: \(error)") }
+    }
+
+    public func list() throws -> [ProfileSummary] {
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [] }
+        return files.filter { $0.hasSuffix(".json") }.sorted().compactMap { f in
+            let n = String(f.dropLast(5))
+            guard let p = try? load(n) else { return nil }
+            return ProfileSummary(name: n, rev: p.rev, locked: p.locked, preampDb: p.preampDb,
+                                  bands: p.bands.count, source: p.source)
+        }
+    }
+
+    public static func computeRev(_ p: Profile) -> String {
+        var q = p; q.rev = ""
+        let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]
+        let digest = SHA256.hash(data: (try? e.encode(q)) ?? Data())
+        return digest.prefix(6).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Validates, assigns stable band ids, stamps `rev`.
+    public static func normalize(_ p: Profile) throws -> Profile {
+        var p = p
+        guard validName(p.name) else { throw EarqError("invalid_name", "invalid profile name: \(p.name)") }
+        guard p.preampDb.isFinite, p.tilt.db.isFinite else { throw EarqError("invalid_profile", "preamp_db/tilt must be finite") }
+        var used = Set<String>()
+        for b in p.bands where !b.id.isEmpty {
+            if !used.insert(b.id).inserted { throw EarqError("invalid_profile", "duplicate band id \(b.id)") }
+        }
+        var next = 1
+        for i in p.bands.indices {
+            if p.bands[i].id.isEmpty {
+                while used.contains("b\(next)") { next += 1 }
+                p.bands[i].id = "b\(next)"; used.insert(p.bands[i].id)
+            }
+            let b = p.bands[i]
+            guard b.fcHz.isFinite, b.fcHz > 0, b.fcHz < EQMath.referenceRate / 2 else {
+                throw EarqError("invalid_profile", "band \(b.id): fc_hz must be in (0, 24000)") }
+            guard b.gainDb.isFinite, abs(b.gainDb) <= 40 else {
+                throw EarqError("invalid_profile", "band \(b.id): gain_db must be finite and within ±40") }
+            guard b.q.isFinite, b.q > 0, b.q <= 100 else {
+                throw EarqError("invalid_profile", "band \(b.id): q must be in (0, 100]") }
+        }
+        for left in [true, false] where p.bands.filter({ EQMath.appliesTo($0, left: left) }).count > 64 {
+            throw EarqError("invalid_profile", "more than 64 bands on one channel")
+        }
+        p.rev = computeRev(p)
+        return p
+    }
+
+    /// Lenient parse of agent-supplied JSON: only `bands[].{type,fc_hz,gain_db,q}` are required.
+    public static func parseInput(_ data: Data, name: String) throws -> Profile {
+        guard var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw EarqError("invalid_json", "profile input must be a JSON object")
+        }
+        if let n = obj["name"] as? String, n != name {
+            throw EarqError("invalid_profile", "name in JSON (\(n)) differs from argument (\(name))")
+        }
+        obj["name"] = name
+        if obj["preamp_db"] == nil { obj["preamp_db"] = 0 }
+        if obj["locked"] == nil { obj["locked"] = false }
+        if obj["tilt"] == nil { obj["tilt"] = ["db": 0, "exclude_mid": false] }
+        if var t = obj["tilt"] as? [String: Any] {
+            if t["db"] == nil { t["db"] = 0 }; if t["exclude_mid"] == nil { t["exclude_mid"] = false }
+            obj["tilt"] = t
+        }
+        obj["rev"] = ""
+        var bands = (obj["bands"] as? [[String: Any]]) ?? []
+        if obj["bands"] != nil && !(obj["bands"] is [[String: Any]]) {
+            throw EarqError("invalid_profile", "bands must be an array of objects") }
+        for i in bands.indices {
+            if bands[i]["id"] == nil { bands[i]["id"] = "" }
+            if bands[i]["channel"] == nil { bands[i]["channel"] = "both" }
+            if bands[i]["enabled"] == nil { bands[i]["enabled"] = true }
+        }
+        obj["bands"] = bands
+        do {
+            return try JSONDecoder().decode(Profile.self, from: JSONSerialization.data(withJSONObject: obj))
+        } catch { throw EarqError("invalid_profile", "\(error)") }
+    }
+
+    /// Atomic write of an already-normalized profile.
+    func write(_ p: Profile) throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try e.encode(p).write(to: try url(p.name), options: .atomic)   // temp file + rename
+    }
+
+    public struct ApplyResult { public var profile: Profile; public var previousRev: String?; public var changed: Bool }
+
+    public func apply(name: String, json: Data, ifRev: String? = nil, unlock: Bool = false) throws -> ApplyResult {
+        var p = try Self.parseInput(json, name: name)
+        let existing = exists(name) ? try load(name) : nil
+        if let ex = existing {
+            if ex.locked && !unlock {
+                throw EarqError("locked", "profile \(name) is locked; pass --unlock to modify")
+            }
+            if let want = ifRev, want != ex.rev {
+                throw EarqError("rev_mismatch", "expected rev \(want) but profile is at \(ex.rev)",
+                                details: ["current_rev": .string(ex.rev)])
+            }
+            // keep ids stable for bands whose id the caller omitted? New ids are assigned fresh.
+        } else if let want = ifRev {
+            throw EarqError("rev_mismatch", "expected rev \(want) but profile does not exist")
+        }
+        if p.source == nil { p.source = existing?.source }
+        p = try Self.normalize(p)
+        try write(p)
+        return ApplyResult(profile: p, previousRev: existing?.rev, changed: existing?.rev != p.rev)
+    }
+
+    /// Used by AutoEq import: overwrite guard + locked guard.
+    public func create(_ profile: Profile, overwrite: Bool) throws -> Profile {
+        if exists(profile.name) {
+            let ex = try? load(profile.name)
+            if ex?.locked == true { throw EarqError("locked", "profile \(profile.name) is locked") }
+            if !overwrite { throw EarqError("profile_exists", "profile \(profile.name) exists; pass --overwrite") }
+        }
+        let p = try Self.normalize(profile)
+        try write(p)
+        return p
+    }
+
+    // MARK: curve
+
+    public struct Curve {
+        public var points: [(hz: Double, left: Double, right: Double)]
+        public var peakLeft: Double, peakRight: Double
+        public var peakBoostDb: Double
+        public var steadyStatePreampDb: Double
+        public var warning: String?
+    }
+
+    public static func curve(_ p: Profile, at freqs: [Double]) -> Curve {
+        let pts = freqs.map { f in
+            (hz: f, left: EQMath.responseDb(bands: p.bands, tilt: p.tilt, left: true, at: f),
+             right: EQMath.responseDb(bands: p.bands, tilt: p.tilt, left: false, at: f))
+        }
+        func pk(_ l: Bool) -> Double {
+            EQMath.logGrid().map { EQMath.responseDb(bands: p.bands, tilt: p.tilt, left: l, at: $0) }.max() ?? 0
+        }
+        let pl = pk(true), pr = pk(false)
+        let boost = max(pl, pr, 0)
+        let warn: String? = p.preampDb + max(pl, pr) > 0.0001
+            ? "preamp_db (\(fmt(p.preampDb)) dB) does not cover peak boost (\(fmt(max(pl, pr))) dB): possible clipping"
+            : nil
+        return Curve(points: pts, peakLeft: pl, peakRight: pr, peakBoostDb: boost,
+                     steadyStatePreampDb: min(0, -max(pl, pr) - 1.0), warning: warn)
+    }
+
+    public static func parseHz(_ s: String) -> Double? {
+        var t = s.lowercased().trimmingCharacters(in: .whitespaces)
+        t = t.replacingOccurrences(of: "hz", with: "")
+        var mult = 1.0
+        if t.hasSuffix("k") { mult = 1000; t.removeLast() }
+        guard let v = Double(t), v.isFinite, v > 0 else { return nil }
+        return v * mult
+    }
+}
+
+public func fmt(_ x: Double) -> String {
+    var s = String(format: "%.3f", x)
+    while s.contains(".") && (s.hasSuffix("0") || s.hasSuffix(".")) { s.removeLast() }
+    return s == "-0" ? "0" : s
+}
