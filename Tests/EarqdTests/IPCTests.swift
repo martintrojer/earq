@@ -134,7 +134,7 @@ struct IPCTests {
     @Test func armedSweepMarkStopStatus() throws {
         let d = try Daemon()
         try d.setUpPresetA()
-        try d.fastSweeps(0.5)  // 1 kHz → 2 kHz in 2 s
+        try d.fastSweeps(0.1)  // 1 kHz → 2 kHz in 10 s: still running when the stop arrives
         try d.arm()
         let r = try d.call("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "level_dbfs": .number(-5)])
         #expect(r["status"].string == "running")
@@ -217,7 +217,7 @@ struct IPCTests {
         let res = d.cli(["train", "result", id])
         #expect(res["result"].string == "hit" && res["fc_hz"].number == 1100)
         let rt = try #require(res["reaction_ms"].number)  // measured from the audible onset (~0.17 oct early)
-        #expect(rt > 1500 && rt < 4000)
+        #expect(rt > 1500 && rt < 6000)  // headroom for a loaded runner between the poll and the stop
         #expect(d.cli(["train", "answer", id, "peak"])["named_correctly"].bool == true)
 
         // catch trial: stopping without a fault is a false alarm
@@ -265,9 +265,11 @@ struct IPCTests {
         let d = try Daemon()
         try d.setUpPresetA()
         try d.arm()
-        // locate burst with --wait: 2.5 s, then silence
+        // locate burst with --wait: 0.5 s, then silence
         let w = try d.client.call(
-            "tone.audition", ["at_hz": .number(3000), "signal": .string("sine"), "wait": .bool(true)], timeout: 30)
+            "tone.audition",
+            ["at_hz": .number(3000), "signal": .string("sine"), "burst_seconds": .number(0.5), "wait": .bool(true)],
+            timeout: 30)
         #expect(w["status"].string == "completed")
         // OFF-vs-ON with a candidate band; marks are sweep-only
         let a = try d.call(
@@ -298,7 +300,9 @@ struct IPCTests {
         try d.setUpPresetA()
         try d.arm()
         let r = try d.client.call(
-            "tone.audition", ["at_hz": .number(1000), "hold_silence": .bool(true), "wait": .bool(true)], timeout: 30)
+            "tone.audition",
+            ["at_hz": .number(1000), "hold_silence": .bool(true), "burst_seconds": .number(0.5), "wait": .bool(true)],
+            timeout: 30)
         #expect(r["status"].string == "completed")
         let s = try d.status()
         #expect(s["tone"]["hold_silence"].bool == true && s["io"]["running"].bool == true)

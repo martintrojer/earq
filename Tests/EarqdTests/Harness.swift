@@ -42,17 +42,19 @@ enum Bin {
     }
 }
 
-/// Polls `cond` until true or timeout.
+/// Polls `cond` until true or timeout (monotonic clock).
 func eventually(_ timeout: TimeInterval = 5, _ cond: () throws -> Bool) rethrows -> Bool {
-    let end = Date().addingTimeInterval(timeout)
+    let end = ProcessInfo.processInfo.systemUptime + timeout
     repeat {
         if try cond() { return true }
         usleep(25_000)
-    } while Date() < end
+    } while ProcessInfo.processInfo.systemUptime < end
     return try cond()
 }
 
 final class Daemon {
+    static let fastWatchdog = ["EARQD_WATCHDOG_MS": "500"]
+
     let dir: URL
     let paths: EarqPaths
     let client: IPCClient
@@ -71,7 +73,9 @@ final class Daemon {
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
         var env = ProcessInfo.processInfo.environment
         env["EARQ_SUPPORT_DIR"] = dir.path
-        env["EARQD_WATCHDOG_MS"] = "500"
+        // Dozens of daemons run in parallel: a short watchdog would trip on scheduler pauses.
+        // Tests of the watchdog itself pass Daemon.fastWatchdog.
+        env["EARQD_WATCHDOG_MS"] = "2000"
         env["EARQD_TCC_ZERO_MS"] = "600"
         for (k, v) in extra { env[k] = v }
         self.env = env

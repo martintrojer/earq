@@ -103,7 +103,7 @@ struct StateMachineTests {
     }
 
     @Test func watchdogDetachesOnStallAndUseRetries() throws {
-        let d = try Daemon()
+        let d = try Daemon(env: Daemon.fastWatchdog)
         try d.setUpPresetA()
         try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true)])
         #expect(try d.status()["io"]["running"].bool == true)

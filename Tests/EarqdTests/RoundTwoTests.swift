@@ -133,7 +133,7 @@ struct ConfigDefaultPathTests {
 @Suite("config state after stall")
 struct ConfigStateAfterStallTests {
     @Test func configStateRetriesAfterAWatchdogDetachLikeUse() throws {
-        let d = try Daemon()
+        let d = try Daemon(env: Daemon.fastWatchdog)
         try d.setUpPresetA()
         try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true)])
         try d.call("debug.stall")
@@ -313,7 +313,7 @@ struct AutoHeadroomTests {
 @Suite("output progress watchdog")
 struct OutputProgressTests {
     @Test func callbacksWithoutRenderedOutputAbortTheToneAndRevalidate() throws {
-        let d = try Daemon()
+        let d = try Daemon(env: Daemon.fastWatchdog)
         try d.setUpPresetA()
         try d.fastSweeps(0.1)  // 10 s sweep
         try d.arm()
