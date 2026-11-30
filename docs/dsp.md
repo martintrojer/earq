@@ -71,7 +71,7 @@ Software upsamplers (such as HQPlayer) are **not EQ**—they replace your DAC's 
 - **Inter-sample peaks (ISP):** Even if every digital sample is `<= 0 dBFS`, analog reconstruction inside a DAC can overshoot by +0.5 to +2 dB on hot masters.
 - **Tradeoff:**
   - *Dynamic peak attenuation* (reactive limiters / automatic headroom reduction) prevents clipping automatically, but silently changes playback loudness mid-track and biases A/B comparisons.
-  - *Static steady-state attenuation* (`-max(|H_L|, |H_R|) - 1.0 dB`, what `earq` uses) keeps A/B loudness completely stable and predictable, paired with post-DSP peak monitoring (`earq status` / menubar clipping flag). Leave an extra 1–2 dB of preamp margin if listening to heavily compressed masters.
+  - *Static steady-state attenuation* (`-max(|H_L|, |H_R|) - 1.0 dB`, what `earq` uses) keeps A/B loudness completely stable and predictable, paired with post-DSP peak monitoring (`earq status` / menubar clipping flag). Leave an extra 1–2 dB of preamp margin if listening to heavily compressed masters. Preamp only stabilizes loudness for one profile; to compare different presets or Off at equal estimated loudness, turn on `switch.level_match` (an analytic estimate that only attenuates, see the [spec](specs/earq.md)).
 
 ### E. Upstream macOS mixer vs. exclusive bit-perfect driver
 

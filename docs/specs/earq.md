@@ -1,6 +1,6 @@
 # earq: spec
 
-Status: draft. Last updated 2026-11-29.
+Status: draft. Last updated 2026-11-30.
 
 ## Summary
 
@@ -101,7 +101,8 @@ Status is **v1** (build first), **later** (wanted, not first), or **skip**.
 | Upsampling to 768 kHz, up to 7.3 million taps | skip | Large DSP project. Not needed for EQ. |
 | A/B compare against another preset or no EQ | v1 | Menubar switch with three states: Preset A, Preset B, Off. Switching mid-playback crossfades parallel filter chains with complementary linear weights over `switch.crossfade_ms`. |
 | Hold-to-compare while playing | skip | The menubar switch replaces it. |
-| Loudness-matched A/B with manual offset | later | Compute an A-weighted level offset analytically from the filter curves, with a manual offset per slot. In v1, Off applies the previously active slot's effective preamp (`0 dB` on cold start in Off) to reduce level jumps; preamp matching is not full loudness matching. |
+| Loudness-matched A/B/Off | v1 (opt-in) | `switch.level_match` (default `false`). Each preset's loudness is estimated analytically from its filter curves: stereo pink-noise power over 50 Hz to min(16 kHz, Nyquist), weighted by a 150 Hz high-pass and 6 kHz low-pass, including preamp, enabled bands and tilt. Louder presets and Off are attenuated to the quietest estimate, never boosted; the trims are published with the chains and use the existing crossfade. `earq status` reports `loudness_db` and `trim_db` per `slots.a`, `slots.b`, `slots.off` (`null` for an unloaded preset). Off's estimate is 0 dB when matching is on. It is an estimate, not a measurement, and there is no manual offset. With matching off, Off applies the previously active slot's effective preamp (`0 dB` on cold start in Off). |
+| Global A/B/Off hotkeys | v1 (opt-in) | `switch.toggle_hotkey` (A ↔ B; Off goes to A) and `switch.cycle_hotkey` (A → B → Off → A); both start at A from Detached. Default `null`. See Instant controls. |
 | Trim (manual gain) | v1 | The preamp value in the profile. `earq profile apply` warns if `preamp_db` is less than the curve's steady-state peak boost. |
 | Automatic headroom | v1 | Static **steady-state attenuation** computed from `-max(max_f \|H_L(f)\|, max_f \|H_R(f)\|) - 1.0 dB` across enabled bands plus tilt. Not a mathematical worst-case sample-peak bound (impulse-response L1 norm can still exceed 0 dBFS on transient signals); paired with a post-DSP peak guard. |
 | Clipping indicator | v1 | Flags the status line if music clipped in the last 3 s. Tone ceiling hits do not count. |
@@ -139,13 +140,13 @@ Single Swift package with no third-party dependencies, containing Swift targets 
 
 ## Robustness
 
-- **Off vs Detach.** In **Off**, the tap stays attached when Music is playing and passes audio through flat using the previously active slot's effective preamp (`0 dB` on cold start in Off), keeping the configured output device and clickless linear crossfade. **Detach** (or quitting `earqd`) releases the tap completely; macOS then routes Music to the system default output at Music's own volume (note: removing `|preamp|` attenuation can raise volume).
+- **Off vs Detach.** In **Off**, the tap stays attached when Music is playing and passes audio through flat using the previously active slot's effective preamp (`0 dB` on cold start in Off), keeping the configured output device and clickless linear crossfade. With `switch.level_match` on, Off is instead trimmed to the quietest preset's estimated loudness. **Detach** (or quitting `earqd`) releases the tap completely; macOS then routes Music to the system default output at Music's own volume (note: removing `|preamp|` attenuation can raise volume).
 - **Idle sleep.** `earqd` starts/stops the IOProc based on `kAudioProcessPropertyIsRunningOutput` (and active tone bursts) so it never blocks Mac idle sleep or streams idle zeros to the DAC 24/7.
 - **Format & sample-rate changes.** Coefficients follow the aggregate IOProc's effective nominal sample rate. On a format-generation change, `earqd` quiesces/gates IO, validates the new ASBD, channel mapping, and non-null buffers, recomputes all TPT-SVF coefficients off the audio thread, and resumes with a short fade-in. (Note: `kAudioSubTapDriftCompensationKey` corrects ppm clock drift; nominal rate mismatch between Music's output and the USB DAC has not been verified.)
 - **Output hot-plug.** When the configured `output.device` UID disappears, `earqd` aborts any active tone, stops IO, and releases the tap so Music is not silenced. When the device returns, `earqd` reattaches (never resuming an aborted tone).
 - **Sleep and wake.** On `NSWorkspace.willSleepNotification` / `didWakeNotification`, `earqd` aborts any active tone and tears down/rebuilds the aggregate and tap cleanly after wake.
 - **Music launches and quits.** Because `CATapDescription.processRestoreEnabled` is macOS 26+ only, on macOS 14.4–15.x `earqd` listens to `kAudioHardwarePropertyProcessObjectList`, resolves `kAudioProcessPropertyBundleID`, attaches the tap when the source appears, and removes it cleanly when it quits.
-- **Crash and hang safety.** Because both the aggregate device and tap are **private**, a crash tears them down automatically with the process. A background watchdog monitors IOProc heartbeats and detaches the tap if rendering stalls, preventing silent lockups.
+- **Crash and hang safety.** Because both the aggregate device and tap are **private**, a crash tears them down automatically with the process. A background watchdog monitors IOProc heartbeats and detaches the tap if rendering stalls, preventing silent lockups. A stall aborts any active tone (`aborted: stall`) and shows as `io.stalled` in `earq status`; `earq use <slot>` reattaches.
 - **Clipping & post-DSP safety guard.** `earq_dsp` enforces a non-agent-overridable post-DSP peak ceiling during tones and monitors music peaks before the guard; `clipping.clipped` means music clipped in the last 3 s.
 
 ## Profiles
@@ -161,6 +162,8 @@ Profile contents:
 - `tilt`: `db` (total low-to-high shelf swing in dB; `+` = brighter, `-` = warmer, pivot 1 kHz) and `exclude_mid` (boolean)
 - `bands`: a list of `{ id, type: peak | lowshelf | highshelf, fc_hz, gain_db, q, channel: both | left | right, enabled }`. Stable short `id` (e.g. `b1`, `b2`, ...) so editing `fc_hz` never renumbers other bands. Display commands sort bands by `fc_hz`.
 - `source`: where the base came from, such as the AutoEq measurer
+
+`earq profile simplify <profile>` fits adjacent enabled bands of the same type and channel (centres within `--within-octaves`, default 0.33) into one band, as long as the cumulative worst-case response error per ear stays within `--max-error-db` (default 0.5). It leaves the preamp alone and recomputes the warnings. It respects `locked` and `--if-rev`; `--dry-run` reports the merges (`inputs`, `output`, `max_error_db`) without writing or reloading.
 
 Import (`earq autoeq import`) and export (`earq profile export`) use AutoEq's `ParametricEQ.txt` subset. Because `ParametricEQ.txt` cannot represent per-ear `channel` or `tilt`, `earq profile export` refuses lossy export unless `--flatten` or `--allow-lossy` is passed.
 
@@ -235,6 +238,7 @@ The tone engine runs inside `earqd` on its persistent private output aggregate a
 ### Instant controls
 
 - **One global stop hotkey (registered only while a sweep is active):** `sweep.stop_hotkey`, default `cmd+'`. Chosen because it is not a macOS system shortcut, has no common terminal or agent binding, and, needing ⌘, cannot type into the agent prompt or interrupt the agent if registration fails (Esc would interrupt Claude Code; Space would type into the prompt). While registered, a Carbon global hotkey takes precedence over the front app's own shortcuts. Uses Carbon `RegisterEventHotKey`; `earq tone status` reports `hotkey: registered | idle | failed: ...` so the agent can fall back to the menubar **Stop**. Secure Keyboard Entry in a terminal can block it.
+- **Switch hotkeys (opt-in, always registered while set):** `switch.toggle_hotkey` and `switch.cycle_hotkey`, both default `null` (clear with `null`). Unlike the stop key they are registered the whole time, so they can take a chord from other apps; use at least one modifier. A switch chord must differ from the stop chord and from the other switch chord (aliases included), and `cmd+;` (spelling check in many apps) is refused. They dispatch through the same path as `earq use`; `earq status` reports `switch.toggle_hotkey_state` / `switch.cycle_hotkey_state` as `registered`, `failed: …` or `unavailable: …`. The menubar shows the chords, and each preset's estimated loudness and trim.
 - **Menubar:** while a sweep or audition runs, shows the current frequency/signal and **Stop**. The menubar also shows the earq version above Quit; `earq version` reports CLI and daemon versions.
 
 ### Safety and anti-fatigue guardrails
@@ -254,6 +258,8 @@ The tone engine runs inside `earqd` on its persistent private output aggregate a
 | `sweep.audition_width_octaves` | 0.67 (±1/3 octave around candidate) |
 | `sweep.level_dbfs` | -45 (RMS-normalized; post-DSP peak ceiling -20 dBFS is local-only, not agent-writable) |
 | `sweep.stop_hotkey` | `cmd+'` (registered only while sweeping; letters, digits, punctuation, Space, Esc, F13-F19 with any modifiers) |
+| `switch.level_match` | `false` |
+| `switch.toggle_hotkey`, `switch.cycle_hotkey` | `null` (opt-in; same key syntax as the stop key) |
 | New peak candidate | -3 dB, Q 4 |
 | New dip candidate | +3 dB, Q 4 |
 
@@ -262,10 +268,11 @@ The tone engine runs inside `earqd` on its persistent private output aggregate a
 Dogfooding showed novices did not know what a peak sounds like and heard nothing on blind scans. earq therefore learns about the **listener**, separately from the headphone.
 
 - **Listener profile:** `<support>/listener.json`, one per user, shared across headphones. It stores every training trial raw (stimulus, injected fault, stop position, reaction time, the user's peak/dip answer). Statistics are derived on read (`earq listener`): median reaction time (3+ hits), per-kind threshold (smallest |gain| heard at least 2 of 3 times, 2+ trials at that level), false-alarm rate from catch trials, identification accuracy, and per-stimulus hit rate and localization error (after the listener's own reaction correction). The best stimulus (3+ trials) and reaction time feed `earq listener apply` (`sweep.reaction_ms`, `sweep.signal`, `sweep.pulse`, `sweep.octaves_per_second`).
-- **Training sweeps (hunt):** `tone.sweep` accepts a hidden `inject` band (applied to the sweep only, never to music, still under the -20 dBFS ceiling) and `trial` metadata. The daemon grades the run when it stops or completes and appends it to the listener profile. A fault counts from its **audible onset**: `spread = min(0.5, (signal half-width + fault -3 dB half-bandwidth) / 2)` octaves before `fc` (so a wide Q 2 fault in octave-wide pink is found earlier than a narrow fault in a sine). Outcomes: `hit` (0.15 s or more after the onset, up to 3 s after the fault's audible end), `too_early` (before the onset, or in the first 1.5 s of the sweep), `too_late`, `miss`, and for catch trials `false_alarm` / `correct_rejection`. Faults never land in the first 4 s (people react to the sweep starting) and leave 3 s to react. Reaction time and localization are learned only from precise trials (spread <= 0.2 octave). `earq train trial` returns `window` (the fault window), `sweep` (actual `from_hz` and `to_hz`, including padding) and `duration_s`. The sweep does not depend on the fault position or whether the trial is a catch. The position stays hidden until grading.
+- **Training sweeps (hunt):** `tone.sweep` accepts a hidden `inject` band (applied to the sweep only, never to music, still under the -20 dBFS ceiling) and `trial` metadata. The daemon grades the run when it stops or completes and appends it to the listener profile. A fault counts from its **audible onset**: `spread = min(0.5, (signal half-width + fault -3 dB half-bandwidth) / 2)` octaves before `fc` (so a wide Q 2 fault in octave-wide pink is found earlier than a narrow fault in a sine). Outcomes: `hit` (0.15 s or more after the onset, up to 3 s after the fault's audible end), `too_early` (before the onset, or in the first 1.5 s of the sweep), `too_late`, `miss`, and for catch trials `false_alarm` / `correct_rejection`. Faults never land in the first 4 s (people react to the sweep starting) and leave 3 s to react. The whole played signal envelope (not just the fault) must clear known corrections. Reaction time and localization are learned only from precise trials (spread <= 0.2 octave). `earq train trial` returns `window` (the fault window), `sweep` (actual `from_hz` and `to_hz`, including padding) and `duration_s`. The sweep does not depend on the fault position or whether the trial is a catch. The position stays hidden until grading.
 - **Quiz (forced choice):** `earq train quiz` plays a normal burst, a pause, then the same sound with a hidden peak or dip (steady, `pink-oct`, Q 2 by default); the user names it, and `earq train answer` grades it. Like a hunt, the daemon records the round only when it completes or is stopped; an aborted or replaced round is never recorded, so it can't be answered or counted. Dogfooding with a total novice showed this works far better as a first step than blind sweeps, and that obvious faults (±12 dB, Q 2, steady, long bursts) are needed before anything subtle.
-- **Training windows:** `earq train windows` ranks 1.2-octave windows by the worse ear's deviation from a smooth contour (at most 1.5 dB). It considers enabled local peaks (Q >= 1) in retained bands and dropped hints. The played sweep, including padding, must stay clear of known local features and the 2.5–3.5 kHz exclusion, and stay below 10 kHz. If the sweep does not fit, try a slower speed or narrower stimulus.
-- **Curriculum:** `earq train next` returns a `mode`, the resolved `profile` name (`null` when using slot A) and a `command` with `--wait`. **Quiz** first: peak/dip chosen pseudo-randomly, a ladder of 12, 8, 5, 3, 2 dB (down a rung after two correct in a row, up after a mistake), until both kinds are named correctly at 8 dB or below (2 of 3 at a level) or 12 rounds ran. Then **hunt**: the same ladder per fault kind, wide faults (Q 2) until a peak threshold exists and Q 4 after, dips interleaved once peaks are learned, every 5th hunt trial a catch trial, and stimuli rotating (`pink-oct`, `pink-third`, `warble`, `pink-third --pulse`) until each has 3 trials.
+- **Training windows:** `earq train windows` ranks 1.2-octave windows by the worse ear's deviation from a smooth contour (at most 1.5 dB). It considers enabled local peaks (Q >= 1) in retained bands and dropped hints. The played sweep, including padding, must stay clear of known local features and the 2.5–3.5 kHz exclusion, and stay below 10 kHz. If it does not fit, earq also searches windows down to 300 Hz; otherwise try a narrower `--signal` or a slower speed (the error says which).
+- **Curriculum:** `earq train next` returns a `mode`, the resolved `profile` name (`null` when using slot A) and a `command` with `--wait`. **Quiz** first: peak/dip chosen pseudo-randomly and measured independently on a ladder of 12, 8, 5, 3, 2, 1 dB. A level is passed with at least 2 correct and two thirds of its rounds correct, and failed with at least 2 wrong (and not passed); a kind's threshold (`quiz_threshold_db` in `train next`, `quiz.threshold_db` in `earq listener`) is the last level passed before a failed one, or 1 dB. The quiz ends when both kinds have a threshold or 24 answered rounds ran. Then **hunt**: the same ladder per fault kind, wide faults (Q 2) until a peak threshold exists and Q 4 after, dips interleaved once peaks are learned, every 5th hunt trial a catch trial, and stimuli rotating (`pink-oct`, `pink-third`, `warble`, `pink-third --pulse`) until each has 3 trials.
+- **Tournament (signal comparison):** `earq train tournament start --signals <csv>` plans a blind, shuffled set of hunt rounds (`--trials` fault presentations per signal, default 4, plus about one no-fault catch per four faults; default 9 dB, Q 4, configured speed), saved as `tournament.json`. `next` returns the command for the next round (`earq train trial --tournament-round <token> --wait`; the token only works for the current round, and the trial output omits `kind`, `gain_db` and `q`). An uninterrupted sweep scores at once; a stopped one counts only after `earq train answer`, so pending answers can't leak through the totals. `status` shows per-signal `hit_rate`, `false_alarm_rate`, `named_correct_rate` and `median_reaction_ms`; `result` adds `recommended_signal` (hit rate, then correct naming, then lower reaction time), and `result --apply` writes `sweep.signal` once every round is scored. `abort` clears the plan without touching listener history. The profile must not change during a plan (`rev_mismatch`).
 - **Use in real scans:** the skill applies the listener's reaction time and easiest stimulus, skips hunting for faults far below their threshold (auditioning those instead), and confirms every stop with an OFF-vs-ON audition when the false-alarm rate is high.
 
 ## Guided setup (agent skill)
@@ -293,12 +300,13 @@ The method matters as much as the tool. The key idea is that the measurement is 
 - Scan in three short overlapping chunks (`800–4500 Hz`, `3200–11500 Hz`, `8500–16000 Hz`) with `earq tone sweep --signal pink-third`; user presses ⌘' when something jumps out and tells the agent peak or dip; each chunk stops to silence. Measurement hints (`earq profile hints`) come first when available.
 - Triage the top 2–4 biggest marks in silence (replaying ambiguous marks with `--at <hz>`), then refine each with auto-stopping OFF-vs-ON (and `--vs` bracket, using `--order ab|ba|abab`) bursts via `earq tone audition` (using `sine` for pinpointing Q 4–10 peaks). Commit accepted bands with `earq profile apply`.
 - Play 15–30 s of familiar music between chunks to reset auditory adaptation and sanity-check the result.
+- After applying a band, re-scan its window on a Slot B copy without the edit (an edit's own skirt can look like a new peak). If stops keep landing in the same top-octave region, suggest tilt before more cuts, and offer `earq profile simplify` to merge adjacent same-type bands.
 - Offer a quick per-ear check on any suspect frequency using `earq tone audition --at <hz> --channel alt-lr` (1.5 s L / 1.5 s R), repeating after a headphone reseat before adding single-channel cuts/boosts.
 - Commit in git: `"step 2: treble personalised"`.
 
 **Step 3: adjust tilt.**
 - Play music the user knows. Apply small tilt steps (`±1–2 dB` total swing) via `earq profile apply`, trying with and without `exclude_mid`.
-- Materialize the previous version as a second file for slot B (`earq slots`) to compare A vs B.
+- Materialize the previous version as a second file for slot B (`earq slots`) to compare A vs B, with `switch.level_match` on. Offer the opt-in switch hotkeys so the user can compare without typing.
 - Commit in git: `"step 3: tilt"`.
 
 **Step 4: preference tuning.**
@@ -306,7 +314,7 @@ The method matters as much as the tool. The key idea is that the measurement is 
 - Commit in git: `"step 4: preference"`.
 
 **Wrap-up.**
-- Offer to compare the finished profile with Off, and optionally import a separate full-range AutoEq profile (without `--up-to 1000`, e.g. `<name>-autoeq`) into slot B to compare against plain AutoEq.
+- Offer to compare the finished profile with Off (level-matched), and optionally import a separate full-range AutoEq profile (without `--up-to 1000`, e.g. `<name>-autoeq`) into slot B to compare against plain AutoEq.
 - Offer to set `locked: true` on the profile.
 - Offer to set up the second pair of headphones, which repeats the steps.
 
@@ -332,7 +340,9 @@ These are starting points, to be tuned by ear. The skill proposes them. It does 
 | Fix large problems first | `earq profile apply` |
 | Personalise treble with low fatigue | `earq profile hints` + `earq tone sweep` (pink-1/3, ⌘' stop, `--loops`), `earq tone audition` (OFF-vs-ON bursts) |
 | Per-ear correction | `earq tone audition --channel alt-lr` + band `channel` |
-| Adjust tilt with music | `tilt` in `earq profile apply` + A/B slots |
+| Adjust tilt with music | `tilt` in `earq profile apply` + A/B slots, `switch.level_match`, switch hotkeys |
+| Merge adjacent cuts | `earq profile simplify` |
+| Pick the listener's test signal | `earq train tournament` |
 | Preference tuning | `earq profile apply` + A/B slots |
 | Compare to before | `git` history + A/B menubar switch (`earq slots`, `earq use`) |
 | Save at each stage | `git commit` in profiles repo |
@@ -359,6 +369,8 @@ Location: `~/Library/Application Support/earq/config.json`. The config file is t
 | `output.device` | none (explicit UID required) | live (submenu of output devices) | Device UID. Must be selected explicitly so headphone EQ never silently follows `system-default` onto speakers or AirPods. If missing, earq releases the tap and says so in the status line. |
 | `input.source` | `com.apple.Music` | ghosted | Bundle ID of the app to tap, or `system` for all apps (excluding `earqd`). |
 | `switch.crossfade_ms` | `10` | ghosted | Linear crossfade time when changing state. |
+| `switch.level_match` | `false` | ghosted | Trim louder presets and Off to the quietest estimated loudness. See Loudness-matched A/B/Off. |
+| `switch.toggle_hotkey`, `switch.cycle_hotkey` | `null` | chord shown as a label on the Preset items | Opt-in global hotkeys for A ↔ B and A → B → Off. See Instant controls. |
 | `headroom.mode` | `profile` | ghosted | `profile` uses each profile's `preamp_db`. `auto` computes steady-state attenuation `-max(max_f \|H_L\|, max_f \|H_R\|) - 1.0 dB` across bands + tilt. |
 | `profiles.dir` | `~/Library/Application Support/earq/profiles` | ghosted | Where profiles live. |
 | `autoeq.*` | see AutoEq import | ghosted (in an AutoEq submenu) | Source, preferred measurers, form factor and cache. |

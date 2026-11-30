@@ -11,7 +11,7 @@
 1. **You need your own EQ for each pair of headphones.** Measurement rigs get the bass right, but above 1 kHz a headphone behaves differently on *your* head than on any dummy head. A published AutoEq curve is a starting point, not your answer.
 2. **You need your own way of finding it.** People hear differently. Some catch small peaks right away while others miss even large dips (dips are much harder for everyone); reaction times vary a lot; some hear faults best in pink noise, others in a wobbling tone. A one-size-fits-all sweep tool fails most listeners.
 
-**earq personalizes both.** It tunes each headphone to your ears, and it tunes *itself* to you: an optional **EQ school** hides known peaks and dips for you to find, measures what you can hear, how fast you react and which test sounds work for you, and remembers it. Every later session, on every headphone, is shaped around how you listen.
+**earq personalizes both.** It tunes each headphone to your ears, and it tunes *itself* to you: an optional **EQ school** hides known peaks and dips for you to find, measures what you can hear, how fast you react and which test sounds work for you (an optional blind **signal tournament** compares them), and remembers it. Every later session, on every headphone, is shaped around how you listen.
 
 You don't operate it with sliders. Your AI coding agent (Claude Code, Codex, Cursor, pi) runs it while you listen and answer; the menubar gives you **Preset A / Preset B / Off**.
 
@@ -20,7 +20,7 @@ You don't operate it with sliders. Your AI coding agent (Claude Code, Codex, Cur
 - **Personal EQ per headphone.** Measurement for the bass, your ears for the treble: the agent imports the AutoEq data for your headphone, then hunts the narrow peaks and dips that are specific to your head, guided by where the measurement says to look.
 - **A tool that learns you.** A persistent **listener profile** (reaction time, the smallest peaks and dips you reliably hear, your easiest test signal and sweep speed) feeds every scan. Faults you can't hear by ear are auditioned A/B instead of hunted; your stops are corrected by your own reaction time, not a guess.
 - **Low-fatigue by design.** Short sweeps, one **⌘'** key to stop, then just say "peak" or "dip". Auto-stopping OFF-vs-ON bursts let you answer in silence.
-- **Compare instantly.** Unlimited headphones, each remembering its own **A/B** pair, with clickless switching against **Off**.
+- **Compare instantly.** Unlimited headphones, each remembering its own **A/B** pair, with clickless switching against **Off**. Optional loudness matching keeps a louder preset from winning by volume, and opt-in global hotkeys switch A/B/Off while you listen.
 - **Hearing safety built in.** Tones start at `-45 dBFS`, need your local OK per output, abort on sleep/unplug, and pass a hard `-20 dBFS` ceiling the agent cannot raise.
 - **Yours, in plain files.** Profiles and your listener profile are readable JSON in a git repo; AutoEq `ParametricEQ.txt` import/export.
 
@@ -53,4 +53,5 @@ See [Usage guide](docs/usage.md) for daily listening and [Building & signing](do
 - [Architecture](docs/architecture.md) — Core Audio tap lifecycle, C11 RT boundary, IPC, invariants.
 - [DSP & tradeoffs](docs/dsp.md) — TPT-SVF, IIR vs. FIR taps, Nyquist cramping, 44.1 vs. 96 kHz, headroom.
 - [Full spec](docs/specs/earq.md) — complete feature inventory and contracts.
+- [Roadmap](docs/roadmap.md) — deferred ideas (blind A/B and more), not commitments.
 - [Setup skill](skills/earq-setup/SKILL.md) — the guided tuning workflow, also served by `earq skill`.

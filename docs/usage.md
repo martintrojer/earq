@@ -26,7 +26,7 @@ Every ear is different, so earq personalizes twice: it finds **your** EQ for eac
 | Menu item | What it does |
 | --- | --- |
 | **Preset A / Preset B** | Applies Slot A or Slot B for the **active headphone** with a clickless 10 ms linear crossfade. |
-| **Off (bypass)** | Flat passthrough on your configured DAC, using the previously active slot's preamp so A ↔ Off comparisons don't jump in volume. |
+| **Off (bypass)** | Flat passthrough on your configured DAC, using the previously active slot's preamp so A ↔ Off comparisons don't jump in volume. With loudness matching on (below), Off is level-matched too. |
 | **Headphone** | Switch between any number of headphones (`arya`, `ar5000`, `hd650`, …). Each headphone remembers its own **Preset A** and **Preset B** slots. |
 | **Slot A / Slot B** | Assign any two profiles belonging to the active headphone (e.g. `main` vs `warm` or `autoeq`) for A/B testing without touching your other headphones. |
 | **Output** | Choose the target USB DAC. If the DAC is unplugged, `earq` releases the tap so Music isn't silenced, and reattaches when it returns. |
@@ -35,6 +35,25 @@ Every ear is different, so earq personalizes twice: it finds **your** EQ for eac
 | **Ghosted items** | Live read-only view of sample rate, input source, headroom, and CLI-managed settings (hover any item to see the `earq config` command that changes it). |
 
 **Volume:** Leave your DAC at maximum and control music volume in **Music** (or your hardware headphone amp) as usual.
+
+### Comparing A, B and Off
+
+A louder preset usually sounds better, so for fair A/B/Off comparisons turn on loudness matching:
+
+```bash
+earq config switch.level_match true
+```
+
+It estimates each preset's loudness from its filter curves (pink-noise power, including preamp, bands and tilt) and turns the louder ones down to the quietest; it never boosts. `earq status` shows `loudness_db` and `trim_db` for `slots.a`, `slots.b` and `slots.off` (`null` for an unloaded slot), and the menubar shows them too. It is an estimate, not a measurement. Default `false`.
+
+To switch while listening, set (both are opt-in, default `null`) a global **toggle** (A ↔ B; from Off goes to A) and/or **cycle** (A → B → Off → A) hotkey:
+
+```bash
+earq config switch.toggle_hotkey 'ctrl+opt+a'
+earq config switch.cycle_hotkey  'ctrl+opt+s'    # null clears either one
+```
+
+Unlike the sweep stop key, these stay registered the whole time they are set, so pick a chord with at least one modifier or it will be taken from every app. They must differ from each other and from `sweep.stop_hotkey`, and `cmd+;` is refused. `earq status` shows `switch.toggle_hotkey_state` and `switch.cycle_hotkey_state`: `registered`, or `failed: …` if another app owns the chord. Both use the same path as `earq use`.
 
 ---
 
@@ -51,19 +70,22 @@ The agent drives the CLI while you listen and answer short questions:
    - Click **Allow Test Tones on …** in the menubar.
    - The agent runs three short overlapping `1/3`-octave pink-noise chunks (`800–4500`, `3200–11500`, `8500–16000 Hz`). Each stops automatically to silence.
    - Before each sweep the agent tells you what you'll hear and what a peak (a harsh, whistly or ringing edge poking out of the hiss) or a dip (the hiss briefly thinning or going hollow) sounds like.
-   - Press **⌘'** (Command + apostrophe) the moment something sticks out, then just tell the agent "peak" or "dip". It is the only hotkey, it works whichever app is in front, and it exists only while a sweep plays (the menubar also has **Stop**). The agent rehearses it once with a short tone before the first scan. If it doesn't work, turn off **Secure Keyboard Entry** in your terminal's menu, or use the menubar Stop.
-   - The agent starts from **measurement hints** (`earq profile hints`): narrow problem areas from the AutoEq data for your headphone, scanned as short windows (optionally repeated with `--loops`). If you hear nothing, it slows down, repeats, or switches signal (`pink-oct`, `pink-sixth`, `warble`, `sine`, `--pulse`) — or skips hunting and plays an OFF-vs-ON burst at the hint.
+   - Press **⌘'** (Command + apostrophe) once something clearly sticks out (the change itself, not its start), then just tell the agent "peak" or "dip". It works whichever app is in front and exists only while a sweep plays (the menubar also has **Stop**). The agent rehearses it once with a short tone before the first scan. If it doesn't work, turn off **Secure Keyboard Entry** in your terminal's menu, or use the menubar Stop.
+   - The agent starts from **measurement hints** (`earq profile hints`): narrow problem areas from the AutoEq data for your headphone, scanned as short windows (optionally repeated with `--loops`). If you hear nothing, it slows down, repeats, or switches signal (`pink-oct`, `pink-sixth`, `warble`, `sine`, `--pulse`) — or skips hunting and plays an OFF-vs-ON burst at the hint. Different signals find different faults, so a hint window may be tried with a second tone.
    - Ignore broad ear-canal loudness (~3 kHz rise, >12 kHz natural roll-off)—only mark sharp local spikes/holes.
    - In silence, the agent plays short ~5.5 s **OFF-vs-ON** (or **A-vs-B** bracket) audition bursts that auto-stop to silence so you can dial in the top 2–4 anomalies without ear fatigue.
+   - After applying a band, the agent re-scans that window on a Slot B copy without the edit, because an edit's own skirt can show up as a new peak. If peaks keep turning up in the same top-octave region, it suggests tilt (Step 3) rather than more cuts, and `earq profile simplify` can merge adjacent cuts into one band (error budget `--max-error-db`, default 0.5 dB per ear; `--dry-run` previews).
    - Play 15–30 s of familiar music between chunks to reset your ears. Optionally run a quick L/R alternating check (`--channel alt-lr`) and reseat the headphones to confirm per-ear differences.
-3. **Step 3 — Tilt:** Play familiar music while the agent applies small shelf-voicing tilt steps (`+` brighter, `-` warmer, with or without excluding the midrange) and compares against Step 2 in Slot B.
+3. **Step 3 — Tilt:** Play familiar music while the agent applies small shelf-voicing tilt steps (`+` brighter, `-` warmer, with or without excluding the midrange) and compares against Step 2 in Slot B, with loudness matching on and, if you want, A/B hotkeys.
 4. **Step 4 — Preference tweaks:** Pick from common taste adjustments (sub-bass, tighter kick drums, soundstage, voice presence, detail, air), compare A vs. B, and optionally lock the finished profile.
 
 ---
 
 ### EQ school (optional)
 
-Before the first real scan, the agent can offer a few minutes of training. It starts with obvious examples and a quiz: you hear a normal burst of sound, then the same sound changed, and say whether the change was a peak (brighter) or a dip (duller). Once you can tell them apart, it hides peaks and dips of known size in short sweeps through a smooth region of your headphone's measurement; you press **⌘'** when you hear one, and the agent tells you afterwards what was there. Some sweeps have nothing hidden, to check for guessing. The agent always explains first and waits for you to say "go" before playing anything.
+Before the first real scan, the agent can offer a few minutes of training. It starts with obvious examples and a quiz: you hear a normal burst of sound, then the same sound changed, and say whether the change was a peak (brighter) or a dip (duller). The quiz measures peaks and dips separately, stepping down 12, 8, 5, 3, 2, 1 dB until you stop hearing the difference (at most 24 rounds); the thresholds show as `quiz_threshold_db` in `earq train next`. Once you can tell them apart, it hides peaks and dips of known size in short sweeps through a smooth region of your headphone's measurement; you press **⌘'** when you hear one, and the agent tells you afterwards what was there. Some sweeps have nothing hidden, to check for guessing. The agent always explains first and waits for you to say "go" before playing anything.
+
+Optionally, a **signal tournament** (`earq train tournament`) picks the test sound that suits you: the agent plans a shuffled, blind set of sweeps in each candidate signal (default 4 faults per signal plus a few with nothing hidden), you answer without feedback, and `earq train tournament result` compares hit rate, false alarms, correct naming and reaction time. `result --apply` sets `sweep.signal` to the winner once every round is scored. `earq help train tournament` lists the options.
 
 Everything is stored in your **listener profile** (`~/Library/Application Support/earq/listener.json`): your reaction time, the smallest peaks and dips you reliably hear, and which test sound and speed work best for you. It carries over to every headphone and future session, and the agent uses it to tune the real scans (for example your own reaction delay instead of a guess, and your easiest signal). Ask the agent "what have you learned about my hearing?" to see it, or "reset my listener profile" to start over.
 
@@ -92,6 +114,7 @@ Profiles live as plain JSON files grouped by headphone in `~/Library/Application
 | --- | --- |
 | `daemon_not_running` from CLI | Launch `earqd.app` (`open /Applications/earqd.app`). |
 | Audio is silent when Preset A or Off is active | Run `earq doctor`. If the `tcc` check reports permission denied while Music is playing, re-enable `earqd` in *System Settings → Privacy & Security → Screen & System Audio Recording* and make sure `earqd.app` is signed with a stable self-signed certificate ([Building & signing](building.md)). |
+| Tone or round ends with `aborted: stall`, or `earq status` shows `io.stalled: true` | The audio tap was released. Run `earq use a` (or the slot you were on) to reattach, then retry. |
 | Tone command refused with `not_armed` | Click **Allow Test Tones on …** in the menubar (required again after sleep, DAC reconnect, or restart). |
 | `config_invalid` on status line | A hand-edit to `~/Library/Application Support/earq/config.json` has invalid JSON or out-of-range values. `earqd` keeps the last good config until you fix or delete the file. |
 | Clipping warning on status line (music clipped in the last 3 s) | Lower `preamp_db` in the active profile (or switch `headroom.mode` to `auto`). |
