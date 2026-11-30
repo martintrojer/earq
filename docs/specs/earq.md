@@ -4,6 +4,8 @@ Status: draft. Last updated 2026-11-29.
 
 ## Summary
 
+**Positioning.** Every ear is different, which means two things: each user needs a personalized EQ for each headphone, and each user needs a personalized *method* for finding it (listeners differ in which faults they hear, how fast they react, and which test signals suit them). earq addresses both: per-headphone profiles tuned by ear on top of measurement data, and a persistent per-user listener profile, built by an opt-in EQ school, that shapes every scan. The second half is what sets earq apart.
+
 earq is a macOS menubar app that applies a parametric EQ to the Music app's audio and sends the result to a USB DAC. There is no editor UI. The user sets everything up by talking to an agent, which edits profile files through a CLI. The menubar is a three-way switch: **Preset A**, **Preset B**, or **Off**. A and B are slots assigned to profiles, so the same switch compares two versions of one headphone's profile, or two different profiles. The dropdown also shows every setting. The few that make sense to change from the menu (slot profiles, output device) are live items, and the rest are ghosted (greyed out) and can only be changed with the CLI or by editing the config file.
 
 The workflow starts from a measurement-based correction, then personalises treble on the listener's own head with sweeps and A/B auditions, then adjusts tilt and taste. It uses macOS Core Audio process taps rather than a custom driver, and an agent + CLI rather than a graph UI.

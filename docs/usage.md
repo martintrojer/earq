@@ -4,6 +4,8 @@
 
 ---
 
+Every ear is different, so earq personalizes twice: it finds **your** EQ for each headphone, and it adapts **its own testing** to how you hear (via the optional EQ school and your listener profile). You never need to touch sliders; your agent drives everything while you listen.
+
 ## 1. First-time setup
 
 1. **Install from the prebuilt DMG** (recommended): download `earq-<version>-macos-arm64.dmg` from GitHub Releases, double-click it, and drag **`earqd.app`** to **Applications**. Then open the macOS **Terminal** app (`⌘ Space` → type `Terminal` → press Return) and run:

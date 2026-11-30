@@ -5,7 +5,7 @@ description: Use when the user wants to set up, tune, or personalise EQ for a pa
 
 # earq guided headphone setup
 
-You run the `earq` CLI (JSON-first). The user never types commands; they listen and answer. Aim: a result that sounds right **on their own head**, not a match to a target line (earq has no target curves). The measurement is trusted for the **bass only**, and fit/seal affects the bass result.
+You run the `earq` CLI (JSON-first). The user never types commands; they listen and answer. earq personalizes twice: the EQ for this headphone, and the method for finding it (the listener profile, built by EQ school, tells you how this person hears; use it). Aim: a result that sounds right **on their own head**, not a match to a target line (earq has no target curves). The measurement is trusted for the **bass only**, and fit/seal affects the bass result.
 
 ## Ground rules
 
