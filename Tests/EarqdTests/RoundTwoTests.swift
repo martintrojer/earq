@@ -51,3 +51,27 @@ struct RouteInstanceTests {
             d.error("debug.arm", ["route": shown["route"], "generation": shown["route_generation"]]) == "route_changed")
     }
 }
+
+@Suite("training trial validation")
+struct TrainingTrialValidationTests {
+    @Test func broadbandTrainingSweepsAreRejected() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let base: [String: JSONValue] = ["from_hz": .number(1000), "to_hz": .number(2000)]
+        let none = base.merging(["signal": .string("pink"), "trial": .object(["kind": .string("none")])]) { $1 }
+        #expect(d.error("tone.sweep", none) == "usage")
+        let peak = base.merging([
+            "signal": .string("pink"), "trial": .object(["kind": .string("peak")]),
+            "inject": .object(["fc_hz": .number(1400), "gain_db": .number(9), "q": .number(2)]),
+        ]) { $1 }
+        #expect(d.error("tone.sweep", peak) == "usage")
+        // the configured default signal is used when none is given: still rejected when broadband
+        try d.call("config", ["key": .string("sweep.signal"), "value": .string("pink")])
+        #expect(d.error("tone.sweep", base.merging(["trial": .object(["kind": .string("none")])]) { $1 }) == "usage")
+        #expect(try d.call("tone.status")["status"].string == "idle")
+        // a plain (non-training) broadband sweep is still fine
+        #expect(try d.call("tone.sweep", base)["signal"].string == "pink")
+        try d.call("tone.stop")
+    }
+}

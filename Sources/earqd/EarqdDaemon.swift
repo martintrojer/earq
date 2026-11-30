@@ -961,6 +961,10 @@ final class EarqdDaemon: AudioBackendDelegate {
                 throw EarqError("usage", "trial.kind must match inject (peak/dip need inject, none must not have it)")
             }
             guard from < to else { throw EarqError("usage", "training sweeps must go upward (from_hz < to_hz)") }
+            // A stop on broadband noise has no frequency, so the trial could never be graded.
+            guard signal.hasFrequency else {
+                throw EarqError("usage", "training sweeps need a signal with a frequency, not \(signal.rawValue)")
+            }
             trial = TrialSpec(fault: fault, headphone: str(tr["headphone"]), profile: str(tr["profile"]), pulse: pulse)
         }
         let loops = try int(p["loops"], "loops", 1...8) ?? 1
