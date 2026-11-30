@@ -229,6 +229,7 @@ struct ConfigWritesAfterStallTests {
         try JSONEncoder().encode(c).write(to: d.paths.configURL, options: .atomic)
         try d.restart()
         try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true)])
+        try #require(eventually { (try? d.status())?["tcc"].string == "granted" })  // first callback rendered
         try d.call("debug.stall")
         #expect(eventually { (try? d.status())?["io"]["stalled"].bool == true })
         try Data("{".utf8).write(to: d.paths.configURL, options: .atomic)

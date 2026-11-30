@@ -190,6 +190,8 @@ final class EarqdDaemon: AudioBackendDelegate {
     private var arming = RouteArming()
     private(set) var stalled = false
     private var sleeping = false
+    private static let coldStartGrace = 10.0
+    private var sawFirstCallback = false
     private var lastBeat: UInt64 = 0
     private var lastBeatAt: TimeInterval = 0
     /// Pending format validation or topology work must finish before reopening the gate.
@@ -767,7 +769,10 @@ final class EarqdDaemon: AudioBackendDelegate {
             && ((s.tapAttached && s.sourceRunningOutput) || toneBusy || holdSilence || now < ioGraceUntil)
         if !want && ioStartError != nil && !s.ioRunning { ioStartError = nil; resetIOBackoff(); notify() }
         if want != s.ioRunning && !(want && now < ioRetryAt) {
+            let beforeStart = want ? ioStats(backend.io) : nil
             backend.setIO(want)
+            // AudioDeviceStart can block. None of that time counts against the IOProc.
+            let now = manualWatchdogTime ?? uptime
             let after = backend.snapshot
             if want && !after.ioRunning {
                 ioStartFailures += 1
@@ -775,11 +780,13 @@ final class EarqdDaemon: AudioBackendDelegate {
                 ioRetryAt = now + delay
                 ioStartError = after.ioStartError ?? "IO did not start"
                 log(.warn, "\(ioStartError!); retrying in \(fmt(delay)) s")
-            } else if after.ioRunning {
+            } else if let beforeStart {
                 ioStartError = nil; resetIOBackoff()
                 let st = ioStats(backend.io)
+                sawFirstCallback = st.heartbeat != beforeStart.heartbeat
                 lastBeat = st.heartbeat; lastBeatAt = now
                 lastRendered = st.rendered_cycles; lastRenderedAt = now
+                zeroSince = nil
             } else if let e = after.ioStopError {
                 log(.error, e)
             }
@@ -818,8 +825,8 @@ final class EarqdDaemon: AudioBackendDelegate {
         if delay > 0 { queue.asyncAfter(deadline: .now() + delay, execute: work) } else { work() }
     }
 
-    private func handleStall() {
-        log(.error, "watchdog: IOProc heartbeat stalled for \(fmt(options.watchdogTimeout)) s; detaching tap")
+    private func handleStall(timeout: TimeInterval) {
+        log(.error, "watchdog: IOProc heartbeat stalled for \(fmt(timeout)) s; detaching tap")
         stalled = true
         abortTone("stall")
         backend.setIO(false)
@@ -837,6 +844,32 @@ final class EarqdDaemon: AudioBackendDelegate {
         backendFormatChanged()
     }
 
+    private func checkWatchdog(_ stats: earq_io_stats, now: TimeInterval) {
+        let s = backend.snapshot
+        guard s.ioRunning && s.ioStopError == nil else { return }
+        if stats.heartbeat != lastBeat {
+            if !sawFirstCallback {
+                sawFirstCallback = true
+                lastRenderedAt = now  // start the render deadline only once callbacks are possible
+            }
+            lastBeat = stats.heartbeat; lastBeatAt = now
+        } else {
+            let timeout = sawFirstCallback ? options.watchdogTimeout : max(Self.coldStartGrace, options.watchdogTimeout)
+            if now - lastBeatAt > timeout {
+                handleStall(timeout: timeout)
+                return
+            }
+        }
+        // No callback means no render is possible. Once awake, callbacks with bad buffers
+        // are not progress either: give them the regular timeout to render a valid block.
+        guard sawFirstCallback else { return }
+        if stats.rendered_cycles != lastRendered {
+            lastRendered = stats.rendered_cycles; lastRenderedAt = now
+        } else if now - lastRenderedAt > options.watchdogTimeout {
+            handleNoProgress(stats)
+        }
+    }
+
     private func tick() {
         let now = uptime
         let s = backend.snapshot
@@ -847,28 +880,10 @@ final class EarqdDaemon: AudioBackendDelegate {
                 abortTone("io_unavailable")
             }
         }
-        // watchdog (atomic counters published by the C11 IOProc)
         let stats = ioStats(backend.io)
-        let autoRender = (backend as? SimulatedBackend)?.manualRender != true
-        if autoRender && s.ioRunning && s.ioStopError == nil {
-            let hb = stats.heartbeat
-            if hb != lastBeat {
-                lastBeat = hb; lastBeatAt = now
-            } else if now - lastBeatAt > options.watchdogTimeout {
-                handleStall()
-            }
-        }
-        // Callbacks that arrive but never render (rejected buffers, gate left closed) are not progress:
-        // a tone would stay pending forever and the heartbeat watchdog never fires.
-        if autoRender && backend.snapshot.ioRunning && backend.snapshot.ioStopError == nil {
-            if stats.rendered_cycles != lastRendered {
-                lastRendered = stats.rendered_cycles; lastRenderedAt = now
-            } else if now - lastRenderedAt > options.watchdogTimeout {
-                handleNoProgress(stats)
-            }
-        }
+        if (backend as? SimulatedBackend)?.manualRender != true { checkWatchdog(stats, now: now) }
         // TCC heuristic: only zeros while the source reports IsRunningOutput == 1
-        if s.ioRunning && s.tapAttached && s.sourceRunningOutput {
+        if s.ioRunning && sawFirstCallback && s.tapAttached && s.sourceRunningOutput {
             let live = stats.live_input_cycles
             if live != lastLive {
                 lastLive = live; zeroSince = nil
@@ -1096,7 +1111,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     }
 
     /// The longest run (the DSP's 300 s sweep cap; auditions are at most ~50 s). Every valid run
-    /// fits `--wait`: its deadline (duration + 5 s) is inside the CLI's 330 s socket timeout.
+    /// fits `--wait`: duration, cold start and 5 s slack fit the CLI's 330 s socket timeout.
     static let maxRunSeconds = 300.0
 
     /// `dryRun` runs every check without starting (or replacing) a run.
@@ -1575,7 +1590,8 @@ final class EarqdDaemon: AudioBackendDelegate {
     private func waitFor(
         _ runId: String, start: [String: JSONValue], duration: Double, _ ctx: IPCRequestContext
     ) throws -> JSONValue {
-        let deadline = ProcessInfo.processInfo.systemUptime + min(duration, Self.maxRunSeconds) + 5  // monotonic
+        let budget = min(duration, Self.maxRunSeconds) + Self.coldStartGrace + 5
+        let deadline = uptime + budget
         while ProcessInfo.processInfo.systemUptime < deadline {
             if ctx.isCancelled {
                 queue.sync { log(.info, "--wait for \(runId) ended: client disconnected; the run continues") }
@@ -1592,7 +1608,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             }
             usleep(50_000)
         }
-        throw EarqError("wait_timeout", "\(runId) is still running after \(fmt(duration + 5)) s; poll earq tone status")
+        throw EarqError("wait_timeout", "\(runId) is still running after \(fmt(budget)) s; poll earq tone status")
     }
 
     private func dispatch(_ method: String, _ p: [String: JSONValue]) throws -> JSONValue {
@@ -1794,6 +1810,8 @@ final class EarqdDaemon: AudioBackendDelegate {
 
     // MARK: debug hooks (--simulate only)
 
+    private var manualWatchdogTime: TimeInterval?
+
     private func debug(_ method: String, _ p: [String: JSONValue]) throws -> JSONValue {
         guard let sim = backend as? SimulatedBackend else {
             throw EarqError("unknown_method", "debug methods need --simulate")
@@ -1829,10 +1847,18 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "debug.sleep": handleSleep()
         case "debug.wake": handleWake(delay: 0)
         case "debug.stall": sim.simulateStall()
+        case "debug.first_callback": sim.setFirstCallbackHeld(bool(p["held"]) ?? true)
         case "debug.badbuffers": sim.setBadBuffers(bool(p["on"]) ?? true)
+        case "debug.watchdog":
+            guard sim.manualRender else { throw EarqError("usage", "stepping the watchdog requires manual rendering") }
+            let ms = try int(p["advance_ms"], "advance_ms", 0...60_000) ?? 0
+            let now = (manualWatchdogTime ?? lastBeatAt) + Double(ms) / 1000
+            manualWatchdogTime = now
+            checkWatchdog(ioStats(backend.io), now: now)
         case "debug.render":
             if let manual = bool(p["manual"]) {
                 sim.setManualRender(manual)
+                manualWatchdogTime = nil
                 let st = ioStats(backend.io)
                 lastBeat = st.heartbeat; lastRendered = st.rendered_cycles
                 lastBeatAt = uptime; lastRenderedAt = lastBeatAt

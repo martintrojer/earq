@@ -28,6 +28,8 @@ final class SimulatedBackend: AudioBackend {
     private var timer: DispatchSourceTimer?
     private let lock = NSLock()
     private var stalled = false  // guarded by lock
+    private var holdFirstCallback = false  // guarded by lock
+    private var firstCallbackPending = false  // renderQueue or quiesced
     private var feedInput = false  // guarded by lock
     private var badBuffers = false  // guarded by lock: callbacks arrive with a mismatched output layout
     private var rate: Double = 48000  // guarded by lock
@@ -182,6 +184,7 @@ final class SimulatedBackend: AudioBackend {
             lock.lock(); stalled = false; lock.unlock()
             snapshot.ioRunning = true
             lastTick = DispatchTime.now().uptimeNanoseconds; framesDue = 0
+            firstCallbackPending = true
             let t = DispatchSource.makeTimerSource(queue: renderQueue)
             t.schedule(deadline: .now(), repeating: .milliseconds(5))
             t.setEventHandler { [weak self] in self?.renderTick() }
@@ -205,7 +208,10 @@ final class SimulatedBackend: AudioBackend {
     }
 
     private func renderTick() {
-        lock.lock(); let st = stalled, feed = feedInput, sr = rate, bad = badBuffers; lock.unlock()
+        lock.lock()
+        let st = stalled || (firstCallbackPending && holdFirstCallback)
+        let feed = feedInput, sr = rate, bad = badBuffers
+        lock.unlock()
         let now = DispatchTime.now().uptimeNanoseconds
         if st || manualRender { framesDue = 0; lastTick = now; return }
         framesDue += Double(now - lastTick) * sr / 1e9; lastTick = now
@@ -217,6 +223,7 @@ final class SimulatedBackend: AudioBackend {
     }
 
     private func renderBlock(_ frames: Int, feed: Bool, rate: Double, bad: Bool) {
+        firstCallbackPending = false
         let inp = inABL[0].mData!.assumingMemoryBound(to: Float.self)
         for f in 0..<frames {
             let v = feed ? Float(0.01 * sin(phase)) : 0
@@ -242,8 +249,9 @@ final class SimulatedBackend: AudioBackend {
         guard manualRender, snapshot.ioRunning, earq_io_gate_open(io) else {
             throw EarqError("usage", "advancing frames requires manual rendering and running IO")
         }
-        return renderQueue.sync {
-            lock.lock(); let feed = feedInput, sr = rate; lock.unlock()
+        return try renderQueue.sync {
+            lock.lock(); let feed = feedInput, sr = rate, held = holdFirstCallback; lock.unlock()
+            guard !(firstCallbackPending && held) else { throw EarqError("callback_held", "first callback is held") }
             var peak: Float = 0
             let out = outABL[0].mData!.assumingMemoryBound(to: Float.self)
             for offset in stride(from: 0, to: frames, by: chunk) {
@@ -262,6 +270,7 @@ final class SimulatedBackend: AudioBackend {
     // MARK: injected events (control queue)
 
     func simulateStall() { lock.lock(); stalled = true; lock.unlock() }
+    func setFirstCallbackHeld(_ held: Bool) { lock.lock(); holdFirstCallback = held; lock.unlock() }
     func setIOFailures(start: Int?, startHeld: Bool?, stop: Bool?, destroy: Bool?) {
         if let start { startFailures = start }
         if let startHeld { self.startHeld = startHeld }

@@ -107,6 +107,7 @@ struct StateMachineTests {
         try d.setUpPresetA()
         try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true)])
         #expect(try d.status()["io"]["running"].bool == true)
+        try #require(eventually { (try? d.status())?["tcc"].string == "granted" })  // first callback rendered
         try d.call("debug.stall")
         #expect(eventually { (try? d.status())?["io"]["stalled"].bool == true })
         let s = try d.status()
