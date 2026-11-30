@@ -443,3 +443,36 @@ private func maxStep(_ x: ArraySlice<Float>) -> Float { zip(x, x.dropFirst()).ma
     let pulsed = dsp.render(8000).0
     #expect(abs(pulsed[4001]) < 0.001)  // the 25 ms pulse ramp is kept under the ceiling too
 }
+
+@Test func burstSecondsSetEachHalfAndAreRangeChecked() throws {
+    let dsp = try DSP(8000)
+    defer { earq_engine_destroy(dsp.e) }
+    var p = audition()
+    for bad in [0.4, 6.5, -1, .nan] {
+        p.burst_seconds = bad
+        #expect(earq_tone_start_audition(dsp.e, &p, 1) == EARQ_ERR_INVALID, "\(bad)")
+    }
+    p.burst_seconds = 0.5
+    try #require(earq_tone_start_audition(dsp.e, &p, 2) == EARQ_OK)
+    let x = dsp.render(4010).0
+    #expect(rms(x[400..<3600]) > 0.004 && x[4000...].allSatisfy { $0 == 0 })  // 0.5 s, then silence
+    #expect(!earq_tone_active(dsp.e))
+    p.burst_seconds = 6
+    try #require(earq_tone_start_audition(dsp.e, &p, 3) == EARQ_OK)
+    _ = dsp.render(47_990)
+    #expect(earq_tone_active(dsp.e))
+    _ = dsp.render(20)
+    #expect(!earq_tone_active(dsp.e))
+}
+
+@Test func toneBaseAUsesSlotAWhilePlayingB() throws {
+    let dsp = try DSP(8000)
+    defer { earq_engine_destroy(dsp.e) }
+    try dsp.publish(chain(preamp: -6))
+    try dsp.publish(chain(preamp: 12), slot: 1)
+    try #require(earq_engine_set_state(dsp.e, 1, 0) == EARQ_OK)
+    var p = sweep(base: EARQ_TONE_BASE_A)
+    try #require(earq_tone_start_sweep(dsp.e, &p, 1) == EARQ_OK)
+    let x = dsp.render(4000).0
+    #expect(abs(20 * log10(rms(x[500..<3500])) + 51) < 1e-5)  // -45 dBFS through A's -6 dB
+}

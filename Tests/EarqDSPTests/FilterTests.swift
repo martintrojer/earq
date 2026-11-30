@@ -163,3 +163,67 @@ func impulseMatchesRBJMagnitudeAndPhase(_ type: earq_band_type) throws {
     d = chain()
     #expect(earq_chain_validate(&d, .infinity) == EARQ_ERR_INVALID)
 }
+
+private func disabled(_ b: earq_band) -> earq_band {
+    var b = b
+    b.enabled = false
+    return b
+}
+
+@Test func disabledBandsAreValidatedButBypassedAndNotCounted() throws {
+    let input = (0..<4800).map { Float(0.1 * sin(2 * .pi * 1000 * Double($0) / 48_000)) }
+    func output(_ d: earq_chain_desc) throws -> [Float] {
+        let dsp = try DSP()
+        defer { earq_engine_destroy(dsp.e) }
+        try dsp.publish(d)
+        try #require(earq_engine_set_state(dsp.e, 0, 0) == EARQ_OK)
+        return dsp.render(input.count, left: input).0
+    }
+    let base = band(EARQ_BAND_PEAK, 200, -3)
+    #expect(try output(chain([base, disabled(band(EARQ_BAND_PEAK, 1000, 12))])) == output(chain([base])))
+    var d = chain([disabled(band(EARQ_BAND_PEAK, 1000, 2, 0))])  // still validated while off
+    #expect(earq_chain_validate(&d, 48_000) == EARQ_ERR_INVALID)
+    let left = band(EARQ_BAND_PEAK, 100, 2, 1, EARQ_CH_LEFT)
+    d = chain(Array(repeating: left, count: 64) + Array(repeating: disabled(left), count: 64))
+    #expect(earq_chain_validate(&d, 48_000) == EARQ_OK)  // off bands do not use the 64-band budget
+}
+
+@Test func publishRejectsSharedForeignOrRetiredChainsAndNullClearsASlot() throws {
+    let dsp = try DSP()
+    defer { earq_engine_destroy(dsp.e) }
+    var d = chain(preamp: -6)
+    let c = try #require(earq_chain_create(&d, 48_000))
+    try #require(earq_engine_publish(dsp.e, 0, c) == EARQ_OK)
+    #expect(earq_engine_publish(dsp.e, 1, c) == EARQ_ERR_INVALID)  // one chain, one slot
+    #expect(earq_engine_publish(dsp.e, 2, nil) == EARQ_ERR_INVALID)
+    let foreign = try #require(earq_chain_create(&d, 44_100))
+    #expect(earq_engine_publish(dsp.e, 1, foreign) == EARQ_ERR_INVALID)  // wrong rate: caller keeps it
+    earq_chain_destroy(foreign)
+    try #require(earq_engine_set_state(dsp.e, 0, 0) == EARQ_OK)
+    let ones = [Float](repeating: 0.5, count: 64)
+    #expect(abs(Double(dsp.render(1, left: ones).0[0]) - 0.5 * pow(10, -6.0 / 20)) < 1e-7)
+    try #require(earq_engine_publish(dsp.e, 0, nil) == EARQ_OK)  // clear the playing slot: flat
+    #expect(earq_engine_publish(dsp.e, 0, c) == EARQ_ERR_INVALID)  // retired chains cannot return
+    #expect(dsp.render(1, left: ones).0[0] == 0.5)
+    #expect(earq_engine_reclaim(dsp.e) == 1)
+}
+
+@Test func renderIgnoresEmptyAndOversizedBlocks() throws {
+    let dsp = try DSP(frames: 64)
+    defer { earq_engine_destroy(dsp.e) }
+    var s = earq_sweep_params(
+        signal: EARQ_SIG_SINE, channel: EARQ_CH_BOTH, from_hz: 1000, to_hz: 1000, octaves_per_second: 1,
+        level_dbfs: -45, hold_silence: false, base: EARQ_TONE_BASE_OFF, pulsed: false, loops: 1,
+        has_inject: false, inject: earq_band())
+    try #require(earq_tone_start_sweep(dsp.e, &s, 1) == EARQ_OK)
+    var out = [Float](repeating: 7, count: 65)
+    out.withUnsafeMutableBufferPointer { o in
+        earq_engine_render(dsp.e, nil, nil, o.baseAddress, nil, 0)
+        earq_engine_render(dsp.e, nil, nil, o.baseAddress, nil, 65)  // > max_frames: caller must chunk
+    }
+    #expect(out.allSatisfy { $0 == 7 })  // nothing written…
+    var mark = earq_mark()
+    #expect(earq_tone_mark_at(dsp.e, false, &mark) == EARQ_ERR_INVALID)  // …and the clock did not move
+    _ = dsp.render(64, block: 64)
+    #expect(earq_tone_mark_at(dsp.e, false, &mark) == EARQ_OK)
+}
