@@ -30,6 +30,17 @@ struct SwitchHotkeyTests {
         #expect(d.cli(["config", "switch.cycle_hotkey", "null"])["value"].isNull)
     }
 
+    /// Switch keys stay registered in every app, so a bare key would be swallowed everywhere.
+    @Test func switchHotkeysNeedAModifier() throws {
+        let d = try Daemon()
+        for k in ["switch.toggle_hotkey", "switch.cycle_hotkey"] {
+            let r = d.cli(["config", k, "x"], exit: 1)
+            #expect(r["error"].string == "invalid_value")
+            #expect(r["message"].string?.contains("modifier") == true, "\(r)")
+        }
+        #expect(d.cli(["config", "sweep.stop_hotkey", "escape"])["saved"].bool == true)  // sweep-only: bare is fine
+    }
+
     @Test func simulatedHotkeyUsesTheNormalUsePath() throws {
         let d = try Daemon()
         try d.setUpPresetA()

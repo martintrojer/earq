@@ -463,6 +463,10 @@ final class EarqdDaemon: AudioBackendDelegate {
             guard let chord = HotKeySpec(value) else {
                 throw bad(k, "unparseable hotkey \(value) (expected e.g. escape or ctrl+x)")
             }
+            // switch keys are registered in every app (the stop key only during sweeps)
+            if k != "sweep.stop_hotkey", chord.modifiers == 0 {
+                throw bad(k, "needs at least one modifier: it is registered in every app")
+            }
             if k != "sweep.stop_hotkey", chord == HotKeySpec("cmd+;") {
                 throw bad(k, "cmd+; is reserved for spelling in other apps")
             }
