@@ -101,24 +101,28 @@ public func jsonValue<T: Encodable>(_ v: T) -> JSONValue {
     (try? JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(v))) ?? .null
 }
 
-private func render(_ v: JSONValue) -> String {
+/// A result printed as JSON; output that cannot be encoded (a non-finite number) is an internal error,
+/// never an empty object.
+func renderResult(_ v: JSONValue, exit: Int32 = 0) -> CLIResult {
     let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-    return String(decoding: (try? e.encode(v)) ?? Data("{}".utf8), as: UTF8.self) + "\n"
+    if let d = try? e.encode(v) { return CLIResult(stdout: String(decoding: d, as: UTF8.self) + "\n", exit: exit) }
+    let err: JSONValue = .object([
+        "error": .string("internal"), "message": .string("result could not be encoded as JSON (non-finite number)"),
+    ])
+    return CLIResult(stdout: String(decoding: (try? e.encode(err)) ?? Data(), as: UTF8.self) + "\n", exit: 1)
 }
 
 public func runCLI(_ argv: [String], env: CLIEnv = CLIEnv()) -> CLIResult {
     do {
-        let v = try dispatch(argv, env)
-        return CLIResult(stdout: render(v), exit: 0)
+        return renderResult(try dispatch(argv, env))
     } catch let r as RawOutput {
         return CLIResult(stdout: r.text, exit: 0)
     } catch let e as EarqError {
         var o = e.details
         o["error"] = .string(e.code); o["message"] = .string(e.message)
-        return CLIResult(stdout: render(.object(o)), exit: e.code == "usage" ? 2 : 1)
+        return renderResult(.object(o), exit: e.code == "usage" ? 2 : 1)
     } catch {
-        return CLIResult(
-            stdout: render(.object(["error": .string("internal"), "message": .string("\(error)")])), exit: 1)
+        return renderResult(.object(["error": .string("internal"), "message": .string("\(error)")]), exit: 1)
     }
 }
 

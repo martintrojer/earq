@@ -284,3 +284,56 @@ private func num(_ v: JSONValue?) -> Double? { if case .number(let d)? = v { ret
     #expect(skipped.map(\.fcHz) == [4400])
     #expect(hs.allSatisfy { $0.audition.enabled })
 }
+
+// MARK: 6. the store accepts exactly what the DSP can load
+
+private func band(fc: Double = 1000, gain: Double = 1, q: Double = 1, type: String = "peak") -> String {
+    #"{"bands":[{"type":"\#(type)","fc_hz":\#(fc),"gain_db":\#(gain),"q":\#(q)}]}"#
+}
+
+@Test func storeRejectsWhatTheDSPCannotLoad() throws {
+    let st = ProfileStore(dir: tmpDir())
+    for bad in [
+        band(q: 75), band(q: 50.5), band(q: 0.005), band(fc: 1e-10), band(gain: 61),
+        #"{"tilt":{"db":100000}}"#, #"{"tilt":{"db":-121}}"#, #"{"preamp_db":200}"#,
+    ] {
+        do {
+            _ = try st.apply(name: "p", json: Data(bad.utf8)); Issue.record("accepted \(bad)")
+        } catch let e as EarqError { #expect(e.code == "invalid_profile", "\(bad): \(e)") }
+    }
+    for ok in [band(q: 50), band(q: 0.01), band(fc: 0.00049), #"{"tilt":{"db":120}}"#, #"{"preamp_db":-120}"#] {
+        let p = try st.apply(name: "p", json: Data(ok.utf8)).profile
+        #expect(ProfileStore.dspAccepts(p), "\(ok)")
+        let c = ProfileStore.curve(p, at: [1000])
+        #expect(c.peakBoostDb.isFinite && c.steadyStatePreampDb.isFinite && c.points[0].left.isFinite)
+    }
+    #expect(try st.list().count == 1)  // only the valid ones were written
+}
+
+@Test func storeLimitsMatchTheDSPValidator() throws {
+    // walk each limit across its edge: normalize and earq_chain_validate must agree
+    var cases: [Profile] = []
+    for q in [0.0099, 0.01, 50, 50.01] {
+        cases.append(Profile(name: "p", bands: [Band(id: "b1", type: .peak, fcHz: 1000, gainDb: 1, q: q)]))
+    }
+    for t in [119.9, 120, 120.1] { cases.append(Profile(name: "p", tilt: Tilt(db: t))) }
+    for pre in [119.9, 120, 120.1] { cases.append(Profile(name: "p", preampDb: -pre)) }
+    for fc in [0.00047, 0.00049, 23999.0] {
+        cases.append(Profile(name: "p", bands: [Band(id: "b1", type: .lowshelf, fcHz: fc, gainDb: 1, q: 1)]))
+    }
+    for p in cases {
+        let stored = (try? ProfileStore.normalize(p)) != nil
+        #expect(stored == ProfileStore.dspAccepts(p), "\(p)")
+    }
+}
+
+@Test func cliNeverPrintsEmptyObjectForUnencodableOutput() throws {
+    let r = renderResult(JSONValue.object(["x": .number(.nan)]))
+    #expect(r.exit == 1)
+    let o = try #require(try JSONSerialization.jsonObject(with: Data(r.stdout.utf8)) as? [String: Any])
+    #expect(o["error"] as? String == "internal")
+    // the review repro now fails validation instead of printing {}
+    let dir = tmpDir()
+    let a = cli(["profile", "apply", "p", #"{"tilt":{"db":100000}}"#], dir)
+    #expect(a.exit == 1 && a.obj["error"] as? String == "invalid_profile", "\(a.raw)")
+}

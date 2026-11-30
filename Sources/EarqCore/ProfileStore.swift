@@ -150,6 +150,17 @@ public enum EQMath {
     }
 }
 
+/// Rate-independent limits of `earq_chain_validate` (see `earq_dsp.h`); `ProfileStore.dspAccepts`
+/// checks the real validator, and tests keep these in step with it.
+public enum DSPLimits {
+    public static let q = 0.01...50.0
+    public static let maxBandGainDb = 60.0
+    public static let maxPreampDb = 120.0
+    public static let maxTiltDb = 120.0
+    /// fc / sample rate must be at least this.
+    public static let minFcRatio = 1e-8
+}
+
 // MARK: - Store
 
 public struct ProfileSummary: Codable, Equatable, Sendable {
@@ -278,35 +289,75 @@ public struct ProfileStore {
         return digest.prefix(6).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// The profile as the DSP's chain descriptor (nil if it has more bands than a descriptor holds).
+    public static func dspDescriptor(_ p: Profile, preampDb: Double? = nil) -> earq_chain_desc? {
+        guard p.bands.count <= Int(EARQ_MAX_BANDS) else { return nil }
+        var d = earq_chain_desc()
+        d.preamp_db = preampDb ?? p.preampDb
+        d.tilt_db = p.tilt.db
+        d.tilt_exclude_mid = p.tilt.excludeMid
+        d.band_count = UInt32(p.bands.count)
+        withUnsafeMutableBytes(of: &d.bands) { raw in
+            let out = raw.bindMemory(to: earq_band.self)
+            for (i, b) in p.bands.enumerated() {
+                let type: earq_band_type =
+                    b.type == .peak ? EARQ_BAND_PEAK : b.type == .lowshelf ? EARQ_BAND_LOWSHELF : EARQ_BAND_HIGHSHELF
+                let ch: earq_channel = b.channel == .both ? EARQ_CH_BOTH : b.channel == .left ? EARQ_CH_LEFT : EARQ_CH_RIGHT
+                out[i] = earq_band(type: type, channel: ch, fc_hz: b.fcHz, gain_db: b.gainDb, q: b.q, enabled: b.enabled)
+            }
+        }
+        return d
+    }
+
+    /// Whether the DSP itself accepts this profile at the reference rate (the daemon checks the live rate).
+    public static func dspAccepts(_ p: Profile, rate: Double = EQMath.referenceRate) -> Bool {
+        guard var d = dspDescriptor(p) else { return false }
+        return earq_chain_validate(&d, rate) == EARQ_OK
+    }
+
     /// Validates, assigns stable band ids, stamps `rev`.
     public static func normalize(_ p: Profile) throws -> Profile {
         var p = p
         guard validName(p.name) else { throw EarqError("invalid_name", "invalid profile name: \(p.name)") }
-        guard p.preampDb.isFinite, p.tilt.db.isFinite else {
-            throw EarqError("invalid_profile", "preamp_db/tilt must be finite")
+        guard p.preampDb.isFinite, abs(p.preampDb) <= DSPLimits.maxPreampDb else {
+            throw EarqError("invalid_profile", "preamp_db must be finite and within ±\(fmt(DSPLimits.maxPreampDb))")
+        }
+        guard p.tilt.db.isFinite, abs(p.tilt.db) <= DSPLimits.maxTiltDb else {
+            throw EarqError("invalid_profile", "tilt.db must be finite and within ±\(fmt(DSPLimits.maxTiltDb))")
         }
         var used = Set<String>()
         for b in p.bands {
             guard !b.id.isEmpty else { throw EarqError("invalid_profile", "band id must not be empty") }
             if !used.insert(b.id).inserted { throw EarqError("invalid_profile", "duplicate band id \(b.id)") }
         }
+        let rate = EQMath.referenceRate
         for b in p.bands {
-            guard b.fcHz.isFinite, b.fcHz > 0, b.fcHz < EQMath.referenceRate / 2 else {
-                throw EarqError("invalid_profile", "band \(b.id): fc_hz must be in (0, 24000)")
+            guard b.fcHz.isFinite, b.fcHz / rate >= DSPLimits.minFcRatio, b.fcHz < rate / 2 else {
+                throw EarqError(
+                    "invalid_profile", "band \(b.id): fc_hz must be in [\(DSPLimits.minFcRatio * rate), \(fmt(rate / 2)))")
             }
-            guard b.gainDb.isFinite, abs(b.gainDb) <= 40 else {
-                throw EarqError("invalid_profile", "band \(b.id): gain_db must be finite and within ±40")
+            guard b.gainDb.isFinite, abs(b.gainDb) <= maxGainDb else {
+                throw EarqError("invalid_profile", "band \(b.id): gain_db must be finite and within ±\(fmt(maxGainDb))")
             }
-            guard b.q.isFinite, b.q > 0, b.q <= 100 else {
-                throw EarqError("invalid_profile", "band \(b.id): q must be in (0, 100]")
+            guard b.q.isFinite, DSPLimits.q.contains(b.q) else {
+                throw EarqError(
+                    "invalid_profile",
+                    "band \(b.id): q must be in [\(fmt(DSPLimits.q.lowerBound)), \(fmt(DSPLimits.q.upperBound))]")
             }
         }
         for left in [true, false] where p.bands.filter({ EQMath.appliesTo($0, left: left) }).count > 64 {
             throw EarqError("invalid_profile", "more than 64 bands on one channel")
         }
+        // the DSP is the final word: never save a profile the daemon cannot load
+        guard dspAccepts(p) else {
+            throw EarqError("invalid_profile", "profile is outside the DSP's limits at \(fmt(rate)) Hz")
+        }
         p.rev = computeRev(p)
         return p
     }
+
+    /// Band gain limit for stored profiles (stricter than the DSP's ±60 dB).
+    public static let maxGainDb = 40.0
 
     /// Lenient parse of agent-supplied JSON: only `bands[].{type,fc_hz,gain_db,q}` are required.
     public static func parseInput(_ data: Data, name: String) throws -> Profile {
