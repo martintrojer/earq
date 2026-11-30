@@ -23,6 +23,8 @@ Every ear is different, so earq personalizes twice: it finds **your** EQ for eac
 
 ## 2. Everyday listening (the menubar)
 
+The menubar shows the active headphone and preset, for example `aune-ar5000 · A` (♪ while a test tone plays).
+
 | Menu item | What it does |
 | --- | --- |
 | **Preset A / Preset B** | Applies Slot A or Slot B for the **active headphone** with a clickless 10 ms linear crossfade. |
