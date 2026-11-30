@@ -129,7 +129,7 @@ public func runCLI(_ argv: [String], env: CLIEnv = CLIEnv()) -> CLIResult {
 private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
     guard let cmd = argv.first else { return try Commands.help([]) }
     if cmd == "--version" || cmd == "-V" { return try dispatch(["version"], env) }
-    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+    if cmd == "--help" || cmd == "-h" {
         return try Commands.help(Array(argv.dropFirst()).filter { !$0.hasPrefix("-") })
     }
     // `earq <command...> --help` describes that command (or group) instead of running it.
@@ -138,6 +138,7 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
         if let s = Commands.match(words) { return Commands.json(s) }
         return try Commands.help(Array(words.prefix(1)))
     }
+    if cmd == "help" { return try Commands.help(try Commands.args(["help"], Array(argv.dropFirst())).pos) }
     if cmd == "version" {
         _ = try Commands.args(["version"], Array(argv.dropFirst()))
         let daemon: JSONValue

@@ -358,7 +358,7 @@ func makeClone() throws -> URL {
 
 @Test func everyCommandRoutesThroughTheSpecTable() throws {
     let dir = tmpDir()
-    for spec in Commands.all where spec.path != ["help"] {
+    for spec in Commands.all {
         // an unknown option is rejected by the table-driven parser for every command
         let r = cli(spec.path + ["--definitely-not-an-option"], dir)
         #expect(
