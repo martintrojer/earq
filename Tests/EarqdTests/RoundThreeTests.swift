@@ -30,7 +30,8 @@ struct IOBoundaryEdgeTests {
         ])
         earq_io_render(f.io, UnsafePointer(inp.unsafePointer), short.unsafeMutablePointer)
         let missing = f.list([
-            f.buffer([7, 7, 7, 7], declared: 4, channels: 1), AudioBuffer(mNumberChannels: 1, mDataByteSize: 16, mData: nil),
+            f.buffer([7, 7, 7, 7], declared: 4, channels: 1),
+            AudioBuffer(mNumberChannels: 1, mDataByteSize: 16, mData: nil),
         ])
         earq_io_render(f.io, UnsafePointer(inp.unsafePointer), missing.unsafeMutablePointer)
         #expect(f.floats(short[0], 4).allSatisfy { $0 == 0 } && f.floats(short[1], 2).allSatisfy { $0 == 0 })
@@ -86,19 +87,24 @@ struct IOQuiescenceTests {
         let d = try Daemon()
         try playing(d)
         let gen = try #require(try d.status()["io"]["format_generation"].number)
+        try d.arm()
+        try d.call("debug.render", ["manual": .bool(true)])
         try d.call("debug.iofail", ["stop": .bool(true), "destroy": .bool(true)])
         try d.call("config", ["key": .string("output.device"), "value": .string("sim-speakers")])
         var s = try d.status()
         #expect(try route(d) == "sim-dac")  // the route actually built
+        #expect(s["output"]["device"].string == "sim-dac" && s["tone"]["armed"].bool == false)
         #expect(s["io"]["sample_rate"].number == 48000 && s["io"]["format_generation"].number == gen)
         #expect(s["io"]["error"].string?.contains("AudioDeviceStop") == true)
         #expect(s["effective_state"].string == "detached")
+        #expect(d.error("debug.render", ["frames": .number(64)]) == "usage")  // the gate is closed
         try d.call("debug.iofail", ["stop": .bool(false), "destroy": .bool(false)])
         #expect(eventually(5) { (try? route(d)) == "sim-speakers" })
         #expect(eventually(5) { (try? d.status())?["io"]["running"].bool == true })
         s = try d.status()
         #expect(s["io"]["sample_rate"].number == 44100 && s["io"]["error"].isNull)
-        #expect(s["effective_state"].string == "a")
+        #expect(s["effective_state"].string == "a" && s["output"]["device"].string == "sim-speakers")
+        try d.call("debug.render", ["frames": .number(64)])  // the new gate is open
     }
 
     /// AudioDeviceDestroyIOProcID is the other quiescence barrier: a teardown proceeds at once.
@@ -127,6 +133,20 @@ struct IOQuiescenceTests {
         #expect(eventually(5) { (try? d.status())?["io"]["running"].bool == true })
     }
 
+    @Test func routeChangeCanDestroyAnIOProcWithPendingFormatRevalidation() throws {
+        let d = try Daemon()
+        try playing(d)
+        try d.call("debug.iofail", ["stop": .bool(true)])
+        let blocked = try d.call("debug.device", ["uid": .string("sim-dac"), "rate": .number(96000)])
+        #expect(blocked["io"]["error"].string?.contains("AudioDeviceStop") == true)
+        #expect(blocked["io"]["sample_rate"].number == 48000)
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-speakers")])
+        let recovered = try d.status()
+        #expect(recovered["tone"]["route"].string == "sim-speakers")
+        #expect(recovered["io"]["sample_rate"].number == 44100 && recovered["io"]["running"].bool == true)
+        #expect(recovered["io"]["error"].isNull)
+    }
+
     /// The no-progress watchdog revalidates through the deferred path: a failed stop is replayed.
     @Test func noProgressRevalidationIsDeferredUntilAStopSucceeds() throws {
         let d = try Daemon(env: Daemon.fastWatchdog)
@@ -138,10 +158,11 @@ struct IOQuiescenceTests {
         #expect(try d.status()["io"]["format_generation"].number == gen)  // nothing rewritten under the IOProc
         try d.call("debug.badbuffers", ["on": .bool(false)])
         try d.call("debug.iofail", ["stop": .bool(false), "destroy": .bool(false)])
-        #expect(eventually(5) {
-            guard let io = (try? d.status())?["io"] else { return false }
-            return io["running"].bool == true && (io["format_generation"].number ?? 0) > gen && io["error"].isNull
-        })
+        #expect(
+            eventually(5) {
+                guard let io = (try? d.status())?["io"] else { return false }
+                return io["running"].bool == true && (io["format_generation"].number ?? 0) > gen && io["error"].isNull
+            })
     }
 }
 

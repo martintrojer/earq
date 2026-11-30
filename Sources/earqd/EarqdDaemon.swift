@@ -191,7 +191,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     private var sleeping = false
     private var lastBeat: UInt64 = 0
     private var lastBeatAt: TimeInterval = 0
-    /// A format/rate change is waiting for IO to stop (AudioDeviceStop failed).
+    /// Pending format validation or topology work must finish before reopening the gate.
     private var quiescePending = false
     private var topologyPending = false
     /// Failed AudioDeviceStart attempts: retried automatically with backoff; `use` retries at once.
@@ -687,21 +687,32 @@ final class EarqdDaemon: AudioBackendDelegate {
 
     // MARK: audio reconciliation (desired → effective)
 
-    private func reconcile() {
-        if quiescePending {
-            guard backend.revalidateFormat() else {
-                abortTone("io_stop_failed")
-                return
-            }
-            quiescePending = false
-        }
+    private func configureTopology() -> Bool {
         let wantOutput = sleeping ? nil : config.output.device
         let wantTap = (!sleeping && !stalled && config.state != .detached) ? config.input.source : nil
         topologyPending = !backend.configure(outputUID: wantOutput, tapSource: wantTap)
-        guard !topologyPending else {
+        if topologyPending {
             arming.disarm()
             abortTone("io_stop_failed")
-            return
+        }
+        return !topologyPending
+    }
+
+    private func reconcile() {
+        let oldInstance = backend.snapshot.aggregateInstance
+        // A pending stop must not block route teardown: destroying the old IOProc can
+        // quiesce it when stop can't. Apply format validation only to a retained aggregate.
+        guard configureTopology() else { return }
+        if quiescePending {
+            if backend.snapshot.aggregateReady && backend.snapshot.aggregateInstance == oldInstance {
+                guard backend.revalidateFormat() else {
+                    abortTone("io_stop_failed")
+                    return
+                }
+                // Revalidation may have discovered a dead aggregate and torn it down.
+                if !backend.snapshot.aggregateReady && !configureTopology() { return }
+            }
+            quiescePending = false
         }
         let s = backend.snapshot
         let route = s.outputPresent && s.aggregateReady ? s.outputUID : nil
@@ -746,11 +757,12 @@ final class EarqdDaemon: AudioBackendDelegate {
         if backend.snapshot.ioRunning && backend.snapshot.ioStopError != nil {
             backend.setIO(false)
             guard !backend.snapshot.ioRunning else { return }
+            notify()
         }
         let s = backend.snapshot
         let now = uptime
         let want =
-            s.aggregateReady && s.formatError == nil && s.ioStopError == nil && !quiescePending
+            s.aggregateReady && s.formatError == nil && s.ioStopError == nil
             && ((s.tapAttached && s.sourceRunningOutput) || toneBusy || holdSilence || now < ioGraceUntil)
         if !want && ioStartError != nil && !s.ioRunning { ioStartError = nil; resetIOBackoff(); notify() }
         if want != s.ioRunning && !(want && now < ioRetryAt) {
@@ -778,6 +790,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     func backendDevicesChanged() { reconcile(); notify() }
     func backendProcessesChanged() { reconcile(); notify() }
     func backendFormatChanged() {
+        earq_io_set_gate(backend.io, false)
         quiescePending = true
         reconcile()
         notify()
@@ -909,6 +922,9 @@ final class EarqdDaemon: AudioBackendDelegate {
     // MARK: tones
 
     private func requireArmed() throws {
+        guard !quiescePending, !topologyPending else {
+            throw EarqError("io_unavailable", "audio reconfiguration is waiting for IO to quiesce")
+        }
         guard arming.currentRoute != nil else {
             throw EarqError("no_output", "no output route: output.device is not set or not connected")
         }
@@ -935,9 +951,14 @@ final class EarqdDaemon: AudioBackendDelegate {
             } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
                 // First reservation or upgrade from a daemon that didn't persist the counter.
             }
-            let ids = try ListenerStore(url: paths.listenerURL).load().trials.map(\.runId)
-            let persisted = ids.compactMap { $0.hasPrefix("run-") ? UInt64($0.dropFirst(4)) : nil }.max() ?? 0
-            nextRun = max(nextRun, persisted)
+            do {
+                let data = try Data(contentsOf: paths.listenerURL)
+                let ids = try JSONDecoder().decode(ListenerProfile.self, from: data).trials.map(\.runId)
+                let persisted = ids.compactMap { $0.hasPrefix("run-") ? UInt64($0.dropFirst(4)) : nil }.max() ?? 0
+                nextRun = max(nextRun, persisted)
+            } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+                // No persisted listener IDs yet.
+            }
         } catch {
             runCounterError = Self.describe(error)
             log(.warn, "cannot seed run IDs: \(runCounterError!)")
@@ -945,7 +966,9 @@ final class EarqdDaemon: AudioBackendDelegate {
     }
 
     private func newRunID() throws -> (UInt64, String) {
-        if let error = runCounterError { throw EarqError("run_counter_invalid", error) }
+        if let error = runCounterError {
+            throw EarqError("run_counter_invalid", "cannot seed run IDs: \(error); repair the file and restart earqd")
+        }
         guard nextRun < UInt64.max else { throw EarqError("run_counter_exhausted", "no run IDs left") }
         let id = nextRun + 1
         try AtomicFile.write(Data("\(id)\n".utf8), to: runCounterURL)
@@ -1395,7 +1418,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "error": opt(s.aggregateError),
             ]),
             "input": .object([
-                "source": .string(config.input.source.text), "tap": .string(tapState(eff)),
+                "source": .string((s.tapSource ?? config.input.source).text), "tap": .string(tapState(eff)),
                 "processes": .array(s.tapPIDs.map { .number(Double($0)) }),
                 "running_output": .bool(s.sourceRunningOutput), "error": opt(s.tapError),
             ]),
@@ -1437,7 +1460,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 m.profiles = ((try? store.list()) ?? []).map(\.name)
             }
             m.outputs = backend.outputDevices()
-            m.outputUID = config.output.device
+            m.outputUID = backend.snapshot.outputUID
             m.outputPresent = backend.snapshot.outputPresent
             m.outputName = backend.snapshot.outputName
             m.armed = arming.isArmed; m.route = arming.currentRoute; m.routeToken = arming.token

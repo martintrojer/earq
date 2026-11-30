@@ -56,7 +56,7 @@ struct AudioSnapshot: Equatable {
     var ioRunning = false
     /// Last AudioDeviceStart failure (cleared by a successful start); not a format problem.
     var ioStartError: String?
-    /// AudioDeviceStop failed: the gate stays closed and nothing that needs quiesced IO
+    /// IO teardown failed: the gate stays closed and nothing that needs quiesced IO
     /// (layout, engine reset, IOProc replacement) may happen until quiescence is confirmed.
     var ioStopError: String?
     var sampleRate: Double = 0
@@ -82,9 +82,10 @@ protocol AudioBackend: AnyObject {
     func apps() -> [AppProcess]
     /// Build/tear down the private aggregate for `outputUID` and attach/detach the tap for `tapSource`
     /// (one app or all apps). Topology changes leave IO stopped; the daemon restarts it.
+    /// Returns false if teardown couldn't finish and configuration needs to be retried.
     func configure(outputUID: String?, tapSource: InputSource?) -> Bool
-    /// Quiesce on a format-generation change and re-validate. Leaves IO stopped, or does nothing
-    /// but close the gate if IO cannot be stopped (`snapshot.ioRunning` stays true).
+    /// Quiesce on a format-generation change and re-validate. Returns false if it needs to be
+    /// retried; a reportable format error with IO safely stopped is not a deferred revalidation.
     func revalidateFormat() -> Bool
     /// Start/stop the IOProc. A failed start sets `ioStartError`; a failed stop keeps the gate
     /// closed, leaves `ioRunning` true and sets `ioStopError`.
@@ -370,7 +371,7 @@ final class CoreAudioBackend: AudioBackend {
         ] {
             var a = CA.addr(sel, scope)
             let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                guard let self else { return }
+                guard let self, self.aggregateID == id else { return }
                 earq_io_set_gate(self.io, false)  // atomic: silence now; daemon quiesces + revalidates
                 self.delegate?.backendFormatChanged()
             }
@@ -392,7 +393,7 @@ final class CoreAudioBackend: AudioBackend {
         }
         // Aggregate destruction is asynchronous, NOT an IOProc quiescence barrier.
         // Detach the tap and discard maps only after confirmed quiescence.
-        detachTapFromAggregate()
+        detachTapFromAggregate(revalidate: false)
         for (a, block) in aggregateListeners {
             var a = a; AudioObjectRemovePropertyListenerBlock(aggregateID, &a, queue, block)
         }
@@ -477,17 +478,16 @@ final class CoreAudioBackend: AudioBackend {
         validateFormat()
     }
 
-    private func detachTapFromAggregate() {
+    private func detachTapFromAggregate(revalidate: Bool = true) {
         guard aggregateID != kAudioObjectUnknown, snapshot.tapAttached else { return }
-        setIO(false)
-        guard !snapshot.ioRunning else { return }  // torn down with the aggregate, or retried later
+        precondition(!snapshot.ioRunning)
         var a = CA.addr(kAudioAggregateDevicePropertyTapList)
         var list = [] as CFArray
         _ = withUnsafePointer(to: &list) {
             AudioObjectSetPropertyData(aggregateID, &a, 0, nil, UInt32(MemoryLayout<CFArray>.size), $0)
         }
         snapshot.tapAttached = false
-        validateFormat()
+        if revalidate { validateFormat() }
     }
 
     private func destroyTap() {
