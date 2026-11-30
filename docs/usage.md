@@ -17,7 +17,7 @@ Every ear is different, so earq personalizes twice: it finds **your** EQ for eac
 3. **Launch `earqd.app`** — it appears in the macOS menubar with no dock icon.
 4. **Pick your output DAC:** Open the menubar → **Output** → select your USB DAC. `earq` requires an explicit output device so headphone EQ never silently applies to laptop speakers or AirPods.
 5. **Grant System Audio Recording permission:** Start a track in **Music**, switch `earq` to **Off** or **Preset A**, and approve the macOS System Audio Recording prompt. *(Note: after upgrading an ad-hoc signed release, you may need to re-toggle `earqd` in System Settings → Privacy & Security → Screen & System Audio Recording.)*
-6. **Verify everything:** Ask your agent to run `earq doctor` and `earq status` (or run them yourself). Both should report your DAC UID, sample rate, and `tcc: "granted"`.
+6. **Verify everything:** In `earq status`, check `config.output.device` (your DAC UID), `io.sample_rate` and `tcc: "granted"`. In `earq doctor`, look for the `checks[]` entry with `check: "tcc"` and `status: "ok"`.
 
 ---
 
@@ -91,7 +91,7 @@ Profiles live as plain JSON files grouped by headphone in `~/Library/Application
 | Symptom | Check / fix |
 | --- | --- |
 | `daemon_not_running` from CLI | Launch `earqd.app` (`open /Applications/earqd.app`). |
-| Audio is silent when Preset A or Off is active | Run `earq doctor`. If `tcc` reports denied/zeros while Music is playing, re-enable `earqd` in *System Settings → Privacy & Security → Screen & System Audio Recording* and make sure `earqd.app` is signed with a stable self-signed certificate ([Building & signing](building.md)). |
+| Audio is silent when Preset A or Off is active | Run `earq doctor`. If the `tcc` check reports permission denied while Music is playing, re-enable `earqd` in *System Settings → Privacy & Security → Screen & System Audio Recording* and make sure `earqd.app` is signed with a stable self-signed certificate ([Building & signing](building.md)). |
 | Tone command refused with `not_armed` | Click **Allow Test Tones on …** in the menubar (required again after sleep, DAC reconnect, or restart). |
 | `config_invalid` on status line | A hand-edit to `~/Library/Application Support/earq/config.json` has invalid JSON or out-of-range values. `earqd` keeps the last good config until you fix or delete the file. |
 | Clipping warning on status line (music clipped in the last 3 s) | Lower `preamp_db` in the active profile (or switch `headroom.mode` to `auto`). |

@@ -20,7 +20,7 @@ You run the `earq` CLI (JSON-first). The user never types commands; they listen 
 
 ## Step 0: preparation
 
-1. `earq version`, `earq doctor` (read-only: signing, login item, TCC, devices, git repo) and `earq status` (state, slots, IO rate, clipping, tone status, config). Fix problems before continuing. If `{ error: "daemon_not_running" }`, ask the user to launch earqd.
+1. `earq version`, `earq doctor` (read-only: signing, login item, TCC, devices, git repo) and `earq status` (state, slots, IO rate, tone status, config; `clipping.clipped` means music clipped in the last 3 s). Fix problems before continuing. If `{ error: "daemon_not_running" }`, ask the user to launch earqd.
    - If `doctor` reports `profiles_git` as not a git repository, initialize it (with the same `P` as in the ground rules): `mkdir -p "$P" && git -C "$P" init`. Every step below commits there.
 2. `earq devices`. Confirm the **explicit output device UID** is the headphone DAC/amp (never `system-default`, speakers or AirPods). If not, `earq config output.device <uid>`.
 3. **Find & download a measurement (AutoEq or file/URL):**
@@ -129,15 +129,15 @@ Commit: `"step 2: treble personalised"`.
 
 Offer it before the first real scan if `earq listener` shows no trials, or whenever the user says they cannot hear anything. It takes 3-5 minutes and is never required. Explain: "I'll hide artificial peaks and dips in short sweeps so you learn what to listen for. It also measures your reaction time and which test sound suits you, and earq remembers that for next time."
 
-How it works: each trial is a short (~10 s) sweep through a **flat** region of this headphone's measurement (`earq train windows`), so real faults of the headphone don't get in the way. A fault of known size is hidden at a random spot; the user presses **⌘'** when they hear it. Some trials have **no fault** (catch trials) to check for guessing. earq grades every trial and stores it in the listener profile.
+Hunt trials sweep through a **flat** region of this headphone's measurement (`earq train windows`), so real faults don't get in the way. A fault of known size is hidden at a random spot; the user presses **⌘'** when they hear it. Some trials have **no fault** (catch trials) to check for guessing. earq grades every trial and stores it in the listener profile.
 
-1. `earq train windows <headphone>/main`. If it fails with `no_training_window`, skip school for this headphone.
+1. `earq train windows <headphone>/main`. If `windows` is empty, skip school for this headphone.
 2. **Demo first, big and steady.** A novice may not hear a +9 dB, Q 4 change at all; start obvious. In the window centre, peak first, then (separately) a dip:
    `earq tone audition --at <center_hz> --signal pink-oct --width 0 --burst 3 --order abab --band '{"type":"peak","fc_hz":<center_hz>,"gain_db":12,"q":2}'`
    Brief before "go": "Four steady bursts of hiss with short gaps. Parts 2 and 4 are changed. Tell me which parts sounded different." Then the same with `"gain_db":-12` for a dip ("the changed parts sound duller, with less high noise"). If they hear nothing, raise `--burst` (up to 6 s) and repeat. Move on only when they hear both.
-3. **Quiz rounds (forced choice), then blind sweeps.** `earq train next` decides; its `mode` says which:
-   - `mode: quiz`: run its `command` (an `earq train quiz ...` with `--wait`). Brief: "A short burst of normal hiss, a pause, then the same hiss changed. Was the change a peak (brighter, edgier) or a dip (duller, thinner)?" Record the answer with `earq train answer <run_id> peak|dip` (or `none` if they stopped by accident), then give feedback. The quiz walks down from obvious (12 dB) to subtle, randomizes peak or dip, and ends once both are named at 8 dB or below (or after 12 rounds).
-   - `mode: hunt`: a blind sweep (`earq train trial ...` with `--wait`). Brief: "A sweep of about N s. Press ⌘' if part of it sticks out, then tell me peak or dip; there may be nothing this time. The first 4 seconds never have anything." If the user stopped, ask "peak or dip?" and record it with `earq train answer`.
+3. **Quiz rounds (forced choice), then blind sweeps.** Run `earq train next <headphone>/main`. It returns `mode`, the resolved `profile` (`null` if omitted to use slot A), and a `command` that waits for the round to end. Give the brief and wait for "go" before running that command.
+   - `mode: quiz`: "A short burst of normal hiss, a pause, then the same hiss changed. Was the change a peak (brighter, edgier) or a dip (duller, thinner)?" Record `earq train answer <run_id> peak|dip`, or `earq train answer <run_id> none` for an accidental stop. The quiz starts at 12 dB and ends once both are named at 8 dB or below (or after 12 rounds).
+   - `mode: hunt`: "Press ⌘' if part of the sweep sticks out, then tell me peak or dip. There may be nothing this time. The first 4 seconds never have anything." If they stopped, record `earq train answer <run_id> peak|dip`, or `earq train answer <run_id> none` for an accidental stop. `train trial` returns the actual `sweep.from_hz`, `sweep.to_hz` and `duration_s`; `window` is just the region where the fault can land. If placement fails, try a slower `--speed` or skip the hunt.
    - Never reveal the fault, its position, or whether there is one, before the round ends.
    - Feedback from `earq train result <run_id>` in plain words. Results: `hit`, `miss`, `too_early` (stopped before it could be heard, often reacting to the start), `too_late`, `false_alarm` / `correct_rejection` (no fault), `correct` / `wrong` (quiz). Use `fc_hz` and `audible_from_hz`: "Yes, a +12 dB peak at 1.4 kHz; it becomes audible from about 1.1 kHz and you stopped at 1.27 kHz." Dips are much harder than peaks for everyone; say so.
 4. Pace: after every 4 trials, a 15-30 s music break. Stop after about 12 trials, 5 minutes, or as soon as the user sounds tired.
