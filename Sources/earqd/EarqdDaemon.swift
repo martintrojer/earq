@@ -835,7 +835,8 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         // watchdog (atomic counters published by the C11 IOProc)
         let stats = ioStats(backend.io)
-        if s.ioRunning && s.ioStopError == nil {
+        let autoRender = (backend as? SimulatedBackend)?.manualRender != true
+        if autoRender && s.ioRunning && s.ioStopError == nil {
             let hb = stats.heartbeat
             if hb != lastBeat {
                 lastBeat = hb; lastBeatAt = now
@@ -845,7 +846,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         // Callbacks that arrive but never render (rejected buffers, gate left closed) are not progress:
         // a tone would stay pending forever and the heartbeat watchdog never fires.
-        if backend.snapshot.ioRunning && backend.snapshot.ioStopError == nil {
+        if autoRender && backend.snapshot.ioRunning && backend.snapshot.ioStopError == nil {
             if stats.rendered_cycles != lastRendered {
                 lastRendered = stats.rendered_cycles; lastRenderedAt = now
             } else if now - lastRenderedAt > options.watchdogTimeout {
@@ -1745,6 +1746,16 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "debug.wake": handleWake(delay: 0)
         case "debug.stall": sim.simulateStall()
         case "debug.badbuffers": sim.setBadBuffers(bool(p["on"]) ?? true)
+        case "debug.render":
+            if let manual = bool(p["manual"]) {
+                sim.setManualRender(manual)
+                let st = ioStats(backend.io)
+                lastBeat = st.heartbeat; lastRendered = st.rendered_cycles
+                lastBeatAt = uptime; lastRenderedAt = lastBeatAt
+            }
+            if let frames = try int(p["frames"], "frames", 1...1_000_000) {
+                return .object(["peak": .number(try sim.advanceFrames(frames))])
+            }
         case "debug.iofail":
             sim.setIOFailures(
                 start: try int(p["start"], "start", 0...1_000_000), startHeld: bool(p["start_held"]),

@@ -202,6 +202,8 @@ struct IPCTests {
         try d.setUpPresetA()
         try d.profile("ar5000/main", gain: 0)  // flat: training windows avoid enabled corrections
         try d.arm()
+        try d.call("debug.render", ["manual": .bool(true)])
+        let rate = try #require(try d.status()["io"]["sample_rate"].number)
         let w = d.cli(["train", "windows", "ar5000/main"])
         #expect(w["windows"].array.count == 2)
 
@@ -211,19 +213,25 @@ struct IPCTests {
         ])
         let id = try #require(t["run_id"].string)
         #expect(t["status"].string == "running" && t["fc_hz"] == .null)  // position stays hidden
-        #expect(eventually(12) { (try? d.call("tone.status"))?["current_hz"].number ?? 0 > 1100 * pow(2, 0.12 * 0.6) })
+        let from = try #require(t["sweep"]["from_hz"].number)
+        let wantHz = 1100 * pow(2, 0.12 * 0.6)
+        let frames = (rate * log2(wantHz / from) / 0.12).rounded() + 1
+        try d.call("debug.render", ["frames": .number(frames)])
         let stop = try d.call("tone.stop")
         #expect(stop["stopped"].bool == true)
+        let raw = try #require(stop["stopped_at"]["raw_hz"].number)
+        #expect(abs(raw - wantHz) < 0.01)
         let res = d.cli(["train", "result", id])
         #expect(res["result"].string == "hit" && res["fc_hz"].number == 1100)
         let rt = try #require(res["reaction_ms"].number)  // measured from the audible onset (~0.17 oct early)
-        #expect(rt > 1500 && rt < 6000)  // headroom for a loaded runner between the poll and the stop
+        let onset = 1100 / pow(2, Trial.spreadOctaves(signal: .pinkThird, q: 4))
+        #expect(abs(rt - 1000 * log2(wantHz / onset) / 0.12) < 0.1)
         #expect(d.cli(["train", "answer", id, "peak"])["named_correctly"].bool == true)
 
         // catch trial: stopping without a fault is a false alarm
         let c = d.cli(["train", "trial", "ar5000/main", "--kind", "none", "--speed", "0.12"])
         let cid = try #require(c["run_id"].string)
-        #expect(eventually { (try? d.call("tone.status"))?["current_hz"].number ?? 0 > 0 })
+        try d.call("debug.render", ["frames": .number(rate)])
         try d.call("tone.stop")
         #expect(d.cli(["train", "result", cid])["result"].string == "false_alarm")
 

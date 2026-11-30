@@ -39,6 +39,7 @@ final class SimulatedBackend: AudioBackend {
     private var framesDue: Double = 0
     private var lastTick: UInt64 = 0
     private var phase: Double = 0
+    private(set) var manualRender = false  // written on renderQueue, read on renderQueue or control
     var tccDenied = false
     private let chunk = 512
     private let inABL: UnsafeMutableAudioBufferListPointer
@@ -205,20 +206,51 @@ final class SimulatedBackend: AudioBackend {
     private func renderTick() {
         lock.lock(); let st = stalled, feed = feedInput, sr = rate, bad = badBuffers; lock.unlock()
         let now = DispatchTime.now().uptimeNanoseconds
+        if st || manualRender { framesDue = 0; lastTick = now; return }
         framesDue += Double(now - lastTick) * sr / 1e9; lastTick = now
-        if st { framesDue = 0; return }  // IOProc hang: no heartbeat
         framesDue = min(framesDue, sr)  // never try to catch up more than 1 s
         while framesDue >= Double(chunk) {
-            let inp = inABL[0].mData!.assumingMemoryBound(to: Float.self)
-            for f in 0..<chunk {
-                let v = feed ? Float(0.01 * sin(phase)) : 0
-                phase += 2 * .pi * 440 / sr
-                inp[2 * f] = v; inp[2 * f + 1] = v
-            }
-            if phase > 2 * .pi * 1000 { phase = fmod(phase, 2 * .pi) }
-            earq_io_render(
-                io, UnsafePointer(inABL.unsafePointer), (bad ? badOutABL : outABL).unsafeMutablePointer)
+            renderBlock(chunk, feed: feed, rate: sr, bad: bad)
             framesDue -= Double(chunk)
+        }
+    }
+
+    private func renderBlock(_ frames: Int, feed: Bool, rate: Double, bad: Bool) {
+        let inp = inABL[0].mData!.assumingMemoryBound(to: Float.self)
+        for f in 0..<frames {
+            let v = feed ? Float(0.01 * sin(phase)) : 0
+            phase += 2 * .pi * 440 / rate
+            inp[2 * f] = v; inp[2 * f + 1] = v
+        }
+        if phase > 2 * .pi * 1000 { phase = fmod(phase, 2 * .pi) }
+        let out = bad ? badOutABL : outABL
+        let bytes = UInt32(frames * 2 * MemoryLayout<Float>.size)
+        inABL[0].mDataByteSize = bytes; out[0].mDataByteSize = bytes
+        earq_io_render(io, UnsafePointer(inABL.unsafePointer), out.unsafeMutablePointer)
+    }
+
+    /// Replace the real-time scheduler with test-driven frame advances, using the actual IO boundary.
+    func setManualRender(_ manual: Bool) {
+        renderQueue.sync {
+            manualRender = manual
+            framesDue = 0; lastTick = DispatchTime.now().uptimeNanoseconds
+        }
+    }
+
+    func advanceFrames(_ frames: Int) throws -> Double {
+        guard manualRender, snapshot.ioRunning, earq_io_gate_open(io) else {
+            throw EarqError("usage", "advancing frames requires manual rendering and running IO")
+        }
+        return renderQueue.sync {
+            lock.lock(); let feed = feedInput, sr = rate; lock.unlock()
+            var peak: Float = 0
+            let out = outABL[0].mData!.assumingMemoryBound(to: Float.self)
+            for offset in stride(from: 0, to: frames, by: chunk) {
+                let n = min(chunk, frames - offset)
+                renderBlock(n, feed: feed, rate: sr, bad: false)
+                for i in 0..<(2 * n) { peak = max(peak, abs(out[i])) }
+            }
+            return Double(peak)
         }
     }
 
