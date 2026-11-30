@@ -479,7 +479,11 @@ private func trainingProfile(_ a: Args, _ st: ProfileStore, _ cfg: Config) throw
     guard let raw = a.pos.first ?? cfg.slots.a else {
         throw EarqError("usage", "name a profile (or assign slot A): earq train <sub> <headphone>/<profile>")
     }
-    return try st.load(st.resolve(raw, activeHeadphone: cfg.headphone))
+    // The store name (file name) identifies the profile; the body's "name" goes stale on a copy or rename.
+    let name = st.resolve(raw, activeHeadphone: cfg.headphone)
+    var p = try st.load(name)
+    p.name = name
+    return p
 }
 
 private func reveal(_ raw: Trial) -> JSONValue {
@@ -535,8 +539,11 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         var argvOut = ["earq", "train", n.mode == .quiz ? "quiz" : "trial"]
         if let p = profile { argvOut.append(p) }
         argvOut += ["--kind", n.kind.rawValue, "--signal", n.signal.rawValue]
-        if n.kind != .none { argvOut += ["--gain", fmt(abs(n.gainDb)), "--q", fmt(n.q)] }
+        if n.kind != .none { argvOut += ["--gain", fmt(abs(n.gainDb))] }
+        // --q for catches too: it sets the sweep placement, which must not give a catch away
+        argvOut += ["--q", fmt(n.q)]
         if n.pulse { argvOut.append("--pulse") }
+        argvOut.append("--wait")  // returns when the round ends, so the answer and result can follow
         return .object([
             "mode": .string(n.mode.rawValue), "kind": .string(n.kind.rawValue), "gain_db": .number(n.gainDb),
             "q": .number(n.q), "signal": .string(n.signal.rawValue), "pulse": .bool(n.pulse),
@@ -599,8 +606,7 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             throw EarqError(
                 "no_training_window", "\(p.name) has no flat enough region for training (try another profile)")
         }
-        let wi = try a.int("window", range: 0...(windows.count - 1)) ?? 0
-        let w = windows[wi]
+        let pinned = try a.int("window", range: 0...(windows.count - 1))
         let kind = try a.pick("kind", FaultKind.allCases) ?? .peak
         let ops = try a.num("speed") ?? cfg.sweep.octavesPerSecond
         guard ops > 0, ops <= 1 else { throw EarqError("usage", "--speed must be in (0, 1] octaves per second") }
@@ -612,9 +618,27 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         // Grading needs a stop frequency, so never fall back to broadband pink.
         let signal = try a.pick("signal", Signal.auditionCases) ?? cfg.sweep.signal.withFrequency
         let seed = try a.int("seed", range: -(1 << 53)...(1 << 53))
-        // The fault's audible onset never lands in the first seconds and leaves time afterwards to react.
-        guard let place = TrainingTiming.placement(fromHz: w.fromHz, toHz: w.toHz, signal: signal, q: q, ops: ops)
-        else { throw EarqError("usage", "window too narrow at \(fmt(ops)) oct/s; use a slower --speed") }
+        // The fault's audible onset never lands in the first seconds and leaves time afterwards to react, and
+        // the whole sweep stays clear of measured corrections and the excluded regions. The first window that
+        // fits wins; the choice never depends on the fault (kind or position).
+        func firstPlacement(in candidates: [AutoEq.TrainingWindow]) -> (
+            AutoEq.TrainingWindow, TrainingTiming.Placement
+        )? {
+            candidates.lazy.compactMap { w in
+                AutoEq.trainingPlacement(p, window: w, signal: signal, q: q, ops: ops).map { (w, $0) }
+            }.first
+        }
+        let selected = pinned.map { [windows[$0]] } ?? windows
+        guard
+            let (w, place) = firstPlacement(in: selected)
+                ?? (pinned == nil ? firstPlacement(in: AutoEq.trainingWindowCandidates(p)) : nil)
+        else {
+            let which = pinned.map { "window \($0)" } ?? "the available windows"
+            throw EarqError(
+                "usage",
+                "could not fit a sweep in \(which) at \(fmt(ops)) oct/s with this signal and Q; "
+                    + "try a slower --speed or higher --q")
+        }
         let lo = place.fcRange.lowerBound, hi = place.fcRange.upperBound
         var fc =
             try a.hz("fc")
