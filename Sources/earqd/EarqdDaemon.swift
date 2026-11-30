@@ -167,7 +167,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         var reactionMs: Double
         var levelDbfs: Double
         var hold: Bool
-        var started: Date
+        var started: TimeInterval
         var durationS: Double
         var state: RunState = .running
         var trial: TrialSpec? = nil  // training sweep: graded and recorded when it ends
@@ -183,33 +183,34 @@ final class EarqdDaemon: AudioBackendDelegate {
     private var outcomes: [String: RunState] = [:]
     private var marks: [Mark] = []
     private var holdSilence = false
-    private var ioGraceUntil = Date.distantPast
+    private var ioGraceUntil: TimeInterval = 0
+    private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private var arming = RouteArming()
     private(set) var stalled = false
     private var sleeping = false
     private var lastBeat: UInt64 = 0
-    private var lastBeatAt = Date()
+    private var lastBeatAt: TimeInterval = 0
     /// A format/rate change is waiting for IO to stop (AudioDeviceStop failed).
     private var quiescePending = false
     private var topologyPending = false
     /// Failed AudioDeviceStart attempts: retried automatically with backoff; `use` retries at once.
     private var ioStartError: String?
     private var ioStartFailures = 0
-    private var ioRetryAt = Date.distantPast
+    private var ioRetryAt: TimeInterval = 0
     private var lastRendered: UInt64 = 0
-    private var lastRenderedAt = Date()
+    private var lastRenderedAt: TimeInterval = 0
     private var tcc = TCCState.unknown
-    private var zeroSince: Date?
+    private var zeroSince: TimeInterval?
     private var lastLive: UInt64 = 0
     /// Music clipping (never tone-ceiling hits) seen within the last `clipHoldSeconds`.
     private var clipped = false
-    private var lastClipAt: Date?
+    private var lastClipAt: TimeInterval?
     private var lastMusicClips: UInt64 = 0
     static let clipHoldSeconds = 3.0
     private var recentPeak: Double = 0
     private var peakWindow: [Double] = []
-    private var lastSlotPoll = Date()
+    private var lastSlotPoll: TimeInterval = 0
 
     private var server: IPCServer?
     private var profileWatcher: DirectoryWatcher?
@@ -717,7 +718,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     }
 
     /// `use`/`config state`: an explicit retry skips any start backoff.
-    private func resetIOBackoff() { ioStartFailures = 0; ioRetryAt = .distantPast }
+    private func resetIOBackoff() { ioStartFailures = 0; ioRetryAt = 0 }
 
     /// Coefficients follow the aggregate IOProc's nominal rate; IO is quiesced by the caller.
     private func applyRate(_ r: Double) {
@@ -747,7 +748,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             guard !backend.snapshot.ioRunning else { return }
         }
         let s = backend.snapshot
-        let now = Date()
+        let now = uptime
         let want =
             s.aggregateReady && s.formatError == nil && s.ioStopError == nil && !quiescePending
             && ((s.tapAttached && s.sourceRunningOutput) || toneBusy || holdSilence || now < ioGraceUntil)
@@ -758,7 +759,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             if want && !after.ioRunning {
                 ioStartFailures += 1
                 let delay = min(10, 0.25 * pow(2, Double(ioStartFailures)))
-                ioRetryAt = now.addingTimeInterval(delay)
+                ioRetryAt = now + delay
                 ioStartError = after.ioStartError ?? "IO did not start"
                 log(.warn, "\(ioStartError!); retrying in \(fmt(delay)) s")
             } else if after.ioRunning {
@@ -818,17 +819,17 @@ final class EarqdDaemon: AudioBackendDelegate {
             "IOProc callbacks arrive but render nothing for \(fmt(options.watchdogTimeout)) s (invalid buffers: \(st.invalid_buffer_cycles)); revalidating"
         )
         abortTone("io_no_progress")
-        lastRenderedAt = Date()
+        lastRenderedAt = uptime
         backendFormatChanged()
     }
 
     private func tick() {
-        let now = Date()
+        let now = uptime
         let s = backend.snapshot
         if let t = tone, t.state == .running {
             if !earq_tone_active(engine) {
                 finish(.completed)
-            } else if !s.ioRunning && now.timeIntervalSince(t.started) > 2 {
+            } else if !s.ioRunning && now - t.started > 2 {
                 abortTone("io_unavailable")
             }
         }
@@ -838,7 +839,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             let hb = stats.heartbeat
             if hb != lastBeat {
                 lastBeat = hb; lastBeatAt = now
-            } else if now.timeIntervalSince(lastBeatAt) > options.watchdogTimeout {
+            } else if now - lastBeatAt > options.watchdogTimeout {
                 handleStall()
             }
         }
@@ -847,7 +848,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         if backend.snapshot.ioRunning && backend.snapshot.ioStopError == nil {
             if stats.rendered_cycles != lastRendered {
                 lastRendered = stats.rendered_cycles; lastRenderedAt = now
-            } else if now.timeIntervalSince(lastRenderedAt) > options.watchdogTimeout {
+            } else if now - lastRenderedAt > options.watchdogTimeout {
                 handleNoProgress(stats)
             }
         }
@@ -859,7 +860,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 if tcc != .granted { tcc = .granted; notify() }
             } else {
                 zeroSince = zeroSince ?? now
-                if now.timeIntervalSince(zeroSince!) > options.tccZeroWindow, tcc != .denied {
+                if now - zeroSince! > options.tccZeroWindow, tcc != .denied {
                     tcc = .denied
                     log(
                         .error,
@@ -880,7 +881,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         let clips = earq_engine_music_clips(engine)
         if clips > lastMusicClips || pk > 1 { lastClipAt = now }
         lastMusicClips = clips
-        let nowClipped = lastClipAt.map { now.timeIntervalSince($0) < Self.clipHoldSeconds } ?? false
+        let nowClipped = lastClipAt.map { now - $0 < Self.clipHoldSeconds } ?? false
         if nowClipped != clipped {
             clipped = nowClipped
             if clipped {
@@ -890,7 +891,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         _ = earq_engine_reclaim(engine)
         // in-place edits do not touch the directory vnode: poll slot and config stamps too
-        if now.timeIntervalSince(lastSlotPoll) > 1 {
+        if now - lastSlotPoll > 1 {
             lastSlotPoll = now
             if configError != nil || configFileStamp() != configStamp { configFileChanged() }
             for i in 0..<2 {
@@ -974,7 +975,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         {
             outcomes[k] = nil
         }
-        ioGraceUntil = Date().addingTimeInterval(0.2)  // let the 50 ms fade-out render
+        ioGraceUntil = uptime + 0.2  // let the 50 ms fade-out render
     }
 
     /// Grades a training sweep against its hidden fault and appends it to listener.json.
@@ -1116,7 +1117,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         begin(
             ToneRun(
                 id: id, runId: runId, kind: .sweep, signal: signal, channel: channel, fromHz: from, toHz: to,
-                ops: ops, reactionMs: config.sweep.reactionMs, levelDbfs: lvl, hold: hold, started: Date(),
+                ops: ops, reactionMs: config.sweep.reactionMs, levelDbfs: lvl, hold: hold, started: uptime,
                 durationS: dur, trial: trial))
         return .object([
             "run_id": .string(runId), "status": .string("running"), "kind": .string("sweep"),
@@ -1217,7 +1218,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             ToneRun(
                 id: id, runId: runId, kind: .audition, signal: signal, channel: channel,
                 fromHz: center / ratio, toHz: center * ratio, ops: 0, reactionMs: 0, levelDbfs: lvl,
-                hold: hold, started: Date(), durationS: dur))
+                hold: hold, started: uptime, durationS: dur))
         return .object([
             "run_id": .string(runId), "status": .string("running"), "kind": .string("audition"),
             "at_hz": .number(center), "order": .string(order.rawValue), "signal": .string(signal.rawValue),
@@ -1263,7 +1264,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         let id = tone?.runId
         if running { finishCurrent(.stopped) }
         holdSilence = false
-        ioGraceUntil = Date().addingTimeInterval(0.2)
+        ioGraceUntil = uptime + 0.2
         notify()
         return .object([
             "stopped": .bool(running), "released_hold": .bool(released), "run_id": opt(id),
@@ -1291,7 +1292,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "run_id": .string(t.runId), "kind": .string(t.kind.rawValue), "signal": .string(t.signal.rawValue),
                 "channel": .string(t.channel.rawValue), "from_hz": .number(t.fromHz), "to_hz": .number(t.toHz),
                 "level_dbfs": .number(t.levelDbfs), "duration_s": .number(t.durationS),
-                "elapsed_s": .number(Date().timeIntervalSince(t.started)), "outcome": .string(t.state.text),
+                "elapsed_s": .number(uptime - t.started), "outcome": .string(t.state.text),
             ])
         }
         return .object(o)

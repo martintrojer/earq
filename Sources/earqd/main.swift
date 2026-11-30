@@ -20,12 +20,13 @@ if options.simulate {
 } else {
     // SMAppService queries are XPC round-trips; cache briefly.
     let lock = NSLock()
-    var cached: (LoginItemStatus, Date)?
+    var cached: (LoginItemStatus, TimeInterval)?
     daemon.smAppServiceStatus = {
         lock.lock(); defer { lock.unlock() }
-        if let c = cached, Date().timeIntervalSince(c.1) < 5 { return c.0 }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let c = cached, now - c.1 < 5 { return c.0 }
         let s = LoginItem.status()
-        cached = (s, Date())
+        cached = (s, now)
         return s
     }
     daemon.launchAtLoginChanged = { on in DispatchQueue.main.async { LoginItem.sync(enabled: on) } }
