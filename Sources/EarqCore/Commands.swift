@@ -83,7 +83,8 @@ public enum Commands {
         CommandSpec(path: ["devices"], summary: "Output devices (UIDs, rates) and tappable apps.", daemon: true),
         CommandSpec(
             path: ["headphone"], summary: "Show or select the active headphone (restores its remembered A/B slots).",
-            args: [ArgSpec(name: "name", help: "headphone to select; omit to show", required: false)], daemon: true),
+            args: [ArgSpec(name: "name", help: "headphone to select (`none` clears); omit to show", required: false)],
+            daemon: true),
         CommandSpec(
             path: ["use"], summary: "Switch Preset A, Preset B, Off, or detach the audio tap (global off).",
             args: [ArgSpec(name: "state", help: "target state", choices: ["a", "b", "off", "detach"])], daemon: true),
@@ -250,14 +251,16 @@ public enum Commands {
                     name: "kind", kind: .choice, help: "fault kind (none = catch trial)",
                     choices: FaultKind.allCases.map(\.rawValue), defaultValue: "peak"),
                 OptSpec(name: "gain", kind: .number, help: "fault size in dB (0.5-12)", defaultValue: "9"),
-                OptSpec(name: "q", kind: .number, help: "fault Q (0.5-20)", defaultValue: "4"),
+                OptSpec(name: "q", kind: .number, help: "fault and sweep placement Q (0.5-20)", defaultValue: "4"),
                 OptSpec(
                     name: "signal", kind: .choice, help: "test signal", choices: auditionSignals,
                     defaultValue: "sweep.signal"),
                 OptSpec(
                     name: "speed", kind: .number, help: "octaves per second (0-1]",
                     defaultValue: "sweep.octaves_per_second"),
-                OptSpec(name: "window", kind: .int, help: "training window index", defaultValue: "0"),
+                OptSpec(
+                    name: "window", kind: .int, help: "pin the index from train windows",
+                    defaultValue: "first window that fits"),
                 OptSpec(name: "fc", kind: .hz, help: "fix the fault frequency (testing only)"),
                 OptSpec(name: "seed", kind: .int, help: "reproducible random fault position"),
                 pulse, wait,

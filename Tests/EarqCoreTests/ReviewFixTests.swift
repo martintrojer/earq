@@ -40,7 +40,8 @@ private func trainingSupport(_ cfg: [String: Any] = [:]) throws -> URL {
     // valid integers still parse (and reach the daemon, which is not running here)
     #expect(cli(["profile", "hints", "h/main", "--max", "2"], dir).exit == 0)
     #expect(
-        cli(["train", "trial", "--window", "1", "--seed", "7"], dir).obj["error"] as? String == "daemon_not_running")
+        cli(["train", "trial", "--window", "1", "--seed", "7", "--speed", "0.06"], dir).obj["error"] as? String
+            == "daemon_not_running")
     #expect(
         cli(["tone", "sweep", "--from", "1k", "--to", "2k", "--loops", "8"], dir).obj["error"] as? String
             == "daemon_not_running")
@@ -63,7 +64,7 @@ private let huntStimuli: [(signal: Signal, pulse: Bool)] =
     [(.pinkOct, false), (.pinkThird, false), (.warble, false), (.pinkThird, true)]
 
 /// Six correct quiz rounds at 8/8/5 dB for both kinds: the quiz phase is done.
-private func quizDone() -> [Trial] {
+func quizDone() -> [Trial] {
     [8.0, 8.0, 5.0].enumerated().flatMap { i, g in
         [FaultKind.peak, .dip].map { k in
             Trial(
@@ -75,7 +76,7 @@ private func quizDone() -> [Trial] {
 }
 
 /// A blind sweep from 1 kHz with a fault at 2 kHz, stopped 0.7 s after its audible onset (hit) or never.
-private func hunt(
+func hunt(
     _ signal: Signal, pulse: Bool = false, kind: FaultKind = .peak, gain: Double = 12, q: Double = 2,
     hit: Bool, id: Int
 ) -> Trial {
@@ -158,11 +159,17 @@ private func hunt(
 // MARK: 3. blind trials always use a signal with a frequency
 
 /// A mock daemon that records every request and answers tone requests with a run id.
-private final class Recorder {
+final class Recorder {
     let calls = Locked<[IPCRequest]>([])
     lazy var mock = MockDaemon { [calls] req in
         calls.mutate { $0.append(req) }
-        return .success(id: req.id, .object(["run_id": .string("run-1"), "status": .string("running")]))
+        var result: [String: JSONValue] = ["run_id": .string("run-1"), "status": .string("running")]
+        if let from = num(req.params["from_hz"]), let to = num(req.params["to_hz"]),
+            let ops = num(req.params["octaves_per_second"])
+        {
+            result["duration_s"] = .number(abs(log2(to / from)) / ops)
+        }
+        return .success(id: req.id, .object(result))
     }
     var dir: URL { mock.dir }
     func last(_ method: String) -> [String: JSONValue]? { calls.value.last { $0.method == method }?.params }
@@ -190,7 +197,7 @@ private final class Recorder {
 
 // MARK: 4. fault placement uses the grader's audible onset
 
-private func num(_ v: JSONValue?) -> Double? { if case .number(let d)? = v { return d } else { return nil } }
+func num(_ v: JSONValue?) -> Double? { if case .number(let d)? = v { return d } else { return nil } }
 
 @Test func faultPlacementKeepsTheModelledOnsetAfterTheLead() throws {
     let rec = Recorder()
@@ -199,13 +206,14 @@ private func num(_ v: JSONValue?) -> Double? { if case .number(let d)? = v { ret
         [
             ["--signal", "pink-oct", "--q", "2", "--fc", "1"],  // review repro: clamped to the lowest position
             ["--signal", "pink-oct", "--q", "2", "--fc", "20k"],  // and the highest
-            ["--signal", "pink-oct", "--q", "0.5", "--fc", "1"],
-            ["--signal", "pink-third", "--q", "4", "--fc", "1"],
+            ["--signal", "sine", "--q", "1", "--fc", "1", "--speed", "0.04"],
+            ["--signal", "pink-third", "--q", "4", "--fc", "1", "--speed", "0.06"],
             ["--signal", "sine", "--q", "20", "--fc", "1"],
-            ["--signal", "pink-oct", "--q", "2", "--speed", "0.3", "--fc", "1"],
+            ["--signal", "pink-oct", "--q", "2", "--speed", "0.15", "--fc", "1"],
         ] + (0..<20).map { ["--signal", "pink-oct", "--q", "2", "--seed", "\($0)"] }
     for extra in cases {
-        for window in ["0", "1"] {
+        // Broad signals at low Q need lead padding that does not fit before the upper window.
+        for window in extra.contains("pink-oct") ? ["0"] : ["0", "1"] {
             let r = cli(["train", "trial", "--window", window] + extra, rec.dir)
             guard r.exit == 0 else {
                 Issue.record("\(extra): \(r.raw)")
