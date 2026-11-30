@@ -152,7 +152,8 @@ final class Daemon {
         let r = runCLI(args, env: CLIEnv(paths: paths, appSearchPaths: []))
         #expect(r.exit == exit, "earq \(args.joined(separator: " ")): \(r.stdout)", sourceLocation: sourceLocation)
         guard let v = try? JSONDecoder().decode(JSONValue.self, from: Data(r.stdout.utf8)) else {
-            Issue.record("earq \(args.joined(separator: " ")) printed non-JSON: \(r.stdout)", sourceLocation: sourceLocation)
+            Issue.record(
+                "earq \(args.joined(separator: " ")) printed non-JSON: \(r.stdout)", sourceLocation: sourceLocation)
             return .null
         }
         return v

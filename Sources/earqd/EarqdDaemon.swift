@@ -1324,7 +1324,9 @@ final class EarqdDaemon: AudioBackendDelegate {
         if let e = s.aggregateError { return (.detached, e) }
         if let e = s.formatError ?? rateError { return (.detached, "format: \(e)") }
         if let e = s.ioStopError { return (.detached, "io: \(e)") }
-        if let e = ioStartError { return (.detached, "io: \(e) (retrying; earq use \(config.state.rawValue) to retry now)") }
+        if let e = ioStartError {
+            return (.detached, "io: \(e) (retrying; earq use \(config.state.rawValue) to retry now)")
+        }
         if config.state == .a || config.state == .b {
             let i = config.state == .a ? 0 : 1
             if !slots[i].chainLoaded {
@@ -1727,7 +1729,8 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "debug.wake": handleWake(delay: 0)
         case "debug.stall": sim.simulateStall()
         case "debug.badbuffers": sim.setBadBuffers(bool(p["on"]) ?? true)
-        case "debug.iofail": sim.setIOFailures(start: try int(p["start"], "start", 0...1_000_000), stop: bool(p["stop"]))
+        case "debug.iofail":
+            sim.setIOFailures(start: try int(p["start"], "start", 0...1_000_000), stop: bool(p["stop"]))
         case "debug.rebuild":
             // The aggregate dies and is rebuilt for the same UID and rate within one event.
             sim.killAggregate()
