@@ -258,4 +258,36 @@ struct IPCTests {
         #expect(checks["smappservice"] != nil && checks["tcc"] != nil)
         #expect(run(["use", "detach"])["desired_state"].string == "detached")
     }
+
+    @Test func headphonesRememberPerHeadphoneABSlots() throws {
+        let d = try Daemon()
+        try d.profile("arya/main")
+        try d.profile("arya/warm")
+        try d.profile("ar5000/main")
+        try d.profile("ar5000/autoeq")
+
+        let env = CLIEnv(paths: d.paths, appSearchPaths: [])
+        func run(_ a: [String]) -> JSONValue {
+            let r = runCLI(a, env: env)
+            return (try? JSONDecoder().decode(JSONValue.self, from: Data(r.stdout.utf8))) ?? .null
+        }
+        #expect(run(["config", "output.device", "sim-dac"])["saved"].bool == true)
+
+        // Select arya and assign A=main, B=warm
+        let h1 = run(["headphone", "arya"])
+        #expect(h1["headphone"].string == "arya")
+        #expect(run(["slots", "--a", "main", "--b", "warm"])["slots"]["a"].string == "arya/main")
+        #expect(run(["use", "a"])["effective_state"].string == "a")
+
+        // Switch to ar5000 -> auto-selects ar5000 profiles without clobbering arya
+        let h2 = run(["headphone", "ar5000"])
+        #expect(h2["headphone"].string == "ar5000")
+        #expect(run(["slots", "--a", "main", "--b", "autoeq"])["slots"]["b"].string == "ar5000/autoeq")
+
+        // Switch back to arya -> restores arya/main and arya/warm!
+        let h3 = run(["headphone", "arya"])
+        #expect(h3["slots"]["a"].string == "arya/main")
+        #expect(h3["slots"]["b"].string == "arya/warm")
+        #expect(run(["status"])["headphone"].string == "arya")
+    }
 }

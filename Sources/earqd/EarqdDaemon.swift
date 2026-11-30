@@ -72,6 +72,8 @@ struct MenuModel {
     var desired: EarqState = .detached
     var effective: EarqState = .detached
     var reason: String?
+    var headphone: String?
+    var headphones: [String] = []
     var slotNames: [String?] = [nil, nil]
     var slotErrors: [String?] = [nil, nil]
     var profiles: [String] = []
@@ -107,7 +109,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     let backend: AudioBackend
     private let engine: OpaquePointer
     static let maxFrames: UInt32 = 4096
-    static let version = "0.1.0"
+    static let version = "0.2.0"
 
     private(set) var config = Config() {
         didSet { logLock.lock(); logLevel = config.log.level; logLock.unlock() }
@@ -375,6 +377,13 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         guard ["debug", "info", "warn", "warning", "error"].contains(c.log.level) else { throw bad("log.level", "must be debug|info|warn|error") }
         guard !c.input.source.isEmpty else { throw bad("input.source", "must be a bundle ID or system") }
+        if let h = c.headphone, !ProfileStore.validSegment(h) { throw bad("headphone", "invalid headphone name \(h)") }
+        for (h, s) in c.headphones {
+            guard ProfileStore.validSegment(h) else { throw bad("headphones.\(h)", "invalid headphone name") }
+            for (k, v) in [("a", s.a), ("b", s.b)] {
+                if let v, !ProfileStore.validName(v) { throw bad("headphones.\(h).\(k)", "invalid profile name \(v)") }
+            }
+        }
         for (k, v) in [("slots.a", c.slots.a), ("slots.b", c.slots.b)] {
             if let v, !ProfileStore.validName(v) { throw bad(k, "invalid profile name \(v)") }
         }
@@ -385,6 +394,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     /// Leaf keys of the config tree, with a sample of their JSON type.
     static let configKeys: [String: JSONValue] = {
         var full = Config()
+        full.headphone = "x"
         full.slots = .init(a: "x", b: "x"); full.output.device = "x"; full.autoeq.formFactor = "x"
         var out: [String: JSONValue] = [:]
         func walk(_ v: JSONValue, _ prefix: String) {
@@ -394,7 +404,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         walk(jsonValue(full), "")
         return out
     }()
-    static let nullableKeys: Set<String> = ["slots.a", "slots.b", "output.device", "autoeq.form_factor"]
+    static let nullableKeys: Set<String> = ["headphone", "slots.a", "slots.b", "output.device", "autoeq.form_factor"]
 
     private func configValue(_ key: String) -> JSONValue {
         var v = jsonValue(config)
@@ -1052,6 +1062,8 @@ final class EarqdDaemon: AudioBackendDelegate {
             "effective_state": .string(eff.rawValue),
             "state_reason": opt(reason),
             "status_line": .string(statusLine(eff, reason)),
+            "headphone": opt(config.headphone),
+            "headphones": jsonValue(config.headphones),
             "slots": .object(["a": slotJSON(0), "b": slotJSON(1)]),
             "output": .object([
                 "device": opt(config.output.device), "present": .bool(s.outputPresent), "name": opt(s.outputName),
@@ -1088,9 +1100,16 @@ final class EarqdDaemon: AudioBackendDelegate {
             let (eff, reason) = effective()
             var m = MenuModel()
             m.desired = config.state; m.effective = eff; m.reason = reason
+            m.headphone = config.headphone
+            m.headphones = Array(Set(store.listHeadphones() + Array(config.headphones.keys))).sorted()
             m.slotNames = [config.slots.a, config.slots.b]
             m.slotErrors = slots.map(\.error)
-            m.profiles = ((try? store.list()) ?? []).map(\.name)
+            if let h = config.headphone {
+                let scoped = ((try? store.list(headphone: h)) ?? []).map(\.name)
+                m.profiles = scoped.isEmpty ? ((try? store.list()) ?? []).map(\.name) : scoped
+            } else {
+                m.profiles = ((try? store.list()) ?? []).map(\.name)
+            }
             m.outputs = backend.outputDevices()
             m.outputUID = config.output.device
             m.outputPresent = backend.snapshot.outputPresent
@@ -1163,6 +1182,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "status": return statusJSON()
         case "devices": return devicesJSON()
         case "use": return try use(p)
+        case "headphone": return try headphoneCmd(p)
         case "slots": return try slotsCmd(p)
         case "config", "config.get", "config.set": return try configCmd(p, method: method)
         case "profile.reload": return profileReload(p)
@@ -1216,6 +1236,45 @@ final class EarqdDaemon: AudioBackendDelegate {
         earq_chain_destroy(chain)
     }
 
+    private func headphoneCmd(_ p: [String: JSONValue]) throws -> JSONValue {
+        guard let v = p["name"] else {
+            return .object([
+                "headphone": opt(config.headphone),
+                "headphones": jsonValue(config.headphones),
+                "available": .array(store.listHeadphones().map { .string($0) }),
+                "slots": .object(["a": opt(config.slots.a), "b": opt(config.slots.b)]),
+            ])
+        }
+        var c = config
+        switch v {
+        case .null:
+            c.headphone = nil
+        case .string(let s) where s.isEmpty || s == "none":
+            c.headphone = nil
+        case .string(let s):
+            guard ProfileStore.validSegment(s) else { throw EarqError("invalid_name", "invalid headphone name: \(s)") }
+            if let prev = c.headphone { c.headphones[prev] = c.slots }
+            c.headphone = s
+            if let remembered = c.headphones[s] {
+                c.slots = remembered
+            } else {
+                let avail = ((try? store.list(headphone: s)) ?? []).map(\.name)
+                c.slots = Config.Slots(a: avail.first, b: avail.count > 1 ? avail[1] : nil)
+                c.headphones[s] = c.slots
+            }
+        default:
+            throw EarqError("usage", "headphone name must be a string")
+        }
+        if c != config { try commit(c) }
+        return .object([
+            "headphone": opt(config.headphone),
+            "headphones": jsonValue(config.headphones),
+            "available": .array(store.listHeadphones().map { .string($0) }),
+            "slots": .object(["a": opt(config.slots.a), "b": opt(config.slots.b)]),
+            "loaded": .object(["a": slotJSON(0), "b": slotJSON(1)]),
+        ])
+    }
+
     private func slotsCmd(_ p: [String: JSONValue]) throws -> JSONValue {
         var c = config
         for (k, i) in [("a", 0), ("b", 1)] {
@@ -1224,14 +1283,21 @@ final class EarqdDaemon: AudioBackendDelegate {
             switch v {
             case .null: name = nil
             case .string(let s) where s.isEmpty || s == "none": name = nil
-            case .string(let s): try checkProfile(s); name = s
+            case .string(let s):
+                let resolved = store.resolve(s, activeHeadphone: c.headphone)
+                try checkProfile(resolved)
+                name = resolved
             default: throw EarqError("usage", "slot \(k) must be a profile name")
             }
             if i == 0 { c.slots.a = name } else { c.slots.b = name }
         }
+        if let h = c.headphone { c.headphones[h] = c.slots }
         if c != config { try commit(c) }
-        return .object(["slots": .object(["a": opt(config.slots.a), "b": opt(config.slots.b)]),
-                        "loaded": .object(["a": slotJSON(0), "b": slotJSON(1)])])
+        return .object([
+            "headphone": opt(config.headphone),
+            "slots": .object(["a": opt(config.slots.a), "b": opt(config.slots.b)]),
+            "loaded": .object(["a": slotJSON(0), "b": slotJSON(1)]),
+        ])
     }
 
     private func configCmd(_ p: [String: JSONValue], method: String) throws -> JSONValue {

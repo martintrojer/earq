@@ -24,11 +24,11 @@ You run the `earq` CLI (JSON-first). The user never types commands; they listen 
 3. **Find & download a measurement (AutoEq or file/URL):**
    - Ask which headphones they have, then run `earq autoeq search "<query>"` (searches `autoeq.source`, defaulting to the public AutoEq repository's `results/INDEX.md`, and caches downloads in `autoeq.cache_dir` for offline reuse).
    - If multiple measurers match, list them with rig/form factor and let the user pick (never pick silently; B&K 5128 / GRAS rigs such as `oratory1990`, `crinacle`, `kr0mka`, `Headphones.com` are typical starting points).
-   - Import bass-only filters (`fc <= 1000`):
-     `earq autoeq import "<headphone>" --measurer <m> --name <profile> --up-to 1000`
+   - Import bass-only filters (`fc <= 1000`) under the headphone's own folder (`<headphone>/main`):
+     `earq autoeq import "<headphone>" --measurer <m> --headphone <slug> --name main --up-to 1000`
      Report the retained response above and dropped correction below 1000 Hz from the JSON output.
-   - **If not in AutoEq** (or the user has a Squiglink / Oratory1990 / custom `ParametricEQ.txt`): import directly from a local file or URL (`earq autoeq import <file-or-url> --name <profile> --up-to 1000`), or point `autoeq.source` at a local AutoEq git clone (`earq config autoeq.source /path/to/AutoEq/results`). If no measurement exists at all, start from a flat profile via `earq profile apply` and tune bass by ear in Step 1.
-4. `earq slots --a <profile>` then `earq use a`.
+   - **If not in AutoEq** (or the user has a Squiglink / Oratory1990 / custom `ParametricEQ.txt`): import directly from a local file or URL (`earq autoeq import <file-or-url> --headphone <slug> --name main --up-to 1000`), or point `autoeq.source` at a local AutoEq git clone (`earq config autoeq.source /path/to/AutoEq/results`). If no measurement exists at all, start from a flat profile via `earq profile apply <slug>/main '{"bands":[]}'` and tune bass by ear in Step 1.
+4. Select the active headphone and activate Slot A: `earq headphone <slug>`, `earq slots --a main`, then `earq use a`. (Each headphone remembers its own A and B slots, so tuning one headphone never clobbers another.)
 5. **Local tone arming:** the first tone on a new output route needs the user to confirm in the earqd menubar. Tell them to expect it and approve.
 6. Verify `sweep.level_dbfs` is `-45` via `earq config sweep.level_dbfs` before any tone. Remind the user: Music volume does not control tone level.
 

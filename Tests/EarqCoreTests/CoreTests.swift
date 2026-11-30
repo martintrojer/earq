@@ -595,3 +595,26 @@ final class Locked<T>: @unchecked Sendable {
     let silent = try doctor([:], status: .object([:]), devices: devs)
     #expect(silent["output_device"] == "warn" && silent["tcc"] == "warn" && silent["smappservice"] == "warn")
 }
+
+@Test func perHeadphoneNestedProfilesAndFilter() throws {
+    let dir = tmpDir()
+    let st = ProfileStore(dir: dir)
+    _ = try st.apply(name: "arya/main", json: Data(#"{"bands":[{"type":"peak","fc_hz":1000,"gain_db":-2,"q":3}]}"#.utf8))
+    _ = try st.apply(name: "arya/warm", json: Data(#"{"tilt":{"db":-2,"exclude_mid":false}}"#.utf8))
+    _ = try st.apply(name: "ar5000/main", json: Data(#"{"bands":[]}"#.utf8))
+
+    #expect(st.listHeadphones() == ["ar5000", "arya"])
+    #expect(try st.list(headphone: "arya").map(\.name) == ["arya/main", "arya/warm"])
+    #expect(try st.list().map(\.name) == ["ar5000/main", "arya/main", "arya/warm"])
+    #expect(st.resolve("main", activeHeadphone: "arya") == "arya/main")
+    #expect(try st.load("arya/main").bands.count == 1)
+
+    // CLI --headphone flag on autoeq import & profile list
+    let sup = tmpDir()
+    let fxPath = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/arya-organic-kr0mka.txt").path
+    let imp = cli(["autoeq", "import", fxPath, "--headphone", "arya", "--name", "bass", "--up-to", "1000"], sup)
+    #expect(imp.exit == 0 && imp.obj["name"] as? String == "arya/bass")
+    let listed = cli(["profile", "list", "--headphone", "arya"], sup)
+    #expect(listed.exit == 0 && (listed.obj["headphones"] as? [String]) == ["arya"])
+}

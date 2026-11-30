@@ -150,7 +150,7 @@ Single Swift package with no third-party dependencies, containing Swift targets 
 
 Location: `~/Library/Application Support/earq/profiles/` (a git repository; `earq doctor` checks whether it is initialized without mutating disk).
 
-- `<name>.json`: one plain JSON file per profile.
+- `<headphone>/<profile>.json`: one plain JSON file per profile, grouped by headphone (unlimited headphones; each headphone remembers its own Slot A and Slot B in `config.json`). Flat `<name>.json` files also work.
 - Step-level version history, revert, copy, rename, and delete use standard `git` commands in the profiles repo. To A/B compare two git revisions of the same headphone, the agent materializes the older revision as a second file (e.g. `<name>-prev.json`) and assigns it to slot B. If a slotted file is renamed/deleted or invalid, `earqd` keeps the last good chain and flags the status line.
 
 Profile contents:
@@ -365,20 +365,21 @@ Menu layout:
 ```text
 earq
 ------------------------------
- (x) Preset A: Arya Organic
-     Preset B: Arya Organic v2
+ (x) Preset A: main
+     Preset B: warm
      Off (bypass)
-     Detach audio tap
 ------------------------------
+Headphone: arya           >
 Slot A profile            >
 Slot B profile            >
 Output                    >
+Allow Test Tones on ...
 ------------------------------
 Sweep: 5.6 kHz (pink-1/3) (only while a sweep or audition runs)
-  Mark / Stop
+  Mark peak / Mark dip / Stop
 ------------------------------
 Input: Music              (ghosted)
-Sample rate: 44.1 kHz     (ghosted)
+Sample rate: 96 kHz       (ghosted)
 Headroom: profile preamp  (ghosted)
 Crossfade: 10 ms          (ghosted)
 Profiles: ~/Library/...   (ghosted)
@@ -388,6 +389,7 @@ Launch at login: on       (ghosted)
 Log level: info           (ghosted)
 Status: running           (ghosted)
 ------------------------------
+Detach audio tap (global off)
 Open Config Folder
 Quit
 ```

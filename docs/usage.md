@@ -23,12 +23,13 @@
 
 | Menu item | What it does |
 | --- | --- |
-| **Preset A / Preset B** | Applies the profile assigned to Slot A or Slot B with a clickless 10 ms linear crossfade. |
+| **Preset A / Preset B** | Applies Slot A or Slot B for the **active headphone** with a clickless 10 ms linear crossfade. |
 | **Off (bypass)** | Flat passthrough on your configured DAC, using the previously active slot's preamp so A ↔ Off comparisons don't jump in volume. |
-| **Detach audio tap** | Releases the Core Audio tap completely so macOS plays Music directly to the system output. |
-| **Slot A / Slot B** | Assign any saved profile to Slot A or B (e.g. compare two headphones, or compare two revisions of one headphone). |
+| **Headphone** | Switch between any number of headphones (`arya`, `ar5000`, `hd650`, …). Each headphone remembers its own **Preset A** and **Preset B** slots. |
+| **Slot A / Slot B** | Assign any two profiles belonging to the active headphone (e.g. `main` vs `warm` or `autoeq`) for A/B testing without touching your other headphones. |
 | **Output** | Choose the target USB DAC. If the DAC is unplugged, `earq` releases the tap so Music isn't silenced, and reattaches when it returns. |
-| **Arm tones for current output** | Local safety confirmation required once per output route before any sweep or audition tone can play. |
+| **Allow Test Tones** | Local safety confirmation required once per output route before any sweep or audition tone can play. |
+| **Detach audio tap (global off)** | Global earq off (in the bottom section above Quit): releases the Core Audio tap completely regardless of headphone, so macOS plays Music directly to the system output. |
 | **Ghosted items** | Live read-only view of sample rate, input source, headroom, and CLI-managed settings (hover any item to see the `earq config` command that changes it). |
 
 **Volume:** Leave your DAC at maximum and control music volume in **Music** (or your hardware headphone amp) as usual.
@@ -67,7 +68,7 @@ The agent drives the CLI while you listen and answer short questions:
 
 ## 5. Profiles, history, and syncing
 
-Profiles live as plain JSON files in `~/Library/Application Support/earq/profiles/<name>.json`.
+Profiles live as plain JSON files grouped by headphone in `~/Library/Application Support/earq/profiles/<headphone>/<profile>.json` (for example `arya/main.json`, `arya/warm.json`, `ar5000/main.json`).
 
 - **Undo / history:** The agent commits the profiles git repo after each setup step (`"step 1: bass from measurement"`, etc.). Use standard `git log` / `git checkout` in `profiles/` to inspect or revert any stage.
 - **Sync across Macs:** Add a git remote to `~/Library/Application Support/earq/profiles/` and push/pull like any repo.

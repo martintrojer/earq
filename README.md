@@ -34,8 +34,8 @@ See [Usage guide](docs/usage.md) for daily listening and [Building & signing](do
 
 ## Menubar & CLI
 
-- **Menubar (`earqd.app`):** Switch **Preset A / Preset B / Off / Detach**, assign **Slot A / B** and **Output**, arm tones for the current route, and inspect live rate/status/config.
-- **CLI (`earq`):** 18 JSON-first commands for the agent (`status`, `doctor`, `devices`, `use`, `slots`, `config`, `profile`, `autoeq`, `tone`).
+- **Menubar (`earqd.app`):** Pick your **Headphone** (unlimited headphones, each remembering its own A/B slots), switch **Preset A / Preset B / Off / Detach**, assign **Slot A / B** and **Output**, arm tones for the current route, and inspect live rate/status/config.
+- **CLI (`earq`):** 19 JSON-first commands for the agent (`status`, `doctor`, `devices`, `headphone`, `use`, `slots`, `config`, `profile`, `autoeq`, `tone`).
 
 ## Docs
 

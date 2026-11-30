@@ -74,9 +74,9 @@ private func render(_ v: JSONValue) -> String {
 }
 
 private let usageText = """
-earq status | doctor | devices | use a|b|off|detach | slots [--a P] [--b P] | config [key [value]]
-earq profile list|show <n>|apply <n> [json|-] [--if-rev R] [--unlock]|export <n> [--raw] [--allow-lossy]|curve <n> [--at ..]
-earq autoeq search <q> | import <name|file|url> --name P [--measurer M] [--up-to HZ] [--overwrite]
+earq status | doctor | devices | headphone [name] | use a|b|off|detach | slots [--a P] [--b P] | config [key [value]]
+earq profile list [--headphone H]|show <n>|apply <n> [json|-] [--headphone H] [--if-rev R] [--unlock]|export <n> [--raw] [--allow-lossy]|curve <n> [--at ..]
+earq autoeq search <q> | import <name|file|url> --name P [--headphone H] [--measurer M] [--up-to HZ] [--overwrite]
 earq tone sweep|audition|mark peak|dip|stop|status
 """
 
@@ -106,6 +106,21 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
     case "status": return try client.call("status")
     case "devices": return try client.call("devices")
     case "doctor": return try doctor(env, client)
+    case "headphone":
+        let a = try Args(rest, maxPos: 1)
+        if let h = a.pos.first {
+            return try client.call("headphone", ["name": .string(h)])
+        }
+        do { return try client.call("headphone") }
+        catch let e as EarqError where e.code == "daemon_not_running" {
+            let (st, cfg) = try store(env)
+            return .object([
+                "headphone": cfg.headphone.map { .string($0) } ?? .null,
+                "headphones": jsonValue(cfg.headphones),
+                "available": .array(st.listHeadphones().map { .string($0) }),
+                "slots": jsonValue(cfg.slots),
+            ])
+        }
     case "use":
         let a = try Args(rest, maxPos: 1)
         guard a.pos.count == 1, ["a", "b", "off", "detach"].contains(a.pos[0]) else {
@@ -144,26 +159,32 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
     guard let sub = argv.first else { throw EarqError("usage", "profile list|show|apply|export|curve") }
     let a: Args
     switch sub {
-    case "list": a = try Args(Array(argv.dropFirst()))
+    case "list": a = try Args(Array(argv.dropFirst()), opts: ["headphone"])
     case "show": a = try Args(Array(argv.dropFirst()), maxPos: 1)
-    case "apply": a = try Args(Array(argv.dropFirst()), opts: ["if-rev"], flags: ["unlock"], maxPos: 2)
+    case "apply": a = try Args(Array(argv.dropFirst()), opts: ["if-rev", "headphone"], flags: ["unlock"], maxPos: 2)
     case "export": a = try Args(Array(argv.dropFirst()), flags: ["raw", "allow-lossy", "flatten"], maxPos: 1)
     case "curve": a = try Args(Array(argv.dropFirst()), opts: ["at"], maxPos: 1)
     default: throw EarqError("usage", "unknown profile subcommand \(sub)")
     }
-    let (st, _) = try store(env)
-    func name() throws -> String {
-        guard let n = a.pos.first else { throw EarqError("usage", "profile \(sub) <name>") }
-        return n
+    let (st, cfg) = try store(env)
+    func name(forWrite: Bool = false) throws -> String {
+        guard let raw = a.pos.first else { throw EarqError("usage", "profile \(sub) <name>") }
+        if forWrite, let h = a.opts["headphone"], !raw.contains("/") { return "\(h)/\(raw)" }
+        return forWrite ? raw : st.resolve(raw, activeHeadphone: cfg.headphone)
     }
     switch sub {
     case "list":
-        return .object(["profiles": .array(try st.list().map { jsonValue($0) }), "dir": .string(st.dir.path)])
+        return .object([
+            "profiles": .array(try st.list(headphone: a.opts["headphone"]).map { jsonValue($0) }),
+            "headphones": .array(st.listHeadphones().map { .string($0) }),
+            "active_headphone": cfg.headphone.map { .string($0) } ?? .null,
+            "dir": .string(st.dir.path),
+        ])
     case "show":
         var p = try st.load(try name()); p.bands.sort { $0.fcHz < $1.fcHz }
         return jsonValue(p)
     case "apply":
-        let n = try name()
+        let n = try name(forWrite: true)
         let input: Data
         if a.pos.count >= 2, a.pos[1] != "-" {
             let s = a.pos[1]
@@ -230,7 +251,7 @@ private func autoeqCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
     let a: Args
     switch sub {
     case "search": a = try Args(Array(argv.dropFirst()), opts: ["measurer"], maxPos: 64)
-    case "import": a = try Args(Array(argv.dropFirst()), opts: ["name", "measurer", "up-to"], flags: ["overwrite"], maxPos: 1)
+    case "import": a = try Args(Array(argv.dropFirst()), opts: ["name", "headphone", "measurer", "up-to"], flags: ["overwrite"], maxPos: 1)
     default: throw EarqError("usage", "unknown autoeq subcommand \(sub)")
     }
     let (st, cfg) = try store(env)
@@ -244,7 +265,8 @@ private func autoeqCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
         return .object(["matches": .array(hits.map { jsonValue($0) }), "count": .number(Double(hits.count))])
     case "import":
         guard let input = a.pos.first else { throw EarqError("usage", "autoeq import <name-or-file-or-url> --name <profile>") }
-        guard let pname = a.opts["name"] else { throw EarqError("usage", "--name <profile> is required") }
+        guard let rawName = a.opts["name"] else { throw EarqError("usage", "--name <profile> is required") }
+        let pname = (a.opts["headphone"] != nil && !rawName.contains("/")) ? "\(a.opts["headphone"]!)/\(rawName)" : rawName
         let upTo = try a.hz("up-to")
         // fail early, before any network
         if st.exists(pname) {

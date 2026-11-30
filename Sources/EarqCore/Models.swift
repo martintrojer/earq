@@ -208,6 +208,8 @@ public struct Config: Codable, Equatable, Sendable {
     }
 
     public var state: EarqState
+    public var headphone: String?
+    public var headphones: [String: Slots]
     public var slots: Slots
     public var output: Output
     public var input: Input
@@ -219,17 +221,19 @@ public struct Config: Codable, Equatable, Sendable {
     public var log: Log
     public var launchAtLogin: Bool
 
-    public init(state: EarqState = .detached, slots: Slots = .init(), output: Output = .init(),
+    public init(state: EarqState = .detached, headphone: String? = nil, headphones: [String: Slots] = [:],
+                slots: Slots = .init(), output: Output = .init(),
                 input: Input = .init(), switch sw: Switch = .init(), headroom: Headroom = .init(),
                 profiles: Profiles = .init(), autoeq: AutoEq = .init(), sweep: Sweep = .init(),
                 log: Log = .init(), launchAtLogin: Bool = true) {
-        self.state = state; self.slots = slots; self.output = output; self.input = input
+        self.state = state; self.headphone = headphone; self.headphones = headphones
+        self.slots = slots; self.output = output; self.input = input
         self.switch = sw; self.headroom = headroom; self.profiles = profiles
         self.autoeq = autoeq; self.sweep = sweep; self.log = log; self.launchAtLogin = launchAtLogin
     }
 
     enum CodingKeys: String, CodingKey {
-        case state, slots, output, input, `switch`, headroom, profiles, autoeq, sweep, log
+        case state, headphone, headphones, slots, output, input, `switch`, headroom, profiles, autoeq, sweep, log
         case launchAtLogin = "launch_at_login"
     }
 
@@ -238,6 +242,8 @@ public struct Config: Codable, Equatable, Sendable {
         let d = Config()
         let c = try decoder.container(keyedBy: CodingKeys.self)
             state = c.contains(.state) ? try c.decode(EarqState.self, forKey: .state) : d.state
+            headphone = try c.decodeIfPresent(String.self, forKey: .headphone)
+            headphones = c.contains(.headphones) ? try c.decode([String: Slots].self, forKey: .headphones) : d.headphones
             slots = c.contains(.slots) ? try c.decode(Slots.self, forKey: .slots) : d.slots
             output = c.contains(.output) ? try c.decode(Output.self, forKey: .output) : d.output
             input = c.contains(.input) ? try c.decode(Input.self, forKey: .input) : d.input

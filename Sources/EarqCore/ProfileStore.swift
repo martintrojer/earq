@@ -157,14 +157,44 @@ public struct ProfileStore {
     public let dir: URL
     public init(dir: URL) { self.dir = dir }
 
+    public static func validSegment(_ s: String) -> Bool {
+        s.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"#, options: .regularExpression) != nil
+    }
+    /// Accepts either `<headphone>/<profile>` (nested) or `<profile>` (flat).
     public static func validName(_ n: String) -> Bool {
-        n.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"#, options: .regularExpression) != nil
+        let parts = n.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 1 || parts.count == 2 else { return false }
+        return parts.allSatisfy(validSegment)
+    }
+    public static func splitName(_ n: String) -> (headphone: String?, profile: String) {
+        let parts = n.split(separator: "/", maxSplits: 1).map(String.init)
+        return parts.count == 2 ? (parts[0], parts[1]) : (nil, n)
     }
     func url(_ name: String) throws -> URL {
         guard Self.validName(name) else {
-            throw EarqError("invalid_name", "profile name must match [A-Za-z0-9][A-Za-z0-9._-]*: \(name)")
+            throw EarqError("invalid_name", "profile name must be <name> or <headphone>/<name> matching [A-Za-z0-9][A-Za-z0-9._-]*: \(name)")
+        }
+        let parts = name.split(separator: "/").map(String.init)
+        if parts.count == 2 {
+            return dir.appendingPathComponent(parts[0]).appendingPathComponent("\(parts[1]).json")
         }
         return dir.appendingPathComponent("\(name).json")
+    }
+
+    /// Resolves a short profile name against `activeHeadphone` if `<headphone>/<name>` exists.
+    public func resolve(_ raw: String, activeHeadphone: String?) -> String {
+        if raw.contains("/") { return raw }
+        if let h = activeHeadphone, exists("\(h)/\(raw)") { return "\(h)/\(raw)" }
+        return raw
+    }
+
+    public func listHeadphones() -> [String] {
+        guard let items = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [] }
+        return items.filter { name in
+            guard Self.validSegment(name) else { return false }
+            var isDir: ObjCBool = false
+            return FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path, isDirectory: &isDir) && isDir.boolValue
+        }.sorted()
     }
 
     public func exists(_ name: String) -> Bool {
@@ -195,10 +225,26 @@ public struct ProfileStore {
         return try body()
     }
 
-    public func list() throws -> [ProfileSummary] {
-        guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [] }
-        return files.filter { $0.hasSuffix(".json") }.sorted().compactMap { f in
-            let n = String(f.dropLast(5))
+    public func list(headphone: String? = nil) throws -> [ProfileSummary] {
+        var names: [String] = []
+        if let h = headphone {
+            guard Self.validSegment(h) else { throw EarqError("invalid_name", "invalid headphone name: \(h)") }
+            let sub = dir.appendingPathComponent(h)
+            if let files = try? FileManager.default.contentsOfDirectory(atPath: sub.path) {
+                names = files.filter { $0.hasSuffix(".json") }.sorted().map { "\(h)/\(String($0.dropLast(5)))" }
+            }
+        } else {
+            for h in listHeadphones() {
+                let sub = dir.appendingPathComponent(h)
+                if let files = try? FileManager.default.contentsOfDirectory(atPath: sub.path) {
+                    names += files.filter { $0.hasSuffix(".json") }.sorted().map { "\(h)/\(String($0.dropLast(5)))" }
+                }
+            }
+            if let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) {
+                names += files.filter { $0.hasSuffix(".json") }.sorted().map { String($0.dropLast(5)) }
+            }
+        }
+        return names.sorted().compactMap { n in
             guard let p = try? load(n) else { return nil }
             return ProfileSummary(name: n, rev: p.rev, locked: p.locked, preampDb: p.preampDb,
                                   bands: p.bands.count, source: p.source)
@@ -275,9 +321,10 @@ public struct ProfileStore {
 
     /// Atomic write of an already-normalized profile.
     func write(_ p: Profile) throws {
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dest = try url(p.name)
+        try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
         let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try e.encode(p).write(to: try url(p.name), options: .atomic)   // temp file + rename
+        try e.encode(p).write(to: dest, options: .atomic)   // temp file + rename
     }
 
     public struct ApplyResult { public var profile: Profile; public var previousRev: String?; public var changed: Bool }

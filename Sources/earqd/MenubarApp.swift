@@ -315,19 +315,31 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let m = model
         let c = m.config
         let note = m.effective != m.desired ? " — \(m.reason ?? "inactive")" : ""
-        _ = add(menu, "Preset A: \(m.slotNames[0] ?? "(empty)")" + (m.desired == .a ? note : ""), #selector(useState(_:)),
+        let disp: (String?) -> String = { n in
+            guard let n else { return "(empty)" }
+            if let h = m.headphone, n.hasPrefix("\(h)/") { return String(n.dropFirst(h.count + 1)) }
+            return n
+        }
+        _ = add(menu, "Preset A: \(disp(m.slotNames[0]))" + (m.desired == .a ? note : ""), #selector(useState(_:)),
                 rep: "a", on: m.desired == .a, enabled: m.slotNames[0] != nil)
-        _ = add(menu, "Preset B: \(m.slotNames[1] ?? "(empty)")" + (m.desired == .b ? note : ""), #selector(useState(_:)),
+        _ = add(menu, "Preset B: \(disp(m.slotNames[1]))" + (m.desired == .b ? note : ""), #selector(useState(_:)),
                 rep: "b", on: m.desired == .b, enabled: m.slotNames[1] != nil)
         _ = add(menu, "Off (bypass)" + (m.desired == .off ? note : ""), #selector(useState(_:)), rep: "off", on: m.desired == .off)
-        _ = add(menu, "Detach audio tap", #selector(useState(_:)), rep: "detached", on: m.desired == .detached)
         menu.addItem(.separator())
+
+        let hpMenu = submenu(menu, "Headphone: \(m.headphone ?? "none")")
+        if m.headphones.isEmpty { _ = add(hpMenu, "No headphones yet", enabled: false) }
+        for h in m.headphones {
+            _ = add(hpMenu, h, #selector(selectHeadphone(_:)), rep: h, on: m.headphone == h)
+        }
+        hpMenu.addItem(.separator())
+        _ = add(hpMenu, "None (all profiles)", #selector(selectHeadphone(_:)), rep: "", on: m.headphone == nil)
 
         for (i, label) in [(0, "Slot A profile"), (1, "Slot B profile")] {
             let sub = submenu(menu, label + (m.slotErrors[i] != nil ? " ⚠︎" : ""))
             if m.profiles.isEmpty { _ = add(sub, "No profiles in \(m.profilesDir)", enabled: false) }
             for p in m.profiles {
-                _ = add(sub, p, #selector(assignSlot(_:)), rep: [i == 0 ? "a" : "b", p], on: m.slotNames[i] == p)
+                _ = add(sub, disp(p), #selector(assignSlot(_:)), rep: [i == 0 ? "a" : "b", p], on: m.slotNames[i] == p)
             }
             sub.addItem(.separator())
             _ = add(sub, "None", #selector(assignSlot(_:)), rep: [i == 0 ? "a" : "b", ""], on: m.slotNames[i] == nil)
@@ -381,6 +393,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ghost(menu, "Log level: \(c.log.level)", "log.level")
         _ = add(menu, "Status: \(m.statusLine)", enabled: false, tip: "earq status")
         menu.addItem(.separator())
+        _ = add(menu, "Detach audio tap (global off)", #selector(useState(_:)), rep: "detached", on: m.desired == .detached)
         _ = add(menu, "Open Config Folder", #selector(openConfigFolder))
         _ = add(menu, "Quit", #selector(quit), key: "q")
     }
@@ -390,6 +403,10 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func useState(_ s: NSMenuItem) {
         guard let st = s.representedObject as? String else { return }
         report(daemon.perform("use", ["state": .string(st)]))
+    }
+    @objc private func selectHeadphone(_ s: NSMenuItem) {
+        guard let h = s.representedObject as? String else { return }
+        report(daemon.perform("headphone", ["name": .string(h)]))
     }
     @objc private func assignSlot(_ s: NSMenuItem) {
         guard let r = s.representedObject as? [String], r.count == 2 else { return }
