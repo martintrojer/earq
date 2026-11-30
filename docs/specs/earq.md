@@ -407,45 +407,13 @@ Open Config Folder
 Quit
 ```
 
-## CLI surface (agent-only, JSON-first)
+## CLI surface (agent-only, JSON-first, self-describing)
 
-All commands return structured JSON on stdout (and non-zero exit + JSON error on failure; `earq profile export` returns `{ format, text }` in JSON unless `--raw` is passed). When `earqd` is not running, daemon-bound commands fail fast with `{ error: "daemon_not_running" }`, while offline profile/AutoEq commands still work. Profile history, copy, rename, and delete use `git` in `profiles.dir`.
+All commands return structured JSON on stdout (and non-zero exit + JSON error on failure: 1, or 2 for usage errors). Exceptions: `earq skill` prints the skill text, and `earq profile export --raw` prints ParametricEQ.txt. When `earqd` is not running, daemon-bound commands fail fast with `{ error: "daemon_not_running" }`, while offline profile/AutoEq/training-history commands still work. Profile history, copy, rename, and delete use `git` in `profiles.dir`.
 
-```text
-# Diagnostics & discovery (read-only)
-earq version                                        # CLI version + running daemon version
-earq status                                         # desired/effective state, slots, IO rate, clipping, tone status, config
-earq doctor                                         # read-only check: bundle/signing, SMAppService status, TCC heuristic, devices, git repo
-earq devices                                        # list output devices (UIDs, rates) and tappable apps
+The command list is deliberately **not** duplicated here. `Sources/EarqCore/Commands.swift` holds one table of commands (path, summary, positional args, typed options with choices and defaults, whether `earqd` is needed). The parser accepts only what the table declares, and `earq help` / `earq help <group>` / `earq <command> --help` render it as JSON, so the documentation cannot drift from the behaviour. Command groups: `version`, `help`, `skill`, `status`, `doctor`, `devices`, `headphone`, `use`, `slots`, `config`, `profile`, `autoeq`, `tone`, `train`, `listener`.
 
-# Daemon control (via Unix socket)
-earq headphone [<name>]                             # select the active headphone (restores its A/B slots)
-earq use a | b | off | detach                       # switch active state or release the tap
-earq slots [--a <profile>] [--b <profile>]          # assign slot A and/or B
-earq config [<key> [<value>]]                       # get all, get key, or set key=value
-
-# Profiles & AutoEq
-earq profile list                                   # list profiles
-earq profile show <name>                            # print profile JSON (with rev)
-earq profile apply <name> <json-or-stdin> [--if-rev <rev>] [--unlock] # validate, atomic write, crossfade in earqd
-earq profile export <name> [--raw] [--allow-lossy]  # AutoEq ParametricEQ.txt (JSON-wrapped by default)
-earq profile curve <name> [--at 60,200,1k,3k,8k,16k]# combined L/R response + peak boost + steady-state preamp
-earq profile hints <name> [--min-q 2] [--max 4]     # measurement-guided scan windows from filters --up-to dropped
-
-# Listener training & profile
-earq train windows|next [<profile>]                 # flat training windows; next adaptive trial
-earq train trial [<profile>] [--kind peak|dip|none] [--gain DB] [--q Q] [--signal S] [--pulse] [--speed OPS] [--wait]
-earq train answer <run_id> peak|dip|none            # record what the user said; reveals the trial
-earq train result <run_id>                          # graded trial (hit / miss / false alarm, reaction time)
-earq listener [show] | apply | reset --yes          # stats + recommendations; write them to sweep config
-earq autoeq search <query>                          # search AutoEq index
-earq autoeq import <name-or-file-or-url> --name <profile> [--measurer <m>] [--up-to <hz>] [--overwrite]
-
-# Tone, sweep & audition (finite, auto-stopping, non-blocking unless --wait)
-earq tone sweep --from <hz> --to <hz> [--on a|b|off] [--signal pink-third|pink-sixth|pink-oct|sine|warble|pink] [--pulse] [--loops N] [--channel both|left|right] [--level <dbfs>] [--hold-silence] [--wait]
-earq tone audition [--at <hz>] [--band <json>] [--vs <json>] [--order ab|ba|abab] [--on a|b|off] [--signal pink-third|pink-sixth|pink-oct|sine|warble] [--pulse] [--channel both|left|right|alt-lr] [--width <oct>] [--level <dbfs>] [--hold-silence] [--wait]
-earq tone stop | status                             # stop immediately (and release hold-silence), or read JSON state + marks
-```
+The agent skill is compiled into the CLI (`earq skill`, generated from `skills/earq-setup/SKILL.md` by `scripts/embed-skill.sh`). `earq skill install` writes a stable stub into agent skill folders that defers to `earq skill`, so updating the app updates the instructions without reinstalling the skill.
 
 ## Test fixtures
 

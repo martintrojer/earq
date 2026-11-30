@@ -33,7 +33,7 @@ You don't operate it with sliders. Your AI coding agent (Claude Code, Codex, Cur
 bash /Volumes/earq*/install.sh
 ```
 
-This clears Gatekeeper quarantine, links the `earq` CLI onto your `PATH`, installs the `earq-setup` skill for Claude Code / Codex / Cursor / pi, and launches `earqd.app`.
+This clears Gatekeeper quarantine, links the `earq` CLI onto your `PATH`, installs the `earq-setup` skill for Claude Code / Codex / Cursor / pi, and launches `earqd.app`. The skill's instructions are built into the CLI (`earq skill`), so updating earq updates them; nothing else to reinstall.
 
 3. Open your AI coding agent (**Claude Code**, **Codex**, **Cursor**, **pi**, etc.) and say *"set up my headphones with earq"*.
 
@@ -42,7 +42,7 @@ See [Usage guide](docs/usage.md) for daily listening and [Building & signing](do
 ## Menubar & CLI
 
 - **Menubar (`earqd.app`):** Pick your **Headphone** (unlimited headphones, each remembering its own A/B slots), switch **Preset A / Preset B / Off / Detach**, assign **Slot A / B** and **Output**, arm tones for the current route, and inspect live rate/status/config.
-- **CLI (`earq`):** JSON-first commands for the agent (`version`, `status`, `doctor`, `devices`, `headphone`, `use`, `slots`, `config`, `profile`, `autoeq`, `tone`, `train`, `listener`).
+- **CLI (`earq`):** JSON-first and self-describing: `earq help` lists every command, option and default as JSON; `earq <command> --help` explains one. Agents explore it instead of relying on docs.
 
 ## Docs
 
@@ -51,4 +51,4 @@ See [Usage guide](docs/usage.md) for daily listening and [Building & signing](do
 - [Architecture](docs/architecture.md) — Core Audio tap lifecycle, C11 RT boundary, IPC, invariants.
 - [DSP & tradeoffs](docs/dsp.md) — TPT-SVF, IIR vs. FIR taps, Nyquist cramping, 44.1 vs. 96 kHz, headroom.
 - [Full spec](docs/specs/earq.md) — complete feature inventory and contracts.
-- [Setup skill](skills/earq-setup/SKILL.md) — 4-step guided tuning skill for your agent.
+- [Setup skill](skills/earq-setup/SKILL.md) — the guided tuning workflow, also served by `earq skill`.

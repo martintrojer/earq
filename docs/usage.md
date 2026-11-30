@@ -12,7 +12,7 @@ Every ear is different, so earq personalizes twice: it finds **your** EQ for eac
    ```bash
    bash /Volumes/earq*/install.sh
    ```
-   This clears the macOS quarantine flag (ad-hoc signed release), links `/usr/local/bin/earq`, installs `earq-setup/SKILL.md` into `~/.agents/skills/` and `~/.claude/skills/`, initializes the profiles git repo, and launches `earqd.app`. *(Prefer building from source or keeping TCC grants across upgrades? See [Building & signing](building.md).)*
+   This clears the macOS quarantine flag (ad-hoc signed release), links `/usr/local/bin/earq`, installs the `earq-setup` skill into `~/.agents/skills/` and `~/.claude/skills/` (a small stub that runs `earq skill`, so it stays current with the app), initializes the profiles git repo, and launches `earqd.app`. *(Prefer building from source or keeping TCC grants across upgrades? See [Building & signing](building.md).)*
 2. **Set your DAC sample rate:** Open **Audio MIDI Setup**, pick your USB DAC, and set it to **96 kHz** (see [DSP design & tradeoffs](dsp.md) for why 96 kHz is the recommended default).
 3. **Launch `earqd.app`** — it appears in the macOS menubar with no dock icon.
 4. **Pick your output DAC:** Open the menubar → **Output** → select your USB DAC. `earq` requires an explicit output device so headphone EQ never silently applies to laptop speakers or AirPods.
@@ -40,7 +40,7 @@ Every ear is different, so earq personalizes twice: it finds **your** EQ for eac
 
 ## 3. Tuning a pair of headphones with your agent
 
-Make sure `earqd.app` is running and `SKILL.md` is installed (Step 1 above). Open your coding agent (**Claude Code**, **Codex**, **Cursor**, **pi**, etc.), put on your headphones, and say:
+Make sure `earqd.app` is running and the skill is installed (Step 1 above; `earq skill install` does it any time). Open your coding agent (**Claude Code**, **Codex**, **Cursor**, **pi**, etc.), put on your headphones, and say:
 
 > *"Set up my headphones with earq."*
 

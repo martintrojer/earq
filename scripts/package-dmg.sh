@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package build/earqd.app, build/earq, and skills/earq-setup/SKILL.md into a macOS .dmg.
+# Package build/earqd.app (with the bundled earq CLI and built-in skill), earq, and install.sh into a .dmg.
 # Usage: scripts/package-dmg.sh [version]   (default: 0.1.0)
 set -euo pipefail
 
@@ -14,12 +14,11 @@ fi
 STAGE="build/dmg-stage"
 DMG="build/earq-${VERSION}-macos-${ARCH}.dmg"
 rm -rf "$STAGE" "$DMG"
-mkdir -p "$STAGE/skill"
+mkdir -p "$STAGE"
 
 cp -R build/earqd.app "$STAGE/earqd.app"
 ln -s /Applications "$STAGE/Applications"
 cp build/earq "$STAGE/earq"
-cp skills/earq-setup/SKILL.md "$STAGE/skill/SKILL.md"
 cp scripts/install-from-dmg.sh "$STAGE/install.sh"
 chmod +x "$STAGE/install.sh"
 

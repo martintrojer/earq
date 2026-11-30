@@ -28,13 +28,9 @@ else
   sudo ln -sf "$APP/Contents/MacOS/earq" /usr/local/bin/earq
 fi
 
-if [ -f "$DMG_DIR/skill/SKILL.md" ]; then
-  echo "Installing earq-setup agent skill..."
-  for dir in "$HOME/.agents/skills/earq-setup" "$HOME/.claude/skills/earq-setup"; do
-    mkdir -p "$dir"
-    cp "$DMG_DIR/skill/SKILL.md" "$dir/SKILL.md"
-  done
-fi
+echo "Installing the earq-setup agent skill..."
+# A small stub that defers to `earq skill`, so app updates update the instructions too.
+"$APP/Contents/MacOS/earq" skill install >/dev/null
 
 PROFILES="$HOME/Library/Application Support/earq/profiles"
 mkdir -p "$PROFILES"

@@ -5,7 +5,7 @@
 Download `earq-<version>-macos-arm64.dmg` from [GitHub Releases](../../releases). Each DMG contains:
 - `earqd.app` (menubar daemon + bundled `earq` CLI)
 - `install.sh` (one-line setup helper)
-- `skill/SKILL.md` (the `earq-setup` guided setup skill)
+- the `earq-setup` agent skill, built into the CLI (`earq skill`; `earq skill install` writes the stub)
 
 Install:
 
@@ -16,7 +16,7 @@ Install:
 bash /Volumes/earq*/install.sh
 ```
 
-*(This runs `xattr -dr com.apple.quarantine /Applications/earqd.app`, symlinks `/usr/local/bin/earq`, installs `SKILL.md` to `~/.agents/skills/earq-setup/` and `~/.claude/skills/earq-setup/`, initializes `~/Library/Application Support/earq/profiles` as a git repo, and opens `earqd.app`.)*
+*(This runs `xattr -dr com.apple.quarantine /Applications/earqd.app`, symlinks `/usr/local/bin/earq`, runs `earq skill install` (a stub in `~/.agents/skills/earq-setup/` and `~/.claude/skills/earq-setup/` that defers to `earq skill`), initializes `~/Library/Application Support/earq/profiles` as a git repo, and opens `earqd.app`.)*
 
 > **Note on ad-hoc signed releases:** Because prebuilt DMGs are ad-hoc signed, upgrading to a new release changes the binary's hash and may require re-toggling `earqd` in *System Settings → Privacy & Security → Screen & System Audio Recording*. If you rebuild or upgrade frequently, see the optional self-signed certificate section below.
 

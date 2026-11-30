@@ -175,33 +175,9 @@ Commit: `"step 4: preference"`.
 
 ## CLI reference
 
-```text
-earq version
-earq status
-earq doctor
-earq devices
-earq headphone [<name>]
-earq use a | b | off | detach
-earq slots [--a <profile>] [--b <profile>]
-earq config [<key> [<value>]]
-earq profile list [--headphone <h>]
-earq profile show <name>
-earq profile apply <name> <json-or-stdin> [--headphone <h>] [--if-rev <rev>] [--unlock]
-earq profile export <name> [--raw] [--allow-lossy]
-earq profile curve <name> [--at 60,200,1k,3k,8k,16k]
-earq profile hints <name> [--min-q 2] [--max 4] [--from 800] [--to 16k]
-earq autoeq search <query>
-earq autoeq import <name-or-file-or-url> --name <profile> [--headphone <h>] [--measurer <m>] [--up-to <hz>] [--overwrite]
-earq tone sweep --from <hz> --to <hz> [--on a|b|off] [--signal pink-third|pink-sixth|pink-oct|sine|warble|pink] [--pulse] [--loops N] [--channel both|left|right] [--level <dbfs>] [--hold-silence] [--wait]
-earq tone audition [--at <hz>] [--band <json>] [--vs <json>] [--order ab|ba|abab] [--on a|b|off] [--signal pink-third|pink-sixth|pink-oct|sine|warble] [--pulse] [--channel both|left|right|alt-lr] [--width <oct>] [--level <dbfs>] [--hold-silence] [--wait]
-earq tone stop        # also the Esc hotkey while a sweep plays; returns stopped_at
-earq train windows [<profile>]
-earq train next
-earq train trial [<profile>] [--kind peak|dip|none] [--gain <db>] [--q <q>] [--signal <s>] [--pulse] [--speed <oct/s>] [--window <n>] [--wait]
-earq train answer <run_id> peak|dip|none
-earq train result <run_id>
-earq listener [show] | apply | reset --yes
-earq tone status
-```
+The CLI describes itself; do not rely on a remembered list:
+- `earq help` prints every command with its arguments, options (types, choices, defaults) and whether it needs `earqd`, as JSON.
+- `earq help <group>` (e.g. `earq help tone`) or `earq <command> --help` (e.g. `earq tone sweep --help`) narrows it down.
+- `earq skill` prints these instructions for the installed version.
 
 Notes: `--hold-silence` keeps Music muted after a burst until `earq tone stop`. Re-importing over an existing profile needs `--overwrite` (refused if locked); editing a locked profile needs `--unlock`.

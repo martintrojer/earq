@@ -89,15 +89,6 @@ private func render(_ v: JSONValue) -> String {
     return String(decoding: (try? e.encode(v)) ?? Data("{}".utf8), as: UTF8.self) + "\n"
 }
 
-private let usageText = """
-    earq version | status | doctor | devices | headphone [name] | use a|b|off|detach | slots [--a P] [--b P] | config [key [value]]
-    earq profile list [--headphone H]|show <n>|apply <n> [json|-] [--headphone H] [--if-rev R] [--unlock]|export <n> [--raw] [--allow-lossy]|curve <n> [--at ..]|hints <n> [--min-q Q] [--max N] [--from HZ] [--to HZ]
-    earq autoeq search <q> | import <name|file|url> --name P [--headphone H] [--measurer M] [--up-to HZ] [--overwrite]
-    earq train windows|next [profile] | trial [profile] [--kind peak|dip|none] [--gain DB] [--q Q] [--signal S] [--pulse] [--speed OPS] [--window N] [--wait] | answer <run> peak|dip|none | result <run>
-    earq listener [show] | apply | reset --yes
-    earq tone sweep|audition [--signal pink-third|pink-sixth|pink-oct|sine|warble|pink] [--pulse] [--loops N] | stop | status
-    """
-
 public func runCLI(_ argv: [String], env: CLIEnv = CLIEnv()) -> CLIResult {
     do {
         let v = try dispatch(argv, env)
@@ -115,8 +106,19 @@ public func runCLI(_ argv: [String], env: CLIEnv = CLIEnv()) -> CLIResult {
 }
 
 private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
-    guard let cmd = argv.first else { throw EarqError("usage", "missing command\n" + usageText) }
-    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+    guard let cmd = argv.first else { return try Commands.help([]) }
+    if cmd == "--version" || cmd == "-V" { return try dispatch(["version"], env) }
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        return try Commands.help(Array(argv.dropFirst()).filter { !$0.hasPrefix("-") })
+    }
+    // `earq <command...> --help` describes that command (or group) instead of running it.
+    if argv.contains("--help") || argv.contains("-h") {
+        let words = Array(argv.prefix { !$0.hasPrefix("-") })
+        if let s = Commands.match(words) { return Commands.json(s) }
+        return try Commands.help(Array(words.prefix(1)))
+    }
+    if cmd == "version" {
+        _ = try Commands.args(["version"], Array(argv.dropFirst()))
         let daemon: JSONValue
         if case .object(let o)? = try? IPCClient(socketPath: env.paths.socketURL.path).call("ping", timeout: 2),
             let v = o["version"]
@@ -127,17 +129,21 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
         }
         return .object(["version": .string(EarqVersion.current), "cli": .string(EarqVersion.current), "daemon": daemon])
     }
-    if cmd == "--help" || cmd == "help" || cmd == "-h" {
-        return .object(["usage": .array(usageText.split(separator: "\n").map { .string(String($0)) })])
-    }
+    if cmd == "skill" { return try skillCmd(Array(argv.dropFirst()), env) }
     let rest = Array(argv.dropFirst())
     let client = IPCClient(socketPath: env.paths.socketURL.path)
     switch cmd {
-    case "status": return try client.call("status")
-    case "devices": return try client.call("devices")
-    case "doctor": return try doctor(env, client)
+    case "status":
+        _ = try Commands.args(["status"], rest)
+        return try client.call("status")
+    case "devices":
+        _ = try Commands.args(["devices"], rest)
+        return try client.call("devices")
+    case "doctor":
+        _ = try Commands.args(["doctor"], rest)
+        return try doctor(env, client)
     case "headphone":
-        let a = try Args(rest, maxPos: 1)
+        let a = try Commands.args(["headphone"], rest)
         if let h = a.pos.first {
             return try client.call("headphone", ["name": .string(h)])
         }
@@ -151,20 +157,16 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
             ])
         }
     case "use":
-        let a = try Args(rest, maxPos: 1)
-        guard a.pos.count == 1, ["a", "b", "off", "detach"].contains(a.pos[0]) else {
-            throw EarqError("usage", "use a|b|off|detach")
-        }
+        let a = try Commands.args(["use"], rest)
         return try client.call("use", ["state": .string(a.pos[0] == "detach" ? "detached" : a.pos[0])])
     case "slots":
-        let a = try Args(rest, opts: ["a", "b"])
+        let a = try Commands.args(["slots"], rest)
         var p: [String: JSONValue] = [:]
         if let x = a.opts["a"] { p["a"] = .string(x) }
         if let x = a.opts["b"] { p["b"] = .string(x) }
         return try client.call("slots", p)
     case "config":
-        let a = try Args(rest, maxPos: 2)
-        guard a.pos.count <= 2 else { throw EarqError("usage", "config [<key> [<value>]]") }
+        let a = try Commands.args(["config"], rest)
         var p: [String: JSONValue] = [:]
         if a.pos.count >= 1 { p["key"] = .string(a.pos[0]) }
         if a.pos.count == 2 {
@@ -176,7 +178,7 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
     case "tone": return try toneCmd(rest, client)
     case "train": return try trainCmd(rest, env, client)
     case "listener": return try listenerCmd(rest, env, client)
-    default: throw EarqError("usage", "unknown command \(cmd)\n" + usageText)
+    default: throw EarqError("usage", "unknown command \(cmd); run `earq help`")
     }
 }
 
@@ -188,17 +190,8 @@ private func store(_ env: CLIEnv) throws -> (ProfileStore, Config) {
 // MARK: profile
 
 private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
-    guard let sub = argv.first else { throw EarqError("usage", "profile list|show|apply|export|curve|hints") }
-    let a: Args
-    switch sub {
-    case "list": a = try Args(Array(argv.dropFirst()), opts: ["headphone"])
-    case "show": a = try Args(Array(argv.dropFirst()), maxPos: 1)
-    case "apply": a = try Args(Array(argv.dropFirst()), opts: ["if-rev", "headphone"], flags: ["unlock"], maxPos: 2)
-    case "export": a = try Args(Array(argv.dropFirst()), flags: ["raw", "allow-lossy", "flatten"], maxPos: 1)
-    case "curve": a = try Args(Array(argv.dropFirst()), opts: ["at"], maxPos: 1)
-    case "hints": a = try Args(Array(argv.dropFirst()), opts: ["min-q", "max", "from", "to"], maxPos: 1)
-    default: throw EarqError("usage", "unknown profile subcommand \(sub)")
-    }
+    guard let sub = argv.first else { throw EarqError("usage", "profile needs a subcommand; run `earq help profile`") }
+    let a = try Commands.args(["profile", sub], Array(argv.dropFirst()))
     let (st, cfg) = try store(env)
     func name(forWrite: Bool = false) throws -> String {
         guard let raw = a.pos.first else { throw EarqError("usage", "profile \(sub) <name>") }
@@ -323,15 +316,8 @@ struct RawOutput: Error { var text: String }
 // MARK: autoeq
 
 private func autoeqCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
-    guard let sub = argv.first else { throw EarqError("usage", "autoeq search|import") }
-    let a: Args
-    switch sub {
-    case "search": a = try Args(Array(argv.dropFirst()), opts: ["measurer"], maxPos: 64)
-    case "import":
-        a = try Args(
-            Array(argv.dropFirst()), opts: ["name", "headphone", "measurer", "up-to"], flags: ["overwrite"], maxPos: 1)
-    default: throw EarqError("usage", "unknown autoeq subcommand \(sub)")
-    }
+    guard let sub = argv.first else { throw EarqError("usage", "autoeq needs a subcommand; run `earq help autoeq`") }
+    let a = try Commands.args(["autoeq", sub], Array(argv.dropFirst()))
     let (st, cfg) = try store(env)
     let src = AutoEq.Source(base: cfg.autoeq.source, cacheDir: env.paths.cacheDir(cfg), download: env.download)
     switch sub {
@@ -391,13 +377,72 @@ private func autoeqCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
     }
 }
 
+// MARK: skill (built into the CLI so it always matches this version)
+
+/// The `description:` line of the built-in skill's frontmatter.
+func skillDescription() -> String {
+    SkillText.setup.split(separator: "\n").first { $0.hasPrefix("description:") }
+        .map { String($0.dropFirst("description:".count)).trimmingCharacters(in: .whitespaces) }
+        ?? "earq headphone EQ setup"
+}
+
+/// Stub installed into agent skill folders. It never changes between versions: it defers to `earq skill`.
+func skillStub() -> String {
+    """
+    ---
+    name: earq-setup
+    description: \(skillDescription())
+    ---
+
+    # earq setup
+
+    The full instructions are built into the earq CLI, so they always match the installed version.
+
+    1. Run `earq skill` and follow the instructions it prints exactly.
+    2. Run `earq help` for every command and option as JSON (`earq <command> --help` for one).
+
+    If `earq` is not found, the earq app is not installed: ask the user to install earq
+    (https://github.com/martintrojer/earq) and run its `install.sh`.
+
+    """
+}
+
+private func skillCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
+    if argv.first == "install" {
+        let a = try Commands.args(["skill", "install"], Array(argv.dropFirst()))
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let dirs =
+            a.opts["dir"].map { [URL(fileURLWithPath: EarqPaths.expand($0))] }
+            ?? [home.appendingPathComponent(".agents/skills"), home.appendingPathComponent(".claude/skills")]
+        var written: [JSONValue] = []
+        for d in dirs {
+            let dir = d.appendingPathComponent("earq-setup")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent("SKILL.md")
+            try Data(skillStub().utf8).write(to: file, options: .atomic)
+            written.append(.string(file.path))
+        }
+        return .object([
+            "installed": .array(written),
+            "note": .string("the stub defers to `earq skill`, so updating earq updates the instructions"),
+        ])
+    }
+    let a = try Commands.args(["skill"], argv)
+    if a.flags.contains("json") {
+        return .object([
+            "name": .string("earq-setup"), "version": .string(EarqVersion.current), "text": .string(SkillText.setup),
+        ])
+    }
+    throw RawOutput(text: SkillText.setup)
+}
+
 // MARK: training ("EQ school") and the listener profile
 
 private let trainingStimuli: [(signal: String, pulse: Bool)] =
     [("pink-third", false), ("pink-oct", false), ("warble", false), ("pink-third", true)]
 
 private func trainingProfile(_ a: Args, _ st: ProfileStore, _ cfg: Config) throws -> Profile {
-    guard let raw = a.pos.dropFirst().first ?? cfg.slots.a else {
+    guard let raw = a.pos.first ?? cfg.slots.a else {
         throw EarqError("usage", "name a profile (or assign slot A): earq train <sub> <headphone>/<profile>")
     }
     return try st.load(st.resolve(raw, activeHeadphone: cfg.headphone))
@@ -428,18 +473,8 @@ private func findTrial(_ env: CLIEnv, _ runId: String) throws -> Trial {
 }
 
 private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
-    guard let sub = argv.first else { throw EarqError("usage", "train windows|next|trial|answer|result") }
-    let a: Args
-    switch sub {
-    case "windows", "next": a = try Args(argv, maxPos: 2)
-    case "trial":
-        a = try Args(
-            argv, opts: ["kind", "gain", "q", "signal", "speed", "window", "fc", "seed"],
-            flags: ["pulse", "wait"], maxPos: 2)
-    case "answer": a = try Args(argv, maxPos: 3)
-    case "result": a = try Args(argv, maxPos: 2)
-    default: throw EarqError("usage", "unknown train subcommand \(sub)")
-    }
+    guard let sub = argv.first else { throw EarqError("usage", "train needs a subcommand; run `earq help train`") }
+    let a = try Commands.args(["train", sub], Array(argv.dropFirst()))
     let (st, cfg) = try store(env)
     let listener = ListenerStore(url: env.paths.listenerURL)
     switch sub {
@@ -522,25 +557,21 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             "note": .string("blind trial: fault position hidden; the user presses Esc when they hear it"),
         ])
     case "answer":
-        guard a.pos.count == 3, ["peak", "dip", "none"].contains(a.pos[2]) else {
-            throw EarqError("usage", "train answer <run_id> peak|dip|none")
-        }
-        let id = a.pos[1]
+        let id = a.pos[0]
         _ = try findTrial(env, id)
         try listener.update { l in
-            if let i = l.trials.lastIndex(where: { $0.runId == id }) { l.trials[i].answer = a.pos[2] }
+            if let i = l.trials.lastIndex(where: { $0.runId == id }) { l.trials[i].answer = a.pos[1] }
         }
         return reveal(try findTrial(env, id))
     case "result":
-        guard a.pos.count == 2 else { throw EarqError("usage", "train result <run_id>") }
-        return reveal(try findTrial(env, a.pos[1]))
+        return reveal(try findTrial(env, a.pos[0]))
     default: throw EarqError("usage", "unknown train subcommand \(sub)")
     }
 }
 
 private func listenerCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
     let sub = argv.first ?? "show"
-    let a = try Args(Array(argv.dropFirst()), flags: ["yes"])
+    _ = try Commands.args(["listener", sub], Array(argv.dropFirst()))
     let store = ListenerStore(url: env.paths.listenerURL)
     let cfg = try env.paths.loadConfig()
     switch sub {
@@ -566,9 +597,6 @@ private func listenerCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) t
                 ? .string("not enough training yet (needs 3+ hits for reaction time, 3+ trials per stimulus)") : .null,
         ])
     case "reset":
-        guard a.flags.contains("yes") else {
-            throw EarqError("usage", "listener reset --yes (deletes all training history)")
-        }
         try store.update { $0 = ListenerProfile() }
         return .object(["reset": .bool(true)])
     default: throw EarqError("usage", "listener show|apply|reset --yes")
@@ -591,21 +619,8 @@ struct SeededRNG: RandomNumberGenerator {
 // MARK: tone
 
 private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue {
-    guard let sub = argv.first else { throw EarqError("usage", "tone sweep|audition|stop|status") }
-    let a: Args
-    let rest = Array(argv.dropFirst())
-    switch sub {
-    case "sweep":
-        a = try Args(
-            rest, opts: ["from", "to", "on", "signal", "channel", "level", "loops"],
-            flags: ["hold-silence", "wait", "pulse"])
-    case "audition":
-        a = try Args(
-            rest, opts: ["at", "band", "vs", "order", "on", "signal", "channel", "width", "level"],
-            flags: ["hold-silence", "wait", "pulse"])
-    case "stop", "status": a = try Args(rest)
-    default: throw EarqError("usage", "unknown tone subcommand \(sub)")
-    }
+    guard let sub = argv.first else { throw EarqError("usage", "tone needs a subcommand; run `earq help tone`") }
+    let a = try Commands.args(["tone", sub], Array(argv.dropFirst()))
     func common(_ p: inout [String: JSONValue], signals: [String], channels: [String]) throws {
         if let x = try a.choice("on", ["a", "b", "off"]) { p["on"] = .string(x) }
         if let x = try a.choice("signal", signals) { p["signal"] = .string(x) }

@@ -328,10 +328,74 @@ func makeClone() throws -> URL {
     #expect(r.exit == 1 && r.obj["error"] as? String == "profile_not_found" && r.obj["message"] != nil)
     r = cli(["bogus"], dir)
     #expect(r.exit == 2 && r.obj["error"] as? String == "usage")
-    r = cli([], dir)
-    #expect(r.exit == 2)
+    r = cli([], dir)  // bare `earq` lists commands
+    #expect(r.exit == 0 && r.obj["commands"] != nil)
     r = cli(["--help"], dir)
-    #expect(r.exit == 0 && r.obj["usage"] != nil)
+    #expect(r.exit == 0 && (r.obj["commands"] as? [[String: Any]])?.count == Commands.all.count)
+}
+
+// MARK: self-describing CLI
+
+@Test func everyCommandRoutesThroughTheSpecTable() throws {
+    let dir = tmpDir()
+    for spec in Commands.all where spec.path != ["help"] {
+        // an unknown option is rejected by the table-driven parser for every command
+        let r = cli(spec.path + ["--definitely-not-an-option"], dir)
+        #expect(
+            r.exit == 2 && (r.obj["message"] as? String)?.contains("unknown option") == true,
+            "\(spec.path.joined(separator: " ")) does not parse through Commands")
+        // and --help describes exactly that command
+        let h = cli(spec.path + ["--help"], dir)
+        #expect(h.exit == 0 && h.obj["command"] as? String == spec.path.joined(separator: " "))
+    }
+}
+
+@Test func everySpecOptionIsAcceptedByTheParser() throws {
+    for spec in Commands.all {
+        for o in spec.options {
+            let argv = o.kind == .flag ? ["--\(o.name)"] : ["--\(o.name)", "1"]
+            do { _ = try Args(argv, opts: spec.optionNames, flags: spec.flagNames, maxPos: spec.maxPositional) } catch {
+                Issue.record("\(spec.path) rejects its own option --\(o.name): \(error)")
+            }
+        }
+    }
+}
+
+@Test func helpIsExplorableByGroupAndCommand() throws {
+    let dir = tmpDir()
+    let all = cli(["help"], dir)
+    let names = (all.obj["commands"] as? [[String: Any]] ?? []).compactMap { $0["command"] as? String }
+    #expect(names.contains("tone sweep") && names.contains("train trial") && names.contains("skill install"))
+    let tone = cli(["help", "tone"], dir)
+    #expect((tone.obj["commands"] as? [[String: Any]])?.count == 4)
+    let sweep = cli(["tone", "sweep", "--help"], dir)
+    let opts = (sweep.obj["options"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+    #expect(opts.contains("--from") && opts.contains("--loops") && sweep.obj["needs_daemon"] as? Bool == true)
+    #expect((sweep.obj["usage"] as? String)?.hasPrefix("earq tone sweep --from <hz> --to <hz>") == true)
+    #expect(cli(["help", "nope"], dir).exit == 2)
+    // missing required pieces are usage errors that point at --help
+    let miss = cli(["tone", "sweep"], dir)
+    #expect(miss.exit == 2 && (miss.obj["message"] as? String)?.contains("--help") == true)
+    #expect(cli(["use", "sideways"], dir).exit == 2)
+}
+
+@Test func skillIsBuiltInAndMatchesTheRepoFile() throws {
+    let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("skills/earq-setup/SKILL.md")
+    let file = try String(contentsOf: repo, encoding: .utf8)
+    #expect(
+        SkillText.setup + "\n" == file || SkillText.setup == file,
+        "SkillText.swift is stale: run scripts/embed-skill.sh")
+    let dir = tmpDir()
+    let r = runCLI(["skill"], env: CLIEnv(paths: EarqPaths(supportDir: dir)))
+    #expect(r.exit == 0 && r.stdout == SkillText.setup)
+    #expect(cli(["skill", "--json"], dir).obj["text"] as? String == SkillText.setup)
+    let target = tmpDir()
+    let inst = cli(["skill", "install", "--dir", target.path], dir)
+    #expect(inst.exit == 0)
+    let stub = try String(contentsOf: target.appendingPathComponent("earq-setup/SKILL.md"), encoding: .utf8)
+    #expect(stub.contains("name: earq-setup") && stub.contains("Run `earq skill`") && stub.contains("description:"))
+    #expect(!stub.contains(EarqVersion.current))  // the stub never needs reinstalling
 }
 
 @Test func daemonBoundCommandsFailFast() throws {
