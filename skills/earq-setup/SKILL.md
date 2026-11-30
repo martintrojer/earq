@@ -13,7 +13,7 @@ You run the `earq` CLI (JSON-first). The user never types commands; they listen 
 - Keep messages short. Ask **one question at a time**; the user is listening.
 - Never raise the tone level unless asked. Tone starts at `-45 dBFS` (`sweep.level_dbfs`). Music's volume slider does **not** attenuate the tone generator; adjust the hardware amp or `sweep.level_dbfs` instead. The `-20 dBFS` post-DSP ceiling is local-only and not agent-writable.
 - Fatigue hygiene: short chunks, silence between bursts, music resets between chunks, stop once the top 2-4 anomalies are fixed.
-- After every step, commit the profiles repo (`git -C <profiles.dir> add -A && git commit -m "<msg>"`; `profiles.dir` defaults to `~/Library/Application Support/earq/profiles`) so the user can revert to any stage.
+- After every step, commit the profiles repo, scoping **both** git commands to it and quoting the path (it contains spaces): `P="$(earq config profiles.dir)"; git -C "$P" add -A && git -C "$P" commit -m "<msg>"` (`profiles.dir` defaults to `~/Library/Application Support/earq/profiles`; use the actual value from the JSON) so the user can revert to any stage.
 - Propose preference changes; never apply them silently.
 - Profile edits: `earq profile show <name>` first, then `earq profile apply <name> <json> --if-rev <rev>`. Profile history, copy, rename, delete use `git` in `profiles.dir`.
 
@@ -31,7 +31,7 @@ You run the `earq` CLI (JSON-first). The user never types commands; they listen 
 ## Step 1: bass from the measurement
 
 - Low frequencies are consistent head to head with a good seal, so follow the measurement. Remind them fit and seal matter.
-- Have them play familiar music. Check with `earq profile curve <name>`.
+- Have them play familiar music (pause it before any later tone). Check with `earq profile curve <name>`.
 - If there is a big tuning problem elsewhere (large mid-range or treble hump), fix it **first** with `earq profile apply`; it makes Step 2 harder to judge.
 - Commit: `"step 1: bass from measurement"`.
 
@@ -47,9 +47,9 @@ earq tone sweep --from 3200 --to 11500 --signal pink-third --on a    # ~15 s: pr
 earq tone sweep --from 8500 --to 16000 --signal pink-third --on a    # ~8 s: air; only mark piercing zing
 ```
 
-Add `--wait` to block, or poll `earq tone status`. Between chunks the user plays **15-30 s of familiar music** to reset auditory adaptation and sanity-check. (`earq tone mark peak|dip` can drop a mark if hotkeys fail.)
+Add `--wait` to block, or poll `earq tone status`. Music is gated only while a tone runs, so ask the user to **pause Music before each scan, triage and audition**. Optionally add `--hold-silence` to keep Music muted after a burst until `earq tone stop`. Between chunks, run `earq tone stop` (releases hold-silence) and have the user play **15-30 s of familiar music** to reset auditory adaptation and sanity-check; then pause it (or re-use `--hold-silence`) before the next chunk. (`earq tone mark peak|dip` can drop a mark if hotkeys fail.)
 
-**Triage in silence.** `earq tone status` lists labeled marks with run IDs. Target only the **top 2-4** biggest. Replay an ambiguous one with a 2.5 s locate burst:
+**Triage in silence** (Music paused, or muted via `--hold-silence` on the scans). `earq tone status` lists labeled marks with run IDs. Target only the **top 2-4** biggest. Replay an ambiguous one with a 2.5 s locate burst:
 `earq tone audition --at <hz>`
 
 **Audition** each mark: single ~5.5 s burst, OFF-vs-ON, then silence. Defaults for a candidate: peak -3 dB Q 4, dip +3 dB Q 4.
@@ -77,10 +77,11 @@ Commit: `"step 2: treble personalised"`.
 - Apply small tilt steps via `earq profile apply` with `tilt.db` of **±1-2 dB** total swing (`+` brighter, `-` warmer, pivot 1 kHz). Try with and without `"exclude_mid": true` (bass and treble tilt, mid flat).
 - A/B with `earq use a` / `earq use b`.
 - Commit: `"step 3: tilt"`.
+- Then refresh the baseline: materialize the **committed Step 3 profile** as `<name>-prev.json` (overwrite the Step 2 snapshot) and keep `earq slots --b <name>-prev`, so Step 4 compares only preference edits, not tilt.
 
 ## Step 4: preference tuning
 
-Offer this menu; start small, tune by ear, apply via `earq profile apply`. Compare with the previous step using slots A and B (`earq slots`, `earq use`).
+Offer this menu; start small, tune by ear, apply via `earq profile apply`. Before editing A, confirm slot B holds the committed Step 3 profile (see Step 3), then compare A vs B (`earq slots`, `earq use`).
 
 | Wish | Starting filter |
 | --- | --- |
