@@ -20,6 +20,8 @@ cp -R build/earqd.app "$STAGE/earqd.app"
 ln -s /Applications "$STAGE/Applications"
 cp build/earq "$STAGE/earq"
 cp skills/earq-setup/SKILL.md "$STAGE/skill/SKILL.md"
+cp scripts/install-from-dmg.sh "$STAGE/install.sh"
+chmod +x "$STAGE/install.sh"
 
 hdiutil create \
   -volname "earq ${VERSION}" \

@@ -6,14 +6,11 @@
 
 ## 1. First-time setup
 
-1. **Install from the prebuilt DMG** (recommended): download `earq-<version>-macos-arm64.dmg` from GitHub Releases, open it, and drag **`earqd.app`** to **Applications**. Then clear macOS quarantine (ad-hoc signed release), link the bundled CLI, and install the guided setup skill:
+1. **Install from the prebuilt DMG** (recommended): download `earq-<version>-macos-arm64.dmg` from GitHub Releases, double-click it, and drag **`earqd.app`** to **Applications**. Then open the macOS **Terminal** app (`⌘ Space` → type `Terminal` → press Return) and run:
    ```bash
-   xattr -dr com.apple.quarantine /Applications/earqd.app
-   ln -sf /Applications/earqd.app/Contents/MacOS/earq /usr/local/bin/earq
-   mkdir -p ~/.agents/skills/earq-setup
-   cp /Volumes/earq*/skill/SKILL.md ~/.agents/skills/earq-setup/SKILL.md
+   bash /Volumes/earq*/install.sh
    ```
-   *(If your agent reads skills from a different directory—e.g. `~/.claude/skills/earq-setup/SKILL.md`—copy `SKILL.md` there instead. Prefer building from source or keeping TCC grants across upgrades? See [Building & signing](building.md).)*
+   This clears the macOS quarantine flag (ad-hoc signed release), links `/usr/local/bin/earq`, installs `earq-setup/SKILL.md` into `~/.agents/skills/` and `~/.claude/skills/`, initializes the profiles git repo, and launches `earqd.app`. *(Prefer building from source or keeping TCC grants across upgrades? See [Building & signing](building.md).)*
 2. **Set your DAC sample rate:** Open **Audio MIDI Setup**, pick your USB DAC, and set it to **96 kHz** (see [DSP design & tradeoffs](dsp.md) for why 96 kHz is the recommended default).
 3. **Launch `earqd.app`** — it appears in the macOS menubar with no dock icon.
 4. **Pick your output DAC:** Open the menubar → **Output** → select your USB DAC. `earq` requires an explicit output device so headphone EQ never silently applies to laptop speakers or AirPods.
