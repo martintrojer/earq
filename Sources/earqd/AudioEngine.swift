@@ -312,7 +312,7 @@ final class CoreAudioBackend: AudioBackend {
             kAudioAggregateDeviceMainSubDeviceKey: outputUID,  // explicit clock master
             kAudioAggregateDeviceClockDeviceKey: outputUID,
             kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID]],
-            kAudioAggregateDeviceTapAutoStartKey: 0
+            kAudioAggregateDeviceTapAutoStartKey: 0,
         ]
         // A tap that outlived the previous aggregate (route change) goes straight into the composition.
         if let uid = tapUUID {
@@ -336,7 +336,7 @@ final class CoreAudioBackend: AudioBackend {
             (kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),
             (kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput),
             (kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput),
-            (kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal)
+            (kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal),
         ] {
             var a = CA.addr(sel, scope)
             let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in

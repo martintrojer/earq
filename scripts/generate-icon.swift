@@ -37,7 +37,7 @@ func drawEarDSPPulse(ctx: CGContext, rect: CGRect, strokeColor: CGColor, accentC
     let pulse = CGMutablePath()
     let pts: [(CGFloat, CGFloat)] = [
         (0.31, 0.49), (0.40, 0.49), (0.47, 0.68), (0.56, 0.31),
-        (0.65, 0.63), (0.72, 0.43), (0.78, 0.49), (0.89, 0.49)
+        (0.65, 0.63), (0.72, 0.43), (0.78, 0.49), (0.89, 0.49),
     ]
     for (i, pt) in pts.enumerated() {
         if i == 0 { pulse.move(to: p(pt.0, pt.1)) } else { pulse.addLine(to: p(pt.0, pt.1)) }
@@ -71,7 +71,7 @@ func renderIcon(pixels: Int) -> Data {
         colorsSpace: CGColorSpaceCreateDeviceRGB(),
         colors: [
             CGColor(red: 0.14, green: 0.16, blue: 0.21, alpha: 1),
-            CGColor(red: 0.07, green: 0.08, blue: 0.11, alpha: 1)
+            CGColor(red: 0.07, green: 0.08, blue: 0.11, alpha: 1),
         ] as CFArray,
         locations: [0, 1]
     )!
@@ -121,7 +121,7 @@ let sizes: [(String, Int)] = [
     ("icon_256x256.png", 256),
     ("icon_256x256@2x.png", 512),
     ("icon_512x512.png", 512),
-    ("icon_512x512@2x.png", 1024)
+    ("icon_512x512@2x.png", 1024),
 ]
 
 for (name, px) in sizes {

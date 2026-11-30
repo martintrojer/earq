@@ -14,7 +14,7 @@ let package = Package(
     products: [
         .executable(name: "earq", targets: ["earq"]),
         .executable(name: "earqd", targets: ["earqd"]),
-        .library(name: "EarqCore", targets: ["EarqCore"])
+        .library(name: "EarqCore", targets: ["EarqCore"]),
     ],
     targets: [
         .target(
@@ -28,6 +28,6 @@ let package = Package(
         .testTarget(
             name: "EarqCoreTests", dependencies: ["EarqCore"], path: "Tests/EarqCoreTests", swiftSettings: testSettings),
         .testTarget(
-            name: "EarqdTests", dependencies: ["EarqCore"], path: "Tests/EarqdTests", swiftSettings: testSettings)
+            name: "EarqdTests", dependencies: ["EarqCore"], path: "Tests/EarqdTests", swiftSettings: testSettings),
     ]
 )

@@ -336,7 +336,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         guard let a = try? FileManager.default.attributesOfItem(atPath: paths.configURL.path) else { return nil }
         return [
             "\(a[.systemFileNumber] ?? "")", "\(a[.size] ?? "")",
-            "\((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
+            "\((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)",
         ]
     }
 
@@ -995,7 +995,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "channel": .string(chName), "level_dbfs": .number(lvl), "duration_s": .number(dur),
             "loops": .number(Double(loops)), "pulse": .bool(pulse), "octaves_per_second": .number(ops),
             "training": .bool(trial != nil),
-            "hold_silence": .bool(hold), "route": opt(arming.currentRoute)
+            "hold_silence": .bool(hold), "route": opt(arming.currentRoute),
         ])
     }
 
@@ -1106,7 +1106,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "at_hz": .number(center), "order": .string(orderName), "signal": .string(sigName),
             "channel": .string(chName), "width_octaves": .number(width), "level_dbfs": .number(lvl),
             "duration_s": .number(dur), "hold_silence": .bool(hold), "has_band": .bool(a != nil),
-            "has_vs": .bool(b != nil), "route": opt(arming.currentRoute)
+            "has_vs": .bool(b != nil), "route": opt(arming.currentRoute),
         ])
     }
 
@@ -1149,7 +1149,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         notify()
         return .object([
             "stopped": .bool(running), "released_hold": .bool(released), "run_id": opt(id),
-            "stopped_at": point.map { jsonValue($0) } ?? .null
+            "stopped_at": point.map { jsonValue($0) } ?? .null,
         ])
     }
 
@@ -1162,7 +1162,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "stops": .array(marks.map { jsonValue($0) }),
             "armed": .bool(arming.isArmed),
             "route": opt(arming.currentRoute),
-            "route_generation": .number(Double(arming.generation))
+            "route_generation": .number(Double(arming.generation)),
         ]
         let hz = running ? earq_tone_current_hz(engine) : 0
         o["current_hz"] = hz > 0 ? .number(hz) : .null
@@ -1171,7 +1171,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "run_id": .string(t.runId), "kind": .string(t.kind), "signal": .string(t.signal),
                 "channel": .string(t.channel), "from_hz": .number(t.fromHz), "to_hz": .number(t.toHz),
                 "level_dbfs": .number(t.levelDbfs), "duration_s": .number(t.durationS),
-                "elapsed_s": .number(Date().timeIntervalSince(t.started)), "outcome": .string(t.outcome ?? "running")
+                "elapsed_s": .number(Date().timeIntervalSince(t.started)), "outcome": .string(t.outcome ?? "running"),
             ])
         }
         return .object(o)
@@ -1246,7 +1246,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     private func slotJSON(_ i: Int) -> JSONValue {
         let s = slots[i]
         return .object([
-            "name": opt(slotName(i)), "rev": opt(s.profile?.rev), "loaded": .bool(s.chainLoaded), "error": opt(s.error)
+            "name": opt(slotName(i)), "rev": opt(s.profile?.rev), "loaded": .bool(s.chainLoaded), "error": opt(s.error),
         ])
     }
 
@@ -1265,18 +1265,18 @@ final class EarqdDaemon: AudioBackendDelegate {
             "output": .object([
                 "device": opt(config.output.device), "present": .bool(s.outputPresent), "name": opt(s.outputName),
                 "aggregate": .string(s.aggregateReady ? "ready" : s.aggregateError != nil ? "error" : "absent"),
-                "error": opt(s.aggregateError)
+                "error": opt(s.aggregateError),
             ]),
             "input": .object([
                 "source": .string(config.input.source), "tap": .string(tapState(eff)),
                 "processes": .array(s.tapPIDs.map { .number(Double($0)) }),
-                "running_output": .bool(s.sourceRunningOutput), "error": opt(s.tapError)
+                "running_output": .bool(s.sourceRunningOutput), "error": opt(s.tapError),
             ]),
             "io": .object([
                 "running": .bool(s.ioRunning), "sample_rate": .number(engineRate),
                 "format_generation": .number(Double(s.formatGeneration)),
                 "format_error": opt(s.formatError ?? rateError),
-                "stalled": .bool(stalled), "watchdog_timeout_s": .number(options.watchdogTimeout)
+                "stalled": .bool(stalled), "watchdog_timeout_s": .number(options.watchdogTimeout),
             ]),
             "clipping": .object(["clipped": .bool(clipped), "peak_dbfs": opt(pk)]),
             "tone": toneJSON(),
@@ -1289,7 +1289,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "version": .string(Self.version),
             "dsp_version": .string(String(cString: earq_dsp_version())),
             "mode": .object(["headless": .bool(options.headless), "simulated": .bool(options.simulate)]),
-            "support_dir": .string(paths.supportDir.path)
+            "support_dir": .string(paths.supportDir.path),
         ])
     }
 
@@ -1369,7 +1369,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 guard let o = outcomes[runId] else { return nil }
                 return .object([
                     "run_id": .string(runId), "status": .string(o),
-                    "stops": .array(marks.filter { $0.runId == runId }.map { jsonValue($0) })
+                    "stops": .array(marks.filter { $0.runId == runId }.map { jsonValue($0) }),
                 ])
             }) {
                 return r
@@ -1405,16 +1405,16 @@ final class EarqdDaemon: AudioBackendDelegate {
                 backend.outputDevices().map {
                     .object([
                         "uid": .string($0.uid), "name": .string($0.name), "rate": .number($0.rate),
-                        "selected": .bool($0.uid == config.output.device)
+                        "selected": .bool($0.uid == config.output.device),
                     ])
                 }),
             "apps": .array(
                 backend.apps().map {
                     .object([
                         "bundle_id": .string($0.bundleID), "name": .string($0.name), "pid": .number(Double($0.pid)),
-                        "running_output": .bool($0.runningOutput)
+                        "running_output": .bool($0.runningOutput),
                     ])
-                })
+                }),
         ])
     }
 
@@ -1422,7 +1422,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         let (eff, reason) = effective()
         return .object([
             "desired_state": .string(config.state.rawValue), "effective_state": .string(eff.rawValue),
-            "state_reason": opt(reason)
+            "state_reason": opt(reason),
         ])
     }
 
@@ -1454,7 +1454,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "headphone": opt(config.headphone),
                 "headphones": jsonValue(config.headphones),
                 "available": .array(store.listHeadphones().map { .string($0) }),
-                "slots": .object(["a": opt(config.slots.a), "b": opt(config.slots.b)])
+                "slots": .object(["a": opt(config.slots.a), "b": opt(config.slots.b)]),
             ])
         }
         var c = config
@@ -1483,7 +1483,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "headphones": jsonValue(config.headphones),
             "available": .array(store.listHeadphones().map { .string($0) }),
             "slots": .object(["a": opt(config.slots.a), "b": opt(config.slots.b)]),
-            "loaded": .object(["a": slotJSON(0), "b": slotJSON(1)])
+            "loaded": .object(["a": slotJSON(0), "b": slotJSON(1)]),
         ])
     }
 
@@ -1508,7 +1508,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         return .object([
             "headphone": opt(config.headphone),
             "slots": .object(["a": opt(config.slots.a), "b": opt(config.slots.b)]),
-            "loaded": .object(["a": slotJSON(0), "b": slotJSON(1)])
+            "loaded": .object(["a": slotJSON(0), "b": slotJSON(1)]),
         ])
     }
 
@@ -1562,7 +1562,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "active": .bool(active), "name": opt(name), "requested_rev": opt(rev),
             "slots": .array(inSlots.map { .string(Self.letter($0)) }),
             "rev": opt(inSlots.first.flatMap { slots[$0].profile?.rev }),
-            "effective_state": .string(eff.rawValue), "reason": opt(reason)
+            "effective_state": .string(eff.rawValue), "reason": opt(reason),
         ])
     }
 

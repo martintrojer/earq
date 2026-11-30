@@ -18,7 +18,7 @@ final class SimulatedBackend: AudioBackend {
 
     var devices: [Device] = [
         Device(uid: "sim-dac", name: "Simulated USB DAC", rate: 48000, present: true),
-        Device(uid: "sim-speakers", name: "Simulated Speakers", rate: 44100, present: true)
+        Device(uid: "sim-speakers", name: "Simulated Speakers", rate: 44100, present: true),
     ]
     var appList: [App] = [
         App(bundleID: "com.apple.Music", name: "Music", pid: 90001, present: true, runningOutput: false)

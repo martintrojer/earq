@@ -19,7 +19,7 @@ public struct CLIEnv {
         self.appSearchPaths =
             appSearchPaths ?? [
                 "/Applications/earqd.app",
-                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/earqd.app").path
+                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/earqd.app").path,
             ]
     }
 }
@@ -147,7 +147,7 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
                 "headphone": cfg.headphone.map { .string($0) } ?? .null,
                 "headphones": jsonValue(cfg.headphones),
                 "available": .array(st.listHeadphones().map { .string($0) }),
-                "slots": jsonValue(cfg.slots)
+                "slots": jsonValue(cfg.slots),
             ])
         }
     case "use":
@@ -211,7 +211,7 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
             "profiles": .array(try st.list(headphone: a.opts["headphone"]).map { jsonValue($0) }),
             "headphones": .array(st.listHeadphones().map { .string($0) }),
             "active_headphone": cfg.headphone.map { .string($0) } ?? .null,
-            "dir": .string(st.dir.path)
+            "dir": .string(st.dir.path),
         ])
     case "show":
         var p = try st.load(try name()); p.bands.sort { $0.fcHz < $1.fcHz }
@@ -234,7 +234,7 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
             "saved": .bool(true), "name": .string(n), "rev": .string(r.profile.rev),
             "previous_rev": r.previousRev.map { .string($0) } ?? .null, "changed": .bool(r.changed),
             "peak_boost_db": .number(curve.peakBoostDb), "steady_state_preamp_db": .number(curve.steadyStatePreampDb),
-            "warnings": .array(curve.warning.map { [.string($0)] } ?? [])
+            "warnings": .array(curve.warning.map { [.string($0)] } ?? []),
         ]
         if r.changed {
             // Single reload notification; saved != active.
@@ -259,7 +259,7 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
         if a.flags.contains("raw") { throw RawOutput(text: ex.text) }
         return .object([
             "format": .string("autoeq-parametric-eq"), "text": .string(ex.text),
-            "lossy": .array(ex.lossy.map { .string($0) })
+            "lossy": .array(ex.lossy.map { .string($0) }),
         ])
     case "hints":
         let p = try st.load(try name())
@@ -279,18 +279,18 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
                         "q": .number(h.band.q),
                         "from_hz": .number(h.fromHz), "to_hz": .number(h.toHz),
                         "sweep_seconds": .number(log2(h.toHz / h.fromHz) / ops),
-                        "audition_band": jsonValue(h.audition)
+                        "audition_band": jsonValue(h.audition),
                     ])
                 }),
             "skipped": .array(
                 skipped.map {
                     .object([
                         "type": .string($0.type.rawValue), "fc_hz": .number($0.fcHz),
-                        "gain_db": .number($0.gainDb), "q": .number($0.q)
+                        "gain_db": .number($0.gainDb), "q": .number($0.q),
                     ])
                 }),
             "fallback": hs.isEmpty ? .string("no narrow measurement hints: use the default chunks") : .null,
-            "note": .string("hints come from a different head and rig; they say where to look, not what to fix")
+            "note": .string("hints come from a different head and rig; they say where to look, not what to fix"),
         ])
     case "curve":
         let p = try st.load(try name())
@@ -311,7 +311,7 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
             "peak_left_db": .number(c.peakLeft), "peak_right_db": .number(c.peakRight),
             "peak_boost_db": .number(c.peakBoostDb), "steady_state_preamp_db": .number(c.steadyStatePreampDb),
             "reference_rate_hz": .number(EQMath.referenceRate),
-            "warning": c.warning.map { .string($0) } ?? .null
+            "warning": c.warning.map { .string($0) } ?? .null,
         ])
     default: throw EarqError("usage", "unknown profile subcommand \(sub)")
     }
@@ -383,7 +383,7 @@ private func autoeqCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
             "imported": .bool(true), "name": .string(pname), "rev": .string(saved.rev),
             "preamp_db": .number(saved.preampDb), "bands": .number(Double(saved.bands.count)),
             "source": .string(source), "peak_boost_db": .number(c.peakBoostDb),
-            "warnings": .array(c.warning.map { [.string($0)] } ?? [])
+            "warnings": .array(c.warning.map { [.string($0)] } ?? []),
         ]
         if let u = r.upTo { o["up_to"] = u }
         return .object(o)
@@ -409,7 +409,7 @@ private func reveal(_ t: Trial) -> JSONValue {
         "signal": .string(t.signal), "pulse": .bool(t.pulse), "octaves_per_second": .number(t.ops),
         "fc_hz": t.fcHz.map { .number($0) } ?? .null, "stopped": .bool(t.detected),
         "stop_hz": t.stopHz.map { .number($0) } ?? .null, "reaction_ms": t.reactionMs.map { .number($0) } ?? .null,
-        "hit": .bool(t.hit), "answer": t.answer.map { .string($0) } ?? .null
+        "hit": .bool(t.hit), "answer": t.answer.map { .string($0) } ?? .null,
     ]
     o["result"] = .string(
         t.kind == "none"
@@ -451,9 +451,9 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
                 AutoEq.trainingWindows(p).map { w in
                     .object([
                         "from_hz": .number(w.fromHz), "to_hz": .number(w.toHz), "center_hz": .number(w.centerHz),
-                        "max_deviation_db": .number(w.maxDeviationDb)
+                        "max_deviation_db": .number(w.maxDeviationDb),
                     ])
-                })
+                }),
         ])
     case "next":
         let n = ListenerStats.next(try listener.load(), stimuli: trainingStimuli, ops: cfg.sweep.octavesPerSecond)
@@ -463,7 +463,7 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         return .object([
             "kind": .string(n.kind), "gain_db": .number(n.gainDb), "q": .number(n.q),
             "signal": .string(n.signal), "pulse": .bool(n.pulse),
-            "command": .string(argvOut.joined(separator: " "))
+            "command": .string(argvOut.joined(separator: " ")),
         ])
     case "trial":
         let p = try trainingProfile(a, st, cfg)
@@ -493,7 +493,7 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             try a.choice("signal", ["pink-third", "pink-sixth", "pink-oct", "sine", "warble"]) ?? cfg.sweep.signal
         var params: [String: JSONValue] = [
             "from_hz": .number(w.fromHz), "to_hz": .number(w.toHz), "signal": .string(signal),
-            "octaves_per_second": .number(ops), "pulse": .bool(a.flags.contains("pulse")), "on": .string("off")
+            "octaves_per_second": .number(ops), "pulse": .bool(a.flags.contains("pulse")), "on": .string("off"),
         ]
         let (hp, _) = ProfileStore.splitName(p.name)
         var trial: [String: JSONValue] = ["kind": .string(kind), "profile": .string(p.name)]
@@ -507,7 +507,7 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             q = try a.num("q") ?? 4
             guard q >= 0.5, q <= 20 else { throw EarqError("usage", "--q must be within 0.5…20") }
             params["inject"] = .object([
-                "type": .string("peak"), "fc_hz": .number(fc), "gain_db": .number(gain), "q": .number(q)
+                "type": .string("peak"), "fc_hz": .number(fc), "gain_db": .number(gain), "q": .number(q),
             ])
         }
         if a.flags.contains("wait") { params["wait"] = .bool(true) }
@@ -519,7 +519,7 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             "kind": .string(kind), "gain_db": .number(gain), "q": .number(q), "signal": .string(signal),
             "pulse": .bool(a.flags.contains("pulse")), "octaves_per_second": .number(ops),
             "window": .object(["from_hz": .number(w.fromHz), "to_hz": .number(w.toHz)]),
-            "note": .string("blind trial: fault position hidden; the user presses Esc when they hear it")
+            "note": .string("blind trial: fault position hidden; the user presses Esc when they hear it"),
         ])
     case "answer":
         guard a.pos.count == 3, ["peak", "dip", "none"].contains(a.pos[2]) else {
@@ -563,7 +563,7 @@ private func listenerCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) t
         return .object([
             "applied": .object(applied),
             "note": applied.isEmpty
-                ? .string("not enough training yet (needs 3+ hits for reaction time, 3+ trials per stimulus)") : .null
+                ? .string("not enough training yet (needs 3+ hits for reaction time, 3+ trials per stimulus)") : .null,
         ])
     case "reset":
         guard a.flags.contains("yes") else {

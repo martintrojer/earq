@@ -18,7 +18,7 @@ struct HotKeySpec: Equatable {
         "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U, "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X,
         "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "0": kVK_ANSI_0, "1": kVK_ANSI_1, "2": kVK_ANSI_2, "3": kVK_ANSI_3,
         "4": kVK_ANSI_4, "5": kVK_ANSI_5, "6": kVK_ANSI_6, "7": kVK_ANSI_7, "8": kVK_ANSI_8, "9": kVK_ANSI_9,
-        "space": kVK_Space, "escape": kVK_Escape, "esc": kVK_Escape
+        "space": kVK_Space, "escape": kVK_Escape, "esc": kVK_Escape,
     ]
 
     init?(_ s: String) {
@@ -167,7 +167,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let pulse = CGMutablePath()
             let pts: [(CGFloat, CGFloat)] = [
                 (0.30, 0.49), (0.39, 0.49), (0.47, 0.69), (0.56, 0.30),
-                (0.65, 0.63), (0.73, 0.43), (0.79, 0.49), (0.91, 0.49)
+                (0.65, 0.63), (0.73, 0.43), (0.79, 0.49), (0.91, 0.49),
             ]
             for (i, pt) in pts.enumerated() {
                 if i == 0 { pulse.move(to: p(pt.0, pt.1)) } else { pulse.addLine(to: p(pt.0, pt.1)) }
@@ -314,7 +314,8 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func sweepTitle() -> String {
-        let sig = ["pink-third": "pink-1/3", "pink-oct": "pink-1/1"][model.toneSignal ?? ""] ?? (model.toneSignal ?? "")
+        let sig =
+            ["pink-third": "pink-1/3", "pink-oct": "pink-1/1"][model.toneSignal ?? ""] ?? (model.toneSignal ?? "")
         let f = model.toneHz > 0 ? Self.hz(model.toneHz) : "…"
         return "\(model.toneKind == "audition" ? "Audition" : "Sweep"): \(f) (\(sig))"
     }

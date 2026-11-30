@@ -33,7 +33,7 @@ enum Bin {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
         for c in [
-            ".build/debug/earqd", ".build/arm64-apple-macosx/debug/earqd", ".build/x86_64-apple-macosx/debug/earqd"
+            ".build/debug/earqd", ".build/arm64-apple-macosx/debug/earqd", ".build/x86_64-apple-macosx/debug/earqd",
         ] {
             let u = root.appendingPathComponent(c)
             if fm.isExecutableFile(atPath: u.path) { return u }

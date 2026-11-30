@@ -218,7 +218,7 @@ public enum ListenerStats {
             "pulse": s.best.map { .bool($0.pulse) } ?? .null,
             "octaves_per_second": s.best.map { .number($0.ops) } ?? .null,
             "hunt_peaks_from_db": o(s.thresholdDb["peak"]),
-            "hunt_dips_from_db": o(s.thresholdDb["dip"])
+            "hunt_dips_from_db": o(s.thresholdDb["dip"]),
         ])
         return .object([
             "trials": .number(Double(s.trials)),
@@ -231,7 +231,7 @@ public enum ListenerStats {
                         $0.map {
                             .object([
                                 "gain_db": .number($0.gainDb), "trials": .number(Double($0.trials)),
-                                "hits": .number(Double($0.hits))
+                                "hits": .number(Double($0.hits)),
                             ])
                         })
                 }),
@@ -243,11 +243,11 @@ public enum ListenerStats {
                         "ops": .number($0.ops),
                         "trials": .number(Double($0.trials)), "hits": .number(Double($0.hits)),
                         "hit_rate": .number($0.hitRate),
-                        "mean_error_oct": o($0.meanErrorOct)
+                        "mean_error_oct": o($0.meanErrorOct),
                     ])
                 }),
             "best_stimulus": s.best.map { .string($0.key) } ?? .null,
-            "recommendations": rec
+            "recommendations": rec,
         ])
     }
 }

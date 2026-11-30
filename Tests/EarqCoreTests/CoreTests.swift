@@ -25,7 +25,7 @@ func cli(_ args: [String], _ dir: URL, stdin: String = "") -> (obj: [String: Any
     for bad in [
         #"{"sweep":{"level_dbfs":null}}"#, #"{"switch":{"crossfade_ms":null}}"#,
         #"{"input":{"source":null}}"#, #"{"headroom":{"mode":null}}"#, #"{"profiles":{"dir":null}}"#,
-        #"{"autoeq":{"cache_dir":null}}"#, #"{"log":{"level":null}}"#
+        #"{"autoeq":{"cache_dir":null}}"#, #"{"log":{"level":null}}"#,
     ] {
         #expect(throws: (any Error).self) { try JSONDecoder().decode(Config.self, from: Data(bad.utf8)) }
     }
@@ -203,7 +203,7 @@ func cli(_ args: [String], _ dir: URL, stdin: String = "") -> (obj: [String: Any
         #"{"bands":[{"type":"peak","fc_hz":100,"gain_db":1,"q":0}]}"#,
         #"{"bands":[{"type":"wobble","fc_hz":100,"gain_db":1,"q":1}]}"#,
         #"{"bands":[{"id":"x","type":"peak","fc_hz":100,"gain_db":1,"q":1},{"id":"x","type":"peak","fc_hz":100,"gain_db":1,"q":1}]}"#,
-        #"{"name":"other"}"#, "[]", "nope"
+        #"{"name":"other"}"#, "[]", "nope",
     ] {
         #expect(throws: EarqError.self) { try st.apply(name: "v", json: Data(bad.utf8)) }
     }
@@ -240,7 +240,7 @@ func makeClone() throws -> URL {
     try md.write(to: d.appendingPathComponent("INDEX.md"), atomically: true, encoding: .utf8)
     for (path, f) in [
         ("kr0mka/over-ear/HIFIMAN Arya Organic", "arya-organic-kr0mka"),
-        ("kr0mka/over-ear/AUNE AR5000", "aune-ar5000-kr0mka")
+        ("kr0mka/over-ear/AUNE AR5000", "aune-ar5000-kr0mka"),
     ] {
         let dir = d.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -339,7 +339,7 @@ func makeClone() throws -> URL {
     for args in [
         ["status"], ["devices"], ["use", "a"], ["slots", "--a", "x"], ["config"], ["config", "log.level", "debug"],
         ["tone", "stop"], ["tone", "status"],
-        ["tone", "sweep", "--from", "800", "--to", "4.5k"], ["tone", "audition", "--at", "3k"]
+        ["tone", "sweep", "--from", "800", "--to", "4.5k"], ["tone", "audition", "--at", "3k"],
     ] {
         let r = cli(args, dir)
         #expect(r.exit == 1 && r.obj["error"] as? String == "daemon_not_running", "\(args)")
@@ -494,7 +494,7 @@ final class Locked<T>: @unchecked Sendable {
         ["profile", "show", "p", "extra"],
         ["use", "a", "--now"],
         ["tone", "stop", "--wait"],
-        ["tone", "sweep", "--from", "1", "--to", "2", "--wiat"]
+        ["tone", "sweep", "--from", "1", "--to", "2", "--wiat"],
     ] {
         let r = cli(args, dir)
         #expect(r.exit == 2 && r.obj["error"] as? String == "usage", "\(args)")
@@ -552,7 +552,7 @@ final class Locked<T>: @unchecked Sendable {
     for text in [
         "Filter 999999999999999999999: ON PK Fc 1000 Hz Gain 1 dB Q 1",
         "Filter 1: ON PK Fc \(String(repeating: "9", count: 400)) Hz Gain 1 dB Q 1",
-        "Preamp: -\(String(repeating: "9", count: 400)) dB"
+        "Preamp: -\(String(repeating: "9", count: 400)) dB",
     ] {
         do { _ = try AutoEq.parse(text); Issue.record("accepted") } catch let e as EarqError {
             #expect(e.code == "unsupported_directive" && e.message.contains("line 1"))
@@ -644,7 +644,7 @@ final class Locked<T>: @unchecked Sendable {
     }
     let devs: JSONValue = .object([
         "outputs": .array([.object(["uid": .string("DAC-1"), "name": .string("DAC"), "rate": .number(44100)])]),
-        "apps": .array([.object(["bundle_id": .string("com.apple.Music")])])
+        "apps": .array([.object(["bundle_id": .string("com.apple.Music")])]),
     ])
     let fake = tmpDir().appendingPathComponent("earqd.app")
     try FileManager.default.createDirectory(at: fake, withIntermediateDirectories: true)

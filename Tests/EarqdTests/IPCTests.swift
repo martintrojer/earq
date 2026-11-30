@@ -56,7 +56,8 @@ struct IPCTests {
         #expect(d.error("config", ["key": .string("nope.key"), "value": .number(1)]) == "unknown_key")
         #expect(d.error("config", ["key": .string("sweep.signal"), "value": .string("square")]) == "invalid_value")
         #expect(d.error("config", ["key": .string("sweep.stop_hotkey"), "value": .string("ctrl+")]) == "invalid_value")
-        #expect(d.error("config", ["key": .string("switch.crossfade_ms"), "value": .string("fast")]) == "invalid_value")
+        #expect(
+            d.error("config", ["key": .string("switch.crossfade_ms"), "value": .string("fast")]) == "invalid_value")
         #expect(d.error("config", ["key": .string("input.source"), "value": .null]) == "invalid_value")
         // rejected writes leave disk untouched
         #expect(try EarqPaths(supportDir: d.dir).loadConfig().sweep.signal == "pink-third")
@@ -197,7 +198,9 @@ struct IPCTests {
         #expect(w["windows"].array.count == 2)
 
         // hit: fault at 1 kHz in window 0, stop ~0.6 s after passing it
-        let t = run(["train", "trial", "ar5000/main", "--kind", "peak", "--gain", "9", "--speed", "0.2", "--fc", "1000"]
+        let t = run([
+            "train", "trial", "ar5000/main", "--kind", "peak", "--gain", "9", "--speed", "0.2", "--fc", "1000",
+        ]
         )
         let id = try #require(t["run_id"].string)
         #expect(t["status"].string == "running" && t["fc_hz"] == .null)  // position stays hidden
@@ -228,14 +231,14 @@ struct IPCTests {
                 "tone.sweep",
                 [
                     "from_hz": .number(1000), "to_hz": .number(2000),
-                    "trial": .object(["kind": .string("peak")])
+                    "trial": .object(["kind": .string("peak")]),
                 ]) == "usage")
         #expect(
             d.error(
                 "tone.sweep",
                 [
                     "from_hz": .number(1000), "to_hz": .number(2000),
-                    "inject": .object(["fc_hz": .number(5000), "gain_db": .number(9)])
+                    "inject": .object(["fc_hz": .number(5000), "gain_db": .number(9)]),
                 ]) == "usage")
     }
 
@@ -252,7 +255,7 @@ struct IPCTests {
             "tone.audition",
             [
                 "band": .object(["fc_hz": .number(5600), "gain_db": .number(-3), "q": .number(4)]),
-                "vs": .object(["gain_db": .number(-6)]), "order": .string("abab")
+                "vs": .object(["gain_db": .number(-6)]), "order": .string("abab"),
             ])
         #expect(a["status"].string == "running" && a["has_vs"].bool == true)
         #expect(a["duration_s"].number == 4 * 2.5 + 3 * 0.4)

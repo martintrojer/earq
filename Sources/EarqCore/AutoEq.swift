@@ -154,7 +154,7 @@ public enum AutoEq {
             }
             return .object([
                 "from_hz": .number(lo), "to_hz": .number(hi),
-                "max_db": .number(r.max() ?? 0), "min_db": .number(r.min() ?? 0)
+                "max_db": .number(r.max() ?? 0), "min_db": .number(r.min() ?? 0),
             ])
         }
         let report: JSONValue = .object([
@@ -165,7 +165,7 @@ public enum AutoEq {
             "original_preamp_db": parsed.preamp.map { .number($0) } ?? .null,
             "preamp_db": .number(pre),
             "retained_response_above": range(kept, cut, nyq),
-            "dropped_correction_below": range(dropped, min(20, cut / 2), min(cut, nyq))
+            "dropped_correction_below": range(dropped, min(20, cut / 2), min(cut, nyq)),
         ])
         return ImportResult(
             profile: Profile(

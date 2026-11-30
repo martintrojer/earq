@@ -121,7 +121,7 @@ func impulseMatchesRBJMagnitudeAndPhase(_ type: earq_band_type) throws {
     var d = chain(
         [
             band(EARQ_BAND_PEAK, 777.123, 7, 50, EARQ_CH_LEFT),
-            band(EARQ_BAND_PEAK, 777.123, 3, 50)
+            band(EARQ_BAND_PEAK, 777.123, 3, 50),
         ], preamp: -2)
     let frequencies = [0.0, 777.123, 24_000]
     var l = [Double](repeating: 0, count: 3), r = l, peak = 0.0
@@ -153,7 +153,7 @@ func impulseMatchesRBJMagnitudeAndPhase(_ type: earq_band_type) throws {
     for invalid in [
         band(EARQ_BAND_PEAK, 24_000), band(EARQ_BAND_PEAK, .nan),
         band(EARQ_BAND_PEAK, 0), band(EARQ_BAND_PEAK, 1000, .infinity),
-        band(EARQ_BAND_PEAK, 1000, 2, 0), band(EARQ_BAND_PEAK, 1000, 2, 50.1)
+        band(EARQ_BAND_PEAK, 1000, 2, 0), band(EARQ_BAND_PEAK, 1000, 2, 50.1),
     ] {
         d = chain([invalid])
         #expect(earq_chain_validate(&d, 48_000) == EARQ_ERR_INVALID)

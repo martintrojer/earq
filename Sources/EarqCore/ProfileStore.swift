@@ -60,7 +60,7 @@ public enum EQMath {
         let (lo, hi) = t.excludeMid ? (200.0, 5000.0) : (1000.0, 1000.0)
         return [
             Band(id: "tilt-lo", type: .lowshelf, fcHz: lo, gainDb: -t.db / 2, q: 0.6),
-            Band(id: "tilt-hi", type: .highshelf, fcHz: hi, gainDb: t.db / 2, q: 0.6)
+            Band(id: "tilt-hi", type: .highshelf, fcHz: hi, gainDb: t.db / 2, q: 0.6),
         ]
     }
 
@@ -79,14 +79,14 @@ public enum EQMath {
                 A * ((A + 1) - (A - 1) * cs + 2 * sqA * alpha), 2 * A * ((A - 1) - (A + 1) * cs),
                 A * ((A + 1) - (A - 1) * cs - 2 * sqA * alpha),
                 (A + 1) + (A - 1) * cs + 2 * sqA * alpha, -2 * ((A - 1) + (A + 1) * cs),
-                (A + 1) + (A - 1) * cs - 2 * sqA * alpha
+                (A + 1) + (A - 1) * cs - 2 * sqA * alpha,
             ]
         case .highshelf:
             c = [
                 A * ((A + 1) + (A - 1) * cs + 2 * sqA * alpha), -2 * A * ((A - 1) + (A + 1) * cs),
                 A * ((A + 1) + (A - 1) * cs - 2 * sqA * alpha),
                 (A + 1) - (A - 1) * cs + 2 * sqA * alpha, 2 * ((A - 1) - (A + 1) * cs),
-                (A + 1) - (A - 1) * cs - 2 * sqA * alpha
+                (A + 1) - (A - 1) * cs - 2 * sqA * alpha,
             ]
         }
         let w = 2 * Double.pi * f / fs
