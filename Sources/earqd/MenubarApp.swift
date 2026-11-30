@@ -219,7 +219,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .stop: self.daemon.perform("tone.stop")
             }
         }
-        daemon.onChange = { [weak self] in
+        daemon.setOnChange { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.refresh() } }
         }
         LoginItem.sync(enabled: daemon.menuModel().config.launchAtLogin)

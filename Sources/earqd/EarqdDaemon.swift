@@ -215,8 +215,10 @@ final class EarqdDaemon: AudioBackendDelegate {
     private var tickTimer: DispatchSourceTimer?
     private var observers: [NSObjectProtocol] = []
 
-    /// Called on `queue` after user-visible changes; the menubar hops to main.
-    var onChange: (() -> Void)?
+    /// Called on `queue` after user-visible changes; the menubar hops to main. Set it with
+    /// `setOnChange` so the write is ordered with the control queue's reads.
+    private var onChange: (() -> Void)?
+    func setOnChange(_ f: @escaping () -> Void) { queue.sync { onChange = f } }
     var smAppServiceStatus: () -> LoginItemStatus = { .notFound }
     var launchAtLoginChanged: ((Bool) -> Void)?
 
@@ -284,7 +286,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             throw error
         }
         server = srv
-        startWatchers()
+        queue.sync { startWatchers() }
         startTick()
         let nc = NSWorkspace.shared.notificationCenter
         observers.append(
@@ -304,9 +306,9 @@ final class EarqdDaemon: AudioBackendDelegate {
     /// Detach completely (tap and aggregate released) and stop serving.
     func shutdown() {
         tickTimer?.cancel(); tickTimer = nil
-        profileWatcher?.stop(); configWatcher?.stop()
         server?.stop(); server = nil
         queue.sync {
+            profileWatcher?.stop(); configWatcher?.stop()
             earq_tone_stop(engine)
             backend.shutdown()
         }
@@ -314,9 +316,12 @@ final class EarqdDaemon: AudioBackendDelegate {
         observers.removeAll()
     }
 
+    /// On the control queue, so watcher swaps for quick profiles.dir changes are serialized.
+    /// (Watchers run on their own queue and only `async` back here, so stop() cannot deadlock.)
     private func startWatchers() {
+        dispatchPrecondition(condition: .onQueue(queue))
         profileWatcher?.stop()
-        let pw = DirectoryWatcher(path: queue.sync { store.dir.path }) { [weak self] in
+        let pw = DirectoryWatcher(path: store.dir.path) { [weak self] in
             self?.queue.async { self?.profilesChanged() }
         }
         profileWatcher = pw; pw.start()
@@ -569,7 +574,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             stalled = false
         }
         let dirChanged = paths.profilesDir(old) != paths.profilesDir(new)
-        if dirChanged { DispatchQueue.global().async { [weak self] in self?.startWatchers() } }
+        if dirChanged { startWatchers() }
         reloadSlots(force: dirChanged || old.headroom != new.headroom)
         if old.state != new.state || old.switch != new.switch { applyEngineState() }
         reconcile()
