@@ -186,7 +186,8 @@ public enum AutoEq {
     /// Bandwidth in octaves of a peaking filter with quality `q` (RBJ definition).
     public static func bandwidthOctaves(q: Double) -> Double { 2 / log(2) * asinh(1 / (2 * q)) }
 
-    /// Ranks narrow peaking filters (Q >= minQ) as places to look; broad filters and shelves are skipped.
+    /// Ranks narrow enabled peaking filters (Q >= minQ) as places to look; broad, disabled and shelf
+    /// filters are skipped.
     public static func hints(
         _ p: Profile, minQ: Double = 2, max maxCount: Int = 4,
         range: ClosedRange<Double> = 800...16000
@@ -195,7 +196,7 @@ public enum AutoEq {
         var skipped: [Band] = []
         var cands: [Hint] = []
         for b in all {
-            guard b.type == .peak, b.q >= minQ, range.contains(b.fcHz), b.gainDb != 0 else {
+            guard b.enabled, b.type == .peak, b.q >= minQ, range.contains(b.fcHz), b.gainDb != 0 else {
                 skipped.append(b); continue
             }
             let half = Swift.max(0.35, bandwidthOctaves(q: b.q))
