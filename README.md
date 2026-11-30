@@ -48,5 +48,6 @@ Then point your agent at `skills/earq-setup/SKILL.md` and say *"set up my headph
 
 - [Building, signing & installing](docs/building.md) — SwiftPM build, creating a free local self-signed cert so macOS TCC permissions survive rebuilds, and hardware verification.
 - [Architecture](docs/architecture.md) — Core Audio private aggregate/tap lifecycle, C11 real-time DSP boundary, IPC, and safety invariants.
+- [DSP design & tradeoffs](docs/dsp.md) — 64-bit Cytomic TPT-SVF, IIR vs. FIR taps, Nyquist cramping, headroom/L1 peaks, and mixer vs. bit-perfect tradeoffs.
 - [Full specification](docs/specs/earq.md) — complete feature inventory, DSP math, CLI contracts, and design rationale.
 - [Guided setup skill](skills/earq-setup/SKILL.md) — the 4-step agent workflow for tuning any pair of headphones.
