@@ -337,3 +337,36 @@ private func band(fc: Double = 1000, gain: Double = 1, q: Double = 1, type: Stri
     let a = cli(["profile", "apply", "p", #"{"tilt":{"db":100000}}"#], dir)
     #expect(a.exit == 1 && a.obj["error"] as? String == "invalid_profile", "\(a.raw)")
 }
+
+// MARK: 7. the reaction-time recommendation is always a valid config value
+
+@Test func slowReactionRecommendationStaysWithinTheConfigRange() throws {
+    // review repro: precise sine trials at 0.02 oct/s, stopped 10.5 s after the audible onset (still hits)
+    let trials = (0..<3).map { i -> Trial in
+        let onset = 2000 / pow(2, Trial.spreadOctaves(signal: .sine, q: 2))
+        return Trial(
+            runId: "s\(i)", date: "", headphone: nil, profile: nil, signal: .sine, pulse: false, ops: 0.02,
+            fault: .band(fcHz: 2000, gainDb: 9, q: 2), fromHz: 1000, toHz: 4000, detected: true,
+            stopHz: onset * pow(2, 0.02 * 10.5), reactionMs: nil)
+    }
+    let s = ListenerStats.summarize(ListenerProfile(trials: trials))
+    #expect(s.reactionMs.map { abs($0 - 10500) < 1e-6 } == true)  // the raw statistic is kept
+    #expect(ListenerStats.recommendedReactionMs(s) == 10000)
+    // a daemon that enforces the config range, like earqd does
+    let mock = MockDaemon { req in
+        if case .string("sweep.reaction_ms")? = req.params["key"], case .number(let v)? = req.params["value"],
+            !Config.Sweep.reactionMsRange.contains(v)
+        {
+            return .failure(id: req.id, code: "config_invalid", message: "sweep.reaction_ms: must be 0…10000")
+        }
+        return .success(id: req.id, .object([:]))
+    }
+    try ListenerStore(url: EarqPaths(supportDir: mock.dir).listenerURL).update { $0.trials = trials }
+    let show = cli(["listener", "show"], mock.dir)
+    #expect(show.exit == 0 && (show.obj["recommendations"] as? [String: Any])?["reaction_ms"] as? Double == 10000)
+    #expect((show.obj["reaction_ms"] as? Double).map { abs($0 - 10500) < 1e-6 } == true)
+    let apply = cli(["listener", "apply"], mock.dir)
+    #expect(apply.exit == 0, "\(apply.raw)")
+    #expect((apply.obj["applied"] as? [String: Any])?["sweep.reaction_ms"] as? Double == 10000)
+    _ = mock
+}

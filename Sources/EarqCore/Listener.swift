@@ -294,6 +294,13 @@ public enum ListenerStats {
             quizThresholdDb: quizThresholds)
     }
 
+    /// The reaction time to put in `sweep.reaction_ms`: the learned median on a 50 ms grid, bounded to
+    /// what the config accepts (`listener show` and `listener apply` both use this).
+    public static func recommendedReactionMs(_ s: Summary) -> Double? {
+        let r = Config.Sweep.reactionMsRange
+        return s.reactionMs.map { min(max(($0 / 50).rounded() * 50, r.lowerBound), r.upperBound) }
+    }
+
     public struct Next: Equatable, Sendable {
         public var mode: TrainingMode
         public var kind: FaultKind
@@ -378,7 +385,7 @@ public enum ListenerStats {
     public static func json(_ s: Summary) -> JSONValue {
         func o(_ d: Double?) -> JSONValue { d.map { .number($0) } ?? .null }
         let rec: JSONValue = .object([
-            "reaction_ms": o(s.reactionMs.map { ($0 / 50).rounded() * 50 }),
+            "reaction_ms": o(recommendedReactionMs(s)),
             "signal": s.best.map { .string($0.signal.rawValue) } ?? .null,
             "pulse": s.best.map { .bool($0.pulse) } ?? .null,
             "octaves_per_second": s.best.map { .number($0.ops) } ?? .null,

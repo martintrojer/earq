@@ -182,6 +182,8 @@ public struct Config: Codable, Equatable, Sendable {
         public var levelDbfs: Double
         public var stopHotkey: String
         public var pulse: Bool
+        /// Values `sweep.reaction_ms` may take.
+        public static let reactionMsRange: ClosedRange<Double> = 0...10000
         public init(
             signal: Signal = .pinkThird, octavesPerSecond: Double = 0.12,
             reactionMs: Double = 1500, auditionWidthOctaves: Double = 0.67,

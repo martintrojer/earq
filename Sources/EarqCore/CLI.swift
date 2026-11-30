@@ -680,7 +680,7 @@ private func listenerCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) t
         func set(_ k: String, _ v: JSONValue) throws {
             _ = try client.call("config", ["key": .string(k), "value": v]); applied[k] = v
         }
-        if let r = s.reactionMs { try set("sweep.reaction_ms", .number((r / 50).rounded() * 50)) }
+        if let r = ListenerStats.recommendedReactionMs(s) { try set("sweep.reaction_ms", .number(r)) }
         if let b = s.best {
             try set("sweep.signal", .string(b.signal.rawValue))
             try set("sweep.pulse", .bool(b.pulse))
