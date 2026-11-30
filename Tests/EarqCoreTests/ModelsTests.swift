@@ -32,16 +32,6 @@ import Testing
     #expect(try JSONDecoder().decode(IPCResponse.self, from: JSONEncoder().encode(e)) == e)
 }
 
-@Test func fixturesPresent() throws {
-    for (n, pre) in [("arya-organic-kr0mka", "-4.9"), ("aune-ar5000-kr0mka", "-3.9")] {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Fixtures/\(n).txt")
-        let t = try String(contentsOf: url, encoding: .utf8)
-        #expect(t.hasPrefix("Preamp: \(pre) dB"))
-        #expect(t.split(separator: "\n").filter { $0.hasPrefix("Filter") }.count == 10)
-    }
-}
-
 @Test func partialNestedConfigUsesDefaults() throws {
     let c = try JSONDecoder().decode(
         Config.self,

@@ -474,3 +474,66 @@ private func band(fc: Double = 1000, gain: Double = 1, q: Double = 1, type: Stri
     let missing = cli(["profile", "apply", "z", dir.appendingPathComponent("nope.json").path], dir)
     #expect(missing.exit == 1 && missing.obj["error"] as? String == "invalid_json")
 }
+
+// MARK: 15. old listener.json files keep loading
+
+@Test func legacyTrialsWithMismatchedSignsAreNormalized() throws {
+    func decode(_ kind: String, _ gain: Double) throws -> Trial {
+        try JSONDecoder().decode(
+            Trial.self,
+            from: Data(
+                #"{"run_id":"r","date":"d","signal":"pink-third","pulse":false,"ops":0.12,"kind":"\#(kind)","gain_db":\#(gain),"q":4,"fc_hz":1500,"from_hz":1000,"to_hz":2400,"detected":false}"#
+                    .utf8))
+    }
+    #expect(try decode("dip", 12).fault == .band(fcHz: 1500, gainDb: -12, q: 4))
+    #expect(try decode("peak", -9).fault == .band(fcHz: 1500, gainDb: 9, q: 4))
+    #expect(try decode("dip", 12).kind == .dip && decode("peak", -9).kind == .peak)
+}
+
+@Test func fullListenerProfileWithEveryHistoricalOutcomeLoads() throws {
+    func row(_ id: Int, _ kind: String, _ outcome: String?, mode: String? = "hunt", stop: Double? = nil) -> String {
+        var o =
+            #""run_id":"run-\#(id)","date":"2026-11-30T00:00:00Z","headphone":"h","profile":"h/main","signal":"pink-oct","pulse":false,"ops":0.12,"kind":"\#(kind)","gain_db":\#(kind == "none" ? 0 : 9),"q":\#(kind == "none" ? 0 : 2),"from_hz":831,"to_hz":1909,"detected":\#(stop != nil)"#
+        if kind != "none" { o += #","fc_hz":1143"# }
+        if let s = stop { o += #","stop_hz":\#(s)"# }
+        if let m = mode { o += #","mode":"\#(m)""# }
+        if let out = outcome { o += #","outcome":"\#(out)""# }
+        return "{\(o)}"
+    }
+    let rows = [
+        row(1, "peak", "hit", stop: 1083), row(2, "peak", "miss"), row(3, "peak", "too_early", stop: 900),
+        row(4, "peak", "too_late", stop: 1900), row(5, "none", "false_alarm", stop: 1500),
+        row(6, "none", "correct_rejection"), row(7, "dip", nil, mode: nil),  // early 0.3.0: no mode, no outcome
+        row(8, "dip", nil, mode: "quiz"),
+    ]
+    let json = #"{"version":1,"trials":[\#(rows.joined(separator: ","))]}"#
+    let dir = tmpDir()
+    let url = EarqPaths(supportDir: dir).listenerURL
+    try Data(json.utf8).write(to: url)
+    let p = try ListenerStore(url: url).load()
+    #expect(p.version == 1 && p.trials.count == 8)
+    #expect(
+        p.trials.map(\.outcome) == [.hit, .miss, .tooEarly, .tooLate, .falseAlarm, .correctRejection, nil, nil])
+    #expect(p.trials[6].mode == .hunt && p.trials[7].mode == .quiz)
+    // the CLI reads it too, and an encode/decode round trip is lossless
+    #expect(cli(["listener", "show"], dir).obj["trials"] as? Double == 7)
+    #expect(try JSONDecoder().decode(ListenerProfile.self, from: JSONEncoder().encode(p)) == p)
+}
+
+@Test func corruptListenerFileIsAStructuredError() throws {
+    for body in ["{not json", #"{"version":1,"trials":[{"run_id":"x"}]}"#, #"{"version":1,"trials":[{"run_id":"r","date":"d","signal":"chirp","pulse":false,"ops":0,"kind":"peak","gain_db":1,"q":1,"fc_hz":1,"from_hz":1,"to_hz":1,"detected":false}]}"#] {
+        let dir = tmpDir()
+        let url = EarqPaths(supportDir: dir).listenerURL
+        try Data(body.utf8).write(to: url)
+        do { _ = try ListenerStore(url: url).load(); Issue.record("loaded \(body)") } catch let e as EarqError {
+            #expect(e.code == "listener_invalid")
+        }
+        for args in [["listener", "show"], ["train", "next"], ["train", "result", "run-1"]] {
+            let r = cli(args, dir)
+            #expect(r.exit == 1 && r.obj["error"] as? String == "listener_invalid", "\(args)")
+        }
+        // and it is never overwritten by an update
+        #expect(throws: EarqError.self) { try ListenerStore(url: url).update { $0.trials = [] } }
+        #expect(try String(contentsOf: url, encoding: .utf8) == body)
+    }
+}

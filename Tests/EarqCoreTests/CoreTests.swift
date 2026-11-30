@@ -43,6 +43,9 @@ func cli(
         #"{"sweep":{"level_dbfs":null}}"#, #"{"switch":{"crossfade_ms":null}}"#,
         #"{"input":{"source":null}}"#, #"{"headroom":{"mode":null}}"#, #"{"log":{"level":null}}"#,
         #"{"sweep":{"signal":"chirp"}}"#, #"{"log":{"level":"loud"}}"#,
+        #"{"state":null}"#, #"{"state":"sideways"}"#, #"{"launch_at_login":null}"#, #"{"sweep":{"signal":null}}"#,
+        #"{"sweep":{"pulse":null}}"#, #"{"sweep":{"stop_hotkey":null}}"#, #"{"autoeq":{"source":null}}"#,
+        #"{"autoeq":{"measurers":null}}"#,
     ] {
         #expect(throws: (any Error).self) { try JSONDecoder().decode(Config.self, from: Data(bad.utf8)) }
     }
@@ -524,12 +527,14 @@ final class MockDaemon {
 @Test func handEditedBodyInvalidatesRevToken() throws {
     let st = ProfileStore(dir: tmpDir())
     let r = try st.apply(name: "p", json: Data(#"{"bands":[{"type":"peak","fc_hz":1000,"gain_db":1,"q":1}]}"#.utf8))
-    // hand edit: change gain, leave the stored "rev" field alone
+    // hand edit: change gain, leave the stored "rev" field alone (independent of the file's formatting)
     let url = st.dir.appendingPathComponent("p.json")
-    let edited = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(
-        of: "\"gain_db\" : 1", with: "\"gain_db\" : 5")
-    #expect(edited.contains("\"gain_db\" : 5"))
-    try edited.write(to: url, atomically: true, encoding: .utf8)
+    var obj = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    var bands = try #require(obj["bands"] as? [[String: Any]])
+    bands[0]["gain_db"] = 5
+    obj["bands"] = bands
+    #expect(obj["rev"] as? String == r.profile.rev)
+    try JSONSerialization.data(withJSONObject: obj).write(to: url)
     #expect(try st.load("p").rev != r.profile.rev)
     do {
         _ = try st.apply(name: "p", json: Data("{}".utf8), ifRev: r.profile.rev); Issue.record("stale token accepted")
@@ -556,10 +561,19 @@ final class Locked<T>: @unchecked Sendable {
 }
 
 @Test func importCreatedAfterCheckIsNotOverwritten() throws {
-    let st = ProfileStore(dir: tmpDir())
-    let p = Profile(name: "x")
-    _ = try st.create(p, overwrite: false)
-    #expect(throws: EarqError.self) { try st.create(p, overwrite: false) }
+    // `autoeq import` checks for an existing profile before downloading; another writer creates it mid-download
+    let dir = tmpDir()
+    let st = ProfileStore(dir: dir.appendingPathComponent("profiles"))
+    let dl: (String) throws -> String = { _ in
+        _ = try st.apply(name: "x", json: Data(#"{"preamp_db":-7,"bands":[]}"#.utf8))
+        return "Preamp: -2 dB\nFilter 1: ON PK Fc 100 Hz Gain 1 dB Q 1\n"
+    }
+    let r = runCLI(
+        ["autoeq", "import", "https://example.com/x.txt", "--name", "x"],
+        env: CLIEnv(paths: EarqPaths(supportDir: dir), download: dl))
+    let o = try #require(try JSONSerialization.jsonObject(with: Data(r.stdout.utf8)) as? [String: Any])
+    #expect(r.exit == 1 && o["error"] as? String == "profile_exists")
+    #expect(try st.load("x").preampDb == -7)  // the concurrent writer's profile survives
 }
 
 @Test func strictOptionParsing() throws {
