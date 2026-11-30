@@ -151,6 +151,7 @@ final class IPCServer {
     }
 
     private func readReady(_ c: Connection) {
+        guard connections[c.fd] === c, !c.busy else { return }
         var chunk = [UInt8](repeating: 0, count: 8192)
         let n = read(c.fd, &chunk, chunk.count)
         if n < 0 {
@@ -176,12 +177,17 @@ final class IPCServer {
             c.input = nl.map { Data(c.input.suffix(from: c.input.index(after: $0))) } ?? Data()
             if line.allSatisfy({ $0 == 0x20 || $0 == 0x0D }) { continue }
             guard let req = try? JSONDecoder().decode(IPCRequest.self, from: line) else {
-                respond(c, .failure(id: nil, code: "bad_request", message: "malformed IPC request"))
+                respond(
+                    c,
+                    .failure(
+                        id: nil, code: "bad_request", message: "malformed IPC request (expected {id, method, params})"))
                 return
             }
-            let waiting = (req.method == "tone.sweep" || req.method == "tone.audition") && bool(req.params["wait"]) == true
+            let waiting =
+                (req.method == "tone.sweep" || req.method == "tone.audition") && bool(req.params["wait"]) == true
             if waiting && waitInProgress {
-                respond(c, .failure(id: req.id, code: "ipc_busy", message: "another tone --wait is already in progress"))
+                respond(
+                    c, .failure(id: req.id, code: "ipc_busy", message: "another tone --wait is already in progress"))
                 return
             }
             if waiting { waitInProgress = true }
@@ -252,7 +258,6 @@ final class IPCServer {
         d.append(0x0A)
         return d
     }
-
 
 }
 
