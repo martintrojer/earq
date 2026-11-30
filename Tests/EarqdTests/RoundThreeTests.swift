@@ -222,3 +222,51 @@ struct ConfigWritesAfterStallTests {
         #expect(try Data(contentsOf: d.paths.configURL) == Data("{".utf8))
     }
 }
+
+@Suite("IPC capacity")
+struct IPCCapacityTests {
+    @Test func idleClientsDoNotBlockPing() throws {
+        let d = try Daemon()
+        var clients: [Int32] = []
+        defer { for fd in clients { close(fd) } }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
+            for (i, byte) in d.paths.socketURL.path.utf8.enumerated() { buf[i] = byte }
+        }
+        for _ in 0..<128 {
+            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+            try #require(fd >= 0)
+            clients.append(fd)
+            let rc = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            try #require(rc == 0)
+        }
+        #expect(try d.client.call("ping", timeout: 2)["pong"].bool == true)
+    }
+
+    @Test func secondWaitIsRejectedWithoutReplacingTheFirstRun() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        try d.fastSweeps(0.01)
+        let p: [String: JSONValue] = ["from_hz": .number(1000), "to_hz": .number(2000)]
+        let w = BackgroundWait(d, "tone.sweep", p)
+        #expect(eventually { (try? d.call("tone.status"))?["status"].string == "running" })
+        let id = try d.call("tone.status")["run_id"]
+        defer { _ = try? d.call("tone.stop") }
+        // Short timeout guards the red case: the old server starts another waiting run.
+        do {
+            _ = try d.client.call("tone.sweep", p.merging(["wait": .bool(true)]) { $1 }, timeout: 2)
+            Issue.record("second --wait was accepted")
+        } catch let e as EarqError {
+            #expect(e.code == "ipc_busy")
+        }
+        #expect(try d.call("tone.status")["run_id"] == id)
+        #expect(try d.call("tone.stop")["run_id"] == id)
+        #expect(try w.result()["status"].string == "stopped")
+    }
+}

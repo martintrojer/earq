@@ -5,14 +5,36 @@ import Foundation
 // MARK: - Unix socket server
 
 /// Newline-delimited JSON over `earqd.sock`: one `IPCRequest` per line, one `IPCResponse` per line.
-/// Accepting runs on a dedicated serial queue and connections on a concurrent queue; neither ever
-/// touches the main run loop, so AppKit menu tracking cannot stall IPC.
+/// Socket I/O is nonblocking on a serial queue. Only complete requests use workers, never idle
+/// sockets, and a waiting tone cannot consume the workers needed by Stop and Status.
 final class IPCServer {
     let path: String
     private let handler: (IPCRequest) -> IPCResponse
     private let acceptQueue = DispatchQueue(label: "earqd.ipc.accept")
     private let connQueue = DispatchQueue(label: "earqd.ipc.conn", attributes: .concurrent)
     private var source: DispatchSourceRead?
+    private var idleTimer: DispatchSourceTimer?
+    private var connections: [Int32: Connection] = [:]
+    private var waitInProgress = false
+    private static let maxConnections = 192
+
+    private final class Connection {
+        let fd: Int32
+        let readSource: DispatchSourceRead
+        var writeSource: DispatchSourceWrite?
+        var input = Data()
+        var output = Data()
+        var sent = 0
+        var eof = false
+        var busy = false
+        var activity = DispatchTime.now()
+
+        init(_ fd: Int32, queue: DispatchQueue) {
+            self.fd = fd
+            readSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+            readSource.setCancelHandler { close(fd) }
+        }
+    }
     private var fd: Int32 = -1
     static let maxLine = 1 << 20
 
@@ -72,60 +94,154 @@ final class IPCServer {
         src.setEventHandler { [weak self] in self?.acceptAll(lfd) }
         src.setCancelHandler { close(lfd) }
         source = src
+        let timer = DispatchSource.makeTimerSource(queue: acceptQueue)
+        timer.schedule(deadline: .now() + 30, repeating: .seconds(30))
+        timer.setEventHandler { [weak self] in self?.expireIdleConnections() }
+        idleTimer = timer
+        timer.resume()
         src.resume()
     }
 
     func stop() {
-        source?.cancel(); source = nil
-        if fd >= 0 { unlink(path); fd = -1 }
+        acceptQueue.sync {
+            source?.cancel(); source = nil
+            idleTimer?.cancel(); idleTimer = nil
+            for c in connections.values { disconnect(c) }
+            if fd >= 0 { unlink(path); fd = -1 }
+        }
     }
 
     private func acceptAll(_ lfd: Int32) {
-        while true {
-            let c = accept(lfd, nil, nil)
-            if c < 0 { return }
-            // only the owning user may drive the daemon
-            var uid: uid_t = 0, gid: gid_t = 0
-            if getpeereid(c, &uid, &gid) != 0 || uid != getuid() { close(c); continue }
-            _ = fcntl(c, F_SETFL, fcntl(c, F_GETFL) & ~O_NONBLOCK)
-            var one: Int32 = 1
-            setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-            var tv = timeval(tv_sec: 300, tv_usec: 0)
-            setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-            connQueue.async { [weak self] in self?.serve(c) }
+        for _ in 0..<32 {
+            let fd = accept(lfd, nil, nil)
+            if fd < 0 { return }
+            // Only the owning user may drive the daemon.
+            var uid: uid_t = 0, gid: gid_t = 0, one: Int32 = 1
+            guard getpeereid(fd, &uid, &gid) == 0, uid == getuid(), fcntl(fd, F_SETFL, O_NONBLOCK) == 0,
+                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size)) == 0
+            else { close(fd); continue }
+            if connections.count >= Self.maxConnections {
+                let data = encode(.failure(id: nil, code: "ipc_busy", message: "too many IPC connections"))
+                _ = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, $0.count) }
+                close(fd)
+                continue
+            }
+            let c = Connection(fd, queue: acceptQueue)
+            connections[fd] = c
+            c.readSource.setEventHandler { [weak self, weak c] in
+                guard let c else { return }
+                self?.readReady(c)
+            }
+            c.readSource.resume()
         }
     }
 
-    private func serve(_ c: Int32) {
-        defer { close(c) }
-        var buf = Data()
+    private func expireIdleConnections() {
+        let now = DispatchTime.now().uptimeNanoseconds
+        for c in connections.values where !c.busy || c.writeSource != nil {
+            if now - c.activity.uptimeNanoseconds >= 300_000_000_000 { disconnect(c) }
+        }
+    }
+
+    private func disconnect(_ c: Connection) {
+        connections[c.fd] = nil
+        c.writeSource?.cancel(); c.writeSource = nil
+        c.readSource.cancel()
+        if c.busy { c.readSource.resume() }  // cancellation needs a resumed source
+    }
+
+    private func readReady(_ c: Connection) {
         var chunk = [UInt8](repeating: 0, count: 8192)
-        while true {
-            while let nl = buf.firstIndex(of: 0x0A) {
-                let line = buf.prefix(upTo: nl)
-                buf = Data(buf.suffix(from: buf.index(after: nl)))
-                if line.allSatisfy({ $0 == 0x20 || $0 == 0x0D }) { continue }
-                guard write(c, respond(Data(line))) else { return }
-            }
-            if buf.count > Self.maxLine {
-                _ = write(c, encode(.failure(id: nil, code: "bad_request", message: "request line too long"))); return
-            }
-            let n = read(c, &chunk, chunk.count)
-            if n <= 0 {
-                if !buf.isEmpty { _ = write(c, respond(buf)) }  // tolerate a final unterminated line
+        let n = read(c.fd, &chunk, chunk.count)
+        if n < 0 {
+            if errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK { disconnect(c) }
+            return
+        }
+        c.activity = .now()
+        if n == 0 { c.eof = true } else { c.input.append(contentsOf: chunk[..<n]) }
+        nextLine(c)
+    }
+
+    private func nextLine(_ c: Connection) {
+        while !c.input.isEmpty {
+            let nl = c.input.firstIndex(of: 0x0A)
+            let end = nl ?? c.input.endIndex
+            if end - c.input.startIndex > Self.maxLine {
+                c.eof = true; c.input = Data()
+                respond(c, .failure(id: nil, code: "bad_request", message: "request line too long"))
                 return
             }
-            buf.append(contentsOf: chunk[0..<n])
+            guard nl != nil || c.eof else { return }
+            let line = c.input.prefix(upTo: end)
+            c.input = nl.map { Data(c.input.suffix(from: c.input.index(after: $0))) } ?? Data()
+            if line.allSatisfy({ $0 == 0x20 || $0 == 0x0D }) { continue }
+            guard let req = try? JSONDecoder().decode(IPCRequest.self, from: line) else {
+                respond(c, .failure(id: nil, code: "bad_request", message: "malformed IPC request"))
+                return
+            }
+            let waiting = (req.method == "tone.sweep" || req.method == "tone.audition") && bool(req.params["wait"]) == true
+            if waiting && waitInProgress {
+                respond(c, .failure(id: req.id, code: "ipc_busy", message: "another tone --wait is already in progress"))
+                return
+            }
+            if waiting { waitInProgress = true }
+            pauseReads(c)
+            connQueue.async { [weak self, weak c] in
+                guard let self, let c else { return }
+                let result = self.handler(req)
+                self.acceptQueue.async {
+                    if waiting { self.waitInProgress = false }
+                    if self.connections[c.fd] === c { self.respond(c, result) }
+                }
+            }
+            return
         }
+        if c.eof { disconnect(c) }
     }
 
-    private func respond(_ line: Data) -> Data {
-        guard let req = try? JSONDecoder().decode(IPCRequest.self, from: line) else {
-            return encode(
-                .failure(id: nil, code: "bad_request", message: "malformed IPC request (expected {id, method, params})")
-            )
+    private func pauseReads(_ c: Connection) {
+        guard !c.busy else { return }
+        c.busy = true; c.readSource.suspend()
+    }
+
+    private func respond(_ c: Connection, _ response: IPCResponse) {
+        pauseReads(c)
+        c.output = encode(response); c.sent = 0; c.activity = .now()
+        flush(c)
+    }
+
+    private func flush(_ c: Connection) {
+        while c.sent < c.output.count {
+            let n = c.output.withUnsafeBytes { Darwin.write(c.fd, $0.baseAddress! + c.sent, $0.count - c.sent) }
+            if n > 0 { c.sent += n; c.activity = .now(); continue }
+            if n < 0 && errno == EINTR { continue }
+            if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if c.writeSource == nil {
+                    let source = DispatchSource.makeWriteSource(fileDescriptor: c.fd, queue: acceptQueue)
+                    source.setEventHandler { [weak self, weak c] in
+                        guard let self, let c, self.connections[c.fd] === c else { return }
+                        self.flush(c)
+                    }
+                    c.writeSource = source
+                    source.resume()
+                }
+                return
+            }
+            disconnect(c)
+            return
         }
-        return encode(handler(req))
+        c.writeSource?.cancel(); c.writeSource = nil
+        c.output = Data()
+        c.busy = false; c.readSource.resume()
+        // Process buffered pipelined lines before reading any more bytes, without recursion.
+        if !c.input.isEmpty || c.eof {
+            pauseReads(c)
+            acceptQueue.async { [weak self, weak c] in
+                guard let self, let c, self.connections[c.fd] === c else { return }
+                c.busy = false; c.readSource.resume()
+                self.nextLine(c)
+            }
+        }
     }
 
     private func encode(_ r: IPCResponse) -> Data {
@@ -137,17 +253,7 @@ final class IPCServer {
         return d
     }
 
-    private func write(_ c: Int32, _ d: Data) -> Bool {
-        d.withUnsafeBytes { p in
-            var sent = 0
-            while sent < p.count {
-                let n = Darwin.write(c, p.baseAddress! + sent, p.count - sent)
-                if n <= 0 { return false }
-                sent += n
-            }
-            return true
-        }
-    }
+
 }
 
 // MARK: - Atomic config writer (earqd is the single writer of config.json)
