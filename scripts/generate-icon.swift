@@ -139,4 +139,6 @@ guard proc.terminationStatus == 0 else {
     exit(1)
 }
 try? fm.removeItem(at: iconset)
-print("generated \(icns.path)")
+let readmePng = assetsDir.appendingPathComponent("icon.png")
+try renderIcon(pixels: 256).write(to: readmePng)
+print("generated \(icns.path) and \(readmePng.path)")

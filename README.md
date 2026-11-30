@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" width="96" alt="earq icon">
+</p>
+
 # earq
 
 **Headphone EQ for macOS — no virtual audio driver, no paid software, no slider UI.**
