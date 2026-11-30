@@ -49,8 +49,7 @@ struct earq_engine {
     /* Shared: only lock-free atomics. The mailbox's exchange transfers the
      * unread request to either render or control, never both. */
     _Atomic(request *) mailbox;
-    _Atomic(uint64_t) ack, clock, peak, stop_epoch;
-    _Atomic(bool) clipped;
+    _Atomic(uint64_t) ack, clock, peak, stop_epoch, music_clips, tone_limits;
 
     /* Serialized control context. */
     earq_chain *slots[2], *retired;
@@ -119,9 +118,11 @@ earq_engine *earq_engine_create(double sr, uint32_t max_frames) {
     atomic_init(&e->clock, 0);
     atomic_init(&e->peak, 0);
     atomic_init(&e->stop_epoch, 0);
-    atomic_init(&e->clipped, false);
+    atomic_init(&e->music_clips, 0);
+    atomic_init(&e->tone_limits, 0);
     if (!atomic_is_lock_free(&e->mailbox) || !atomic_is_lock_free(&e->ack) || !atomic_is_lock_free(&e->clock) ||
-        !atomic_is_lock_free(&e->peak) || !atomic_is_lock_free(&e->stop_epoch) || !atomic_is_lock_free(&e->clipped)) {
+        !atomic_is_lock_free(&e->peak) || !atomic_is_lock_free(&e->stop_epoch) ||
+        !atomic_is_lock_free(&e->music_clips) || !atomic_is_lock_free(&e->tone_limits)) {
         free(e);
         return NULL;
     }
@@ -195,7 +196,8 @@ earq_status earq_engine_set_sample_rate(earq_engine *e, double sr) {
     e->resuming = true;
     atomic_store_explicit(&e->clock, 0, memory_order_relaxed);
     atomic_store_explicit(&e->peak, 0, memory_order_relaxed);
-    atomic_store_explicit(&e->clipped, false, memory_order_relaxed);
+    atomic_store_explicit(&e->music_clips, 0, memory_order_relaxed);
+    atomic_store_explicit(&e->tone_limits, 0, memory_order_relaxed);
     publish(e, p);
     return EARQ_OK;
 }
@@ -605,7 +607,7 @@ static uint64_t peak_bits(double value) {
     return bits;
 }
 
-static void meter(earq_engine *e, double peak, bool clipped) {
+static void meter(earq_engine *e, double peak, bool clipped, bool limited) {
     uint64_t bits = peak_bits(peak);
     uint64_t old = atomic_load_explicit(&e->peak, memory_order_relaxed);
     if (bits > old &&
@@ -614,7 +616,9 @@ static void meter(earq_engine *e, double peak, bool clipped) {
         // zero; store our block's peak in the next window without retrying.
         atomic_store_explicit(&e->peak, bits, memory_order_relaxed);
     }
-    if (clipped) atomic_store_explicit(&e->clipped, true, memory_order_relaxed);
+    // Single producer: a relaxed read-modify-write is enough for these monotonic counts.
+    if (clipped) atomic_fetch_add_explicit(&e->music_clips, 1, memory_order_relaxed);
+    if (limited) atomic_fetch_add_explicit(&e->tone_limits, 1, memory_order_relaxed);
 }
 
 double earq_engine_read_peak(earq_engine *e) {
@@ -625,7 +629,13 @@ double earq_engine_read_peak(earq_engine *e) {
     return value;
 }
 
-bool earq_engine_clipped(const earq_engine *e) { return e && atomic_load_explicit(&e->clipped, memory_order_relaxed); }
+uint64_t earq_engine_music_clips(const earq_engine *e) {
+    return e ? atomic_load_explicit(&e->music_clips, memory_order_relaxed) : 0;
+}
+
+uint64_t earq_engine_tone_limits(const earq_engine *e) {
+    return e ? atomic_load_explicit(&e->tone_limits, memory_order_relaxed) : 0;
+}
 
 void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r, float *out_l, float *out_r,
                         uint32_t frames) {
@@ -633,7 +643,7 @@ void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r, fl
     receive_request(e);
     prepare_tone_handoff(e);
     const tone_program *t = &e->playing.program;
-    bool clipped = false;
+    bool clipped = false, limited = false;
     double peak = 0;
     for (uint32_t i = 0; i < frames; ++i) {
         if (e->queued_tone.total && !e->tone_tail_left) start_queued_tone(e);
@@ -682,16 +692,24 @@ void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r, fl
         } else if (t->hold_silence) {
             y[0] = y[1] = 0;
         }
+        // The meter and clip count describe music only; ceiling hits on a tone are counted apart.
         for (unsigned ch = 0; ch < 2; ++ch) {
             if (!isfinite(y[ch])) {
-                clipped = true;
-                peak = INFINITY;
+                if (tone_playing) {
+                    limited = true;
+                } else {
+                    clipped = true;
+                    peak = INFINITY;
+                }
                 y[ch] = 0;
             } else {
                 double magnitude = fabs(y[ch]);
-                if (magnitude > peak) peak = magnitude;
+                if (!tone_playing && magnitude > peak) peak = magnitude;
                 if (magnitude > ceiling) {
-                    clipped = true;
+                    if (tone_playing)
+                        limited = true;
+                    else
+                        clipped = true;
                     y[ch] = copysign(ceiling, y[ch]);
                 }
             }
@@ -699,7 +717,7 @@ void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r, fl
         if (out_l) out_l[i] = (float)(tail_gain * y[0]);
         if (out_r) out_r[i] = (float)(tail_gain * y[1]);
     }
-    meter(e, peak, clipped);
+    meter(e, peak, clipped, limited);
     atomic_store_explicit(&e->clock, ((uint64_t)e->playing.program.serial << 32) | e->playing.frame,
                           memory_order_release);
 }

@@ -191,7 +191,11 @@ final class EarqdDaemon: AudioBackendDelegate {
     private var tcc = TCCState.unknown
     private var zeroSince: Date?
     private var lastLive: UInt64 = 0
+    /// Music clipping (never tone-ceiling hits) seen within the last `clipHoldSeconds`.
     private var clipped = false
+    private var lastClipAt: Date?
+    private var lastMusicClips: UInt64 = 0
+    static let clipHoldSeconds = 3.0
     private var recentPeak: Double = 0
     private var peakWindow: [Double] = []
     private var lastSlotPoll = Date()
@@ -695,6 +699,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         _ = earq_engine_reclaim(engine)
         if earq_engine_set_sample_rate(engine, r) == EARQ_OK {
+            clipped = false; lastClipAt = nil; lastMusicClips = 0; peakWindow = []; recentPeak = 0
             log(.info, "sample rate \(fmt(engineRate)) → \(fmt(r)) Hz; coefficients recomputed")
             engineRate = r; rateError = nil
         } else {
@@ -807,9 +812,15 @@ final class EarqdDaemon: AudioBackendDelegate {
         peakWindow.append(pk)
         if peakWindow.count > Int(1 / options.tickInterval) { peakWindow.removeFirst() }
         recentPeak = peakWindow.max() ?? 0
-        if pk > 1, !clipped { log(.warn, "post-DSP peak above 0 dBFS (\(fmt(20 * log10(pk))) dBFS)") }
-        if earq_engine_clipped(engine) || pk > 1 {
-            if !clipped { clipped = true; notify() }
+        // The C count is monotonic (reset by a rate change); the flag reflects recent clipping only.
+        let clips = earq_engine_music_clips(engine)
+        if clips > lastMusicClips || pk > 1 { lastClipAt = now }
+        lastMusicClips = clips
+        let nowClipped = lastClipAt.map { now.timeIntervalSince($0) < Self.clipHoldSeconds } ?? false
+        if nowClipped != clipped {
+            clipped = nowClipped
+            if clipped { log(.warn, "post-DSP music clipped (recent peak \(fmt(20 * log10(max(recentPeak, 1e-9)))) dBFS)") }
+            notify()
         }
         _ = earq_engine_reclaim(engine)
         // in-place edits do not touch the directory vnode: poll slot and config stamps too

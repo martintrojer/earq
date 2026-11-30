@@ -145,3 +145,54 @@ struct ConfigStateAfterStallTests {
         #expect(s["effective_state"].string == "a")
     }
 }
+
+@Suite("clipping status")
+struct ClippingStatusTests {
+    @Test func toneCeilingIsNotMusicClipping() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        // a flat -20 dBFS sine peaks at 0.14, so the post-DSP tone ceiling limits every cycle
+        let r = try d.client.call(
+            "tone.sweep",
+            [
+                "from_hz": .number(1000), "to_hz": .number(1000), "signal": .string("sine"),
+                "level_dbfs": .number(-20), "on": .string("off"), "wait": .bool(true),
+            ],
+            timeout: 30)
+        #expect(r["status"].string == "completed")
+        let s = try d.status()
+        #expect(s["clipping"]["clipped"].bool == false)
+        #expect(s["status_line"].string == "running")
+    }
+
+    @Test func musicClippingIsReportedAndDecays() throws {
+        let d = try Daemon()
+        let json = #"{"preamp_db": 46, "bands": []}"#  // the simulated 0.01 sine reaches 2.0
+        try d.store.apply(name: "hot", json: Data(json.utf8))
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-dac")])
+        try d.call("slots", ["a": .string("hot")])
+        try d.call("use", ["state": .string("a")])
+        try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true)])
+        #expect(eventually { (try? d.status())?["clipping"]["clipped"].bool == true })
+        #expect(try d.status()["status_line"].string == "running (clipping detected)")
+        #expect(try #require(try d.status()["clipping"]["peak_dbfs"].number) > 5)
+        try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(false)])
+        #expect(eventually(8) { (try? d.status())?["clipping"]["clipped"].bool == false })
+        #expect(try d.status()["status_line"].string == "running")
+    }
+
+    @Test func rateChangeClearsClipping() throws {
+        let d = try Daemon()
+        let json = #"{"preamp_db": 46, "bands": []}"#
+        try d.store.apply(name: "hot", json: Data(json.utf8))
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-dac")])
+        try d.call("slots", ["a": .string("hot")])
+        try d.call("use", ["state": .string("a")])
+        try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true)])
+        #expect(eventually { (try? d.status())?["clipping"]["clipped"].bool == true })
+        try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(false)])
+        let s = try d.call("debug.device", ["uid": .string("sim-dac"), "rate": .number(96000)])
+        #expect(s["clipping"]["clipped"].bool == false)
+    }
+}

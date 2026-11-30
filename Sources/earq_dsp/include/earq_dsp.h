@@ -170,10 +170,13 @@ typedef struct {
 
 earq_status earq_tone_start_audition(earq_engine *engine, const earq_audition_params *p, uint64_t run_id);
 
-/* Post-EQ, pre-ceiling peak (linear, reset-on-read). Clip is sticky until a
- * rate change and includes hits on the compiled tone ceiling. */
+/* Post-EQ, pre-guard music peak (linear, reset-on-read); tone samples are not metered. */
 double earq_engine_read_peak(earq_engine *engine);
-bool earq_engine_clipped(const earq_engine *engine);
+/* Monotonic counts of render calls, reset by a rate change: music_clips counts
+ * calls where music exceeded full scale or was non-finite; tone_limits counts
+ * calls where the compiled tone ceiling limited a tone. */
+uint64_t earq_engine_music_clips(const earq_engine *engine);
+uint64_t earq_engine_tone_limits(const earq_engine *engine);
 
 /* Curve evaluations include preamp. BOTH means the larger of L and R. */
 double earq_curve_db(const earq_chain_desc *desc, earq_channel channel, double freq_hz, double sample_rate);

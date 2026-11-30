@@ -129,7 +129,9 @@ func idleReclaimFreesSupersededChainsWithoutRender(_ activeSlot: Bool) throws {
     #expect(samples[1...4] == [-1, 1, 0, 0])
     #expect(abs(earq_engine_read_peak(dsp.e) - 0.9 * pow(10, 6.0 / 20)) < 1e-7)
     #expect(earq_engine_read_peak(dsp.e) == 0)
-    #expect(earq_engine_clipped(dsp.e))
+    #expect(earq_engine_music_clips(dsp.e) == 1 && earq_engine_tone_limits(dsp.e) == 0)
+    try #require(earq_engine_set_sample_rate(dsp.e, 96_000) == EARQ_OK)
+    #expect(earq_engine_music_clips(dsp.e) == 0)  // a rate change starts a fresh count
 }
 
 @Test(arguments: [false, true])

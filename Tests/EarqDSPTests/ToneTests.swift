@@ -209,8 +209,9 @@ func sweepSamplesAndMarksFollowRenderedClock(_ downward: Bool) throws {
     let (l, r) = dsp.render(2000)
     let peak = (l + r).map { abs(Double($0)) }.max()!
     #expect(peak <= 0.1 && peak > 0.099)
-    #expect(earq_engine_clipped(dsp.e))
-    #expect(earq_engine_read_peak(dsp.e) > 0.2)
+    #expect(earq_engine_tone_limits(dsp.e) > 0)  // the ceiling worked…
+    #expect(earq_engine_music_clips(dsp.e) == 0)  // …which is not music clipping
+    #expect(earq_engine_read_peak(dsp.e) == 0)  // and tones are not metered as music
     var a = audition(band(EARQ_BAND_PEAK, 1000, 36), order: EARQ_ORDER_BA)
     a.level_dbfs = 30
     try #require(earq_tone_start_audition(dsp.e, &a, 2) == EARQ_OK)
