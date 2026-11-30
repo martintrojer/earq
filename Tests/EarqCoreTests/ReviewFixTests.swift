@@ -431,3 +431,46 @@ private func band(fc: Double = 1000, gain: Double = 1, q: Double = 1, type: Stri
     let good = try configCheck(.object(["config_error": .null]))
     #expect(good.status == "ok")
 }
+
+// MARK: 14. CLI paths that had no test
+
+@Test func headphoneFallsBackToConfigWhenTheDaemonIsDown() throws {
+    let dir = tmpDir()
+    try Data(#"{"headphone":"arya","slots":{"a":"arya/main"},"headphones":{"hd600":{"a":"hd600/main"}}}"#.utf8)
+        .write(to: dir.appendingPathComponent("config.json"))
+    let st = ProfileStore(dir: dir.appendingPathComponent("profiles"))
+    _ = try st.apply(name: "arya/main", json: Data(#"{"bands":[]}"#.utf8))
+    _ = try st.apply(name: "hd600/main", json: Data(#"{"bands":[]}"#.utf8))
+    let r = cli(["headphone"], dir)
+    #expect(r.exit == 0 && r.obj["headphone"] as? String == "arya")
+    #expect(r.obj["available"] as? [String] == ["arya", "hd600"])
+    #expect((r.obj["slots"] as? [String: Any])?["a"] as? String == "arya/main")
+    #expect(((r.obj["headphones"] as? [String: Any])?["hd600"] as? [String: Any])?["a"] as? String == "hd600/main")
+    // selecting one needs the daemon
+    #expect(cli(["headphone", "hd600"], dir).obj["error"] as? String == "daemon_not_running")
+}
+
+@Test func versionReportsTheRunningDaemon() throws {
+    let mock = MockDaemon { req in
+        req.method == "ping" ? .success(id: req.id, .object(["version": .string("9.9.9")])) : .failure(
+            id: req.id, code: "x", message: "x")
+    }
+    let r = cli(["version"], mock.dir)
+    #expect(r.exit == 0 && r.obj["daemon"] as? String == "9.9.9" && r.obj["cli"] as? String == EarqVersion.current)
+    #expect(cli(["version", "--bogus"], mock.dir).exit == 2)
+    _ = mock
+}
+
+@Test func profileApplyReadsAFileAndStoresUnderAHeadphone() throws {
+    let dir = tmpDir()
+    let file = dir.appendingPathComponent("body.json")
+    try Data(#"{"preamp_db":-2,"bands":[{"type":"peak","fc_hz":3000,"gain_db":-3,"q":4}]}"#.utf8).write(to: file)
+    let r = cli(["profile", "apply", "main", file.path, "--headphone", "arya"], dir)
+    #expect(r.exit == 0 && r.obj["name"] as? String == "arya/main" && r.obj["saved"] as? Bool == true)
+    let p = try ProfileStore(dir: dir.appendingPathComponent("profiles")).load("arya/main")
+    #expect(p.preampDb == -2 && p.bands.map(\.fcHz) == [3000])
+    // a full name ignores --headphone; a missing file path is not JSON
+    #expect(cli(["profile", "apply", "x/y", file.path, "--headphone", "arya"], dir).obj["name"] as? String == "x/y")
+    let missing = cli(["profile", "apply", "z", dir.appendingPathComponent("nope.json").path], dir)
+    #expect(missing.exit == 1 && missing.obj["error"] as? String == "invalid_json")
+}
