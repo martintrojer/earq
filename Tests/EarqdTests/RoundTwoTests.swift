@@ -336,13 +336,14 @@ struct IOFailureTests {
 
     @Test func transientStartFailureIsRetriedAutomatically() throws {
         let d = try Daemon()
-        try d.call("debug.iofail", ["start": .number(2)])
+        try d.call("debug.iofail", ["start_held": .bool(true)])
         try playing(d)
         let s = try d.status()
         #expect(s["io"]["running"].bool == false)
         #expect(s["io"]["error"].string?.contains("AudioDeviceStart") == true)
         #expect(s["io"]["format_error"].isNull)  // a start failure is not a format problem
-        #expect(eventually(6) { (try? d.status())?["io"]["running"].bool == true })  // backoff retry
+        try d.call("debug.iofail", ["start_held": .bool(false)])
+        #expect(eventually(12) { (try? d.status())?["io"]["running"].bool == true })  // backoff retry, no use
         #expect(try d.status()["io"]["error"].isNull)
         #expect(try d.status()["effective_state"].string == "a")
     }

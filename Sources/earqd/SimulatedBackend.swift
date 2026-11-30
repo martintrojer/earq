@@ -31,6 +31,7 @@ final class SimulatedBackend: AudioBackend {
     private var feedInput = false  // guarded by lock
     private var badBuffers = false  // guarded by lock: callbacks arrive with a mismatched output layout
     private var rate: Double = 48000  // guarded by lock
+    private var startHeld = false
     private var startFailures = 0  // injected AudioDeviceStart failures still to come
     private var destroyFails = false
     private var formatValid = false
@@ -170,8 +171,8 @@ final class SimulatedBackend: AudioBackend {
 
     func setIO(_ on: Bool) {
         if on && !snapshot.ioRunning && formatValid {
-            if startFailures > 0 {
-                startFailures -= 1
+            if startHeld || startFailures > 0 {
+                if startFailures > 0 { startFailures -= 1 }
                 snapshot.ioStartError = "AudioDeviceStart failed: simulated"
                 return
             }
@@ -228,8 +229,9 @@ final class SimulatedBackend: AudioBackend {
     // MARK: injected events (control queue)
 
     func simulateStall() { lock.lock(); stalled = true; lock.unlock() }
-    func setIOFailures(start: Int?, stop: Bool?, destroy: Bool?) {
+    func setIOFailures(start: Int?, startHeld: Bool?, stop: Bool?, destroy: Bool?) {
         if let start { startFailures = start }
+        if let startHeld { self.startHeld = startHeld }
         if let stop { stopFails = stop }
         if let destroy { destroyFails = destroy }
     }

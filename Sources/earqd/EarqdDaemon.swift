@@ -1747,7 +1747,8 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "debug.badbuffers": sim.setBadBuffers(bool(p["on"]) ?? true)
         case "debug.iofail":
             sim.setIOFailures(
-                start: try int(p["start"], "start", 0...1_000_000), stop: bool(p["stop"]), destroy: bool(p["destroy"]))
+                start: try int(p["start"], "start", 0...1_000_000), startHeld: bool(p["start_held"]),
+                stop: bool(p["stop"]), destroy: bool(p["destroy"]))
         case "debug.rebuild":
             // The aggregate dies and is rebuilt for the same UID and rate within one event.
             sim.killAggregate()
