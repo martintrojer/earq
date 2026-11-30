@@ -31,9 +31,11 @@ struct HotKeySpec: Equatable {
         kVK_ANSI_RightBracket: "]", kVK_ANSI_Minus: "-", kVK_ANSI_Equal: "=",
     ]
 
+    static func == (a: Self, b: Self) -> Bool { a.keyCode == b.keyCode && a.modifiers == b.modifiers }
+
     init?(_ s: String) {
         let parts = s.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
-        // Bare keys (e.g. "escape") are allowed: the hotkey only exists while a sweep plays.
+        // Bare keys (e.g. "escape") are allowed, useful for the sweep stop key.
         guard let key = parts.last, let code = Self.keys[key] else { return nil }
         var mods: UInt32 = 0
         var disp = ""
@@ -51,18 +53,30 @@ struct HotKeySpec: Equatable {
     }
 }
 
-// MARK: - Carbon global hotkeys (registered only while a sweep runs)
+// MARK: - Carbon global hotkeys
 
 final class HotKeyCenter {
-    enum Action: UInt32 { case stop = 3 }
-    private var refs: [EventHotKeyRef] = []
+    enum Action: CaseIterable {
+        case stop, toggle, cycle
+
+        func configured(in c: Config) -> String? {
+            switch self {
+            case .stop: return c.sweep.stopHotkey
+            case .toggle: return c.switch.toggleHotkey
+            case .cycle: return c.switch.cycleHotkey
+            }
+        }
+    }
+    private var refs: [Action: (ref: EventHotKeyRef, id: UInt32)] = [:]
+    private var nextID: UInt32 = 0
+    private var requested: [Action: HotKeySpec] = [:]
+    private var states: [Action: HotkeyState] = [:]
     private var handler: EventHandlerRef?
     private let signature: OSType = 0x6561_7271  // 'earq'
-    var onPress: ((Action) -> Void)?
-    var isRegistered: Bool { !refs.isEmpty }
+    var onPress: ((Action, HotKeySpec) -> Void)?
 
-    private func installHandler() {
-        guard handler == nil else { return }
+    private func installHandler() -> OSStatus {
+        guard handler == nil else { return noErr }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let cb: EventHandlerUPP = { _, event, user in
             guard let event, let user else { return OSStatus(eventNotHandledErr) }
@@ -72,38 +86,49 @@ final class HotKeyCenter {
                 nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
             guard s == noErr else { return s }
             let me = Unmanaged<HotKeyCenter>.fromOpaque(user).takeUnretainedValue()
-            if id.signature == me.signature, let a = Action(rawValue: id.id) { me.onPress?(a) }
+            guard id.signature == me.signature, let a = me.refs.first(where: { $0.value.id == id.id })?.key,
+                let key = me.requested[a]
+            else { return OSStatus(eventNotHandledErr) }
+            me.onPress?(a, key)
             return noErr
         }
-        InstallEventHandler(
+        return InstallEventHandler(
             GetApplicationEventTarget(), cb, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
     }
 
-    /// Returns the keys that could not be registered, with their OSStatus.
-    @discardableResult
-    func register(_ keys: [(Action, HotKeySpec)]) -> [(HotKeySpec, OSStatus)] {
-        unregister()
-        installHandler()
-        var failed: [(HotKeySpec, OSStatus)] = []
-        for (a, k) in keys {
+    /// Leave unchanged registrations alone when the sweep stop chord comes and goes.
+    /// Release changed chords first so a config reload can swap two actions' keys.
+    func sync(_ keys: [Action: HotKeySpec]) -> [Action: HotkeyState] {
+        let changed = Action.allCases.filter { keys[$0] != requested[$0] }
+        for a in changed {
+            if let entry = refs.removeValue(forKey: a) { UnregisterEventHotKey(entry.ref) }
+            states[a] = nil
+        }
+        requested = keys
+        for a in changed {
+            guard let k = keys[a] else { continue }
             var ref: EventHotKeyRef?
-            let s = RegisterEventHotKey(
-                k.keyCode, k.modifiers, EventHotKeyID(signature: signature, id: a.rawValue),
-                GetApplicationEventTarget(), 0, &ref)
+            nextID &+= 1  // events queued for a removed registration cannot trigger its replacement
+            let installed = installHandler()
+            let s =
+                installed != noErr
+                ? installed
+                : RegisterEventHotKey(
+                    k.keyCode, k.modifiers, EventHotKeyID(signature: signature, id: nextID),
+                    GetApplicationEventTarget(), 0, &ref)
             if s == noErr, let ref {
-                refs.append(ref)
+                refs[a] = (ref, nextID)
+                states[a] = .registered
             } else {
-                failed.append((k, s))
-                FileHandle.standardError.write(
-                    Data("earqd [warn] hotkey \(k.display) unavailable (\(s)); use the menubar\n".utf8))
+                states[a] = .failed("\(k.display) unavailable (OSStatus \(s)); use the menubar")
             }
         }
-        return failed
+        return states
     }
 
     func unregister() {
-        for r in refs { UnregisterEventHotKey(r) }
-        refs.removeAll()
+        _ = sync([:])
+        if let handler { RemoveEventHandler(handler); self.handler = nil }
     }
 }
 
@@ -144,7 +169,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var model = MenuModel()
     private var sweepItem: NSMenuItem?
     private var liveTimer: Timer?
-    private var registeredKeys: [String] = []
+    private var requestedKeys: [HotKeyCenter.Action: HotKeySpec]?
     private lazy var statusIcon: NSImage = Self.makeMenubarIcon()
 
     /// Crisp 18x18pt template icon (outlined ear + DSP waveform pulse).
@@ -208,16 +233,13 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        daemon.setHotkeyState(.idle)
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
-        hotkeys.onPress = { [weak self] a in
+        hotkeys.onPress = { [weak self] action, chord in
             guard let self else { return }
-            switch a {
-            case .stop: self.daemon.perform("tone.stop")
-            }
+            self.report(self.daemon.performHotkey(action, chord: chord))
         }
         daemon.setOnChange { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.refresh() } }
@@ -249,32 +271,18 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuild()
     }
 
-    /// Carbon hotkeys exist only while a sweep plays; unregistered as soon as it ends.
     private func syncHotkeys() {
-        guard model.sweeping else {
-            if hotkeys.isRegistered {
-                hotkeys.unregister(); registeredKeys = []
-                daemon.log(.info, "sweep ended: global hotkeys unregistered")
-            }
-            daemon.setHotkeyState(.idle)
-            return
+        var keys: [HotKeyCenter.Action: HotKeySpec] = [:]
+        for a in HotKeyCenter.Action.allCases where a != .stop || model.sweeping {
+            keys[a] = a.configured(in: model.config).flatMap(HotKeySpec.init)
         }
-        let s = model.config.sweep
-        let want = [s.stopHotkey]
-        guard want != registeredKeys || !hotkeys.isRegistered else { return }
-        var keys: [(HotKeyCenter.Action, HotKeySpec)] = []
-        guard let k = HotKeySpec(s.stopHotkey) else {
-            daemon.setHotkeyState(.failed("unparseable \(s.stopHotkey)")); return
+        guard keys != requestedKeys else { return }
+        let states = hotkeys.sync(keys)
+        for (a, state) in states where keys[a] != requestedKeys?[a] {
+            if case .failed(let reason) = state { daemon.log(.warn, "hotkey \(reason)") }
         }
-        keys.append((.stop, k))
-        let failed = hotkeys.register(keys)
-        registeredKeys = want
-        if let f = failed.first {
-            daemon.setHotkeyState(.failed("\(f.0.display) unavailable (OSStatus \(f.1)); use the menubar Stop"))
-        } else {
-            daemon.setHotkeyState(.registered)
-            daemon.log(.info, "sweep running: registered \(k.display)")
-        }
+        requestedKeys = keys
+        daemon.setHotkeyStates(keys, states)
     }
 
     /// Tone completion is sample-counted in earq_dsp; poll so the menu (and hotkeys) follow it,
@@ -355,18 +363,21 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let h = m.headphone, n.hasPrefix("\(h)/") { return String(n.dropFirst(h.count + 1)) }
             return n
         }
+        let toggle = c.switch.toggleHotkey.flatMap(HotKeySpec.init).map { " · \($0.display) Toggle" } ?? ""
+        let cycle = c.switch.cycleHotkey.flatMap(HotKeySpec.init).map { " · \($0.display) Cycle" } ?? ""
+        // Chord labels (not local AppKit key equivalents): these actions are relative to the current preset.
         func level(_ i: Int) -> String {
             guard let db = m.loudness[i] else { return "" }
             return " — \(fmt(db)) dB est., \(fmt(m.trims[i])) dB trim"
         }
         _ = add(
-            menu, "Preset A: \(disp(m.slotNames[0]))" + level(0) + (m.desired == .a ? note : ""),
+            menu, "Preset A: \(disp(m.slotNames[0]))" + level(0) + toggle + cycle + (m.desired == .a ? note : ""),
             #selector(useState(_:)), rep: "a", on: m.desired == .a, enabled: m.slotNames[0] != nil)
         _ = add(
-            menu, "Preset B: \(disp(m.slotNames[1]))" + level(1) + (m.desired == .b ? note : ""),
+            menu, "Preset B: \(disp(m.slotNames[1]))" + level(1) + toggle + cycle + (m.desired == .b ? note : ""),
             #selector(useState(_:)), rep: "b", on: m.desired == .b, enabled: m.slotNames[1] != nil)
         _ = add(
-            menu, "Off (bypass)" + level(2) + (m.desired == .off ? note : ""), #selector(useState(_:)),
+            menu, "Off (bypass)" + level(2) + cycle + (m.desired == .off ? note : ""), #selector(useState(_:)),
             rep: "off",
             on: m.desired == .off)
         menu.addItem(.separator())

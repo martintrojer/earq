@@ -453,8 +453,23 @@ final class EarqdDaemon: AudioBackendDelegate {
         guard c.sweep.levelDbfs.isFinite, c.sweep.levelDbfs <= 0, c.sweep.levelDbfs >= -120 else {
             throw bad("sweep.level_dbfs", "must be in [-120, 0] (the -20 dBFS post-DSP ceiling still applies)")
         }
-        for (k, v) in [("sweep.stop_hotkey", c.sweep.stopHotkey)] {
-            guard HotKeySpec(v) != nil else { throw bad(k, "unparseable hotkey \(v) (expected e.g. escape or ctrl+x)") }
+        var chords: [(String, HotKeySpec)] = []
+        for (k, value) in [
+            ("sweep.stop_hotkey", c.sweep.stopHotkey),
+            ("switch.toggle_hotkey", c.switch.toggleHotkey),
+            ("switch.cycle_hotkey", c.switch.cycleHotkey),
+        ] {
+            guard let value else { continue }
+            guard let chord = HotKeySpec(value) else {
+                throw bad(k, "unparseable hotkey \(value) (expected e.g. escape or ctrl+x)")
+            }
+            if k != "sweep.stop_hotkey", chord == HotKeySpec("cmd+;") {
+                throw bad(k, "cmd+; is reserved for spelling in other apps")
+            }
+            if let existing = chords.first(where: { $0.1 == chord }) {
+                throw bad(k, "duplicates \(existing.0)")
+            }
+            chords.append((k, chord))
         }
         if case .app(let id) = c.input.source, id.isEmpty { throw bad("input.source", "must be a bundle ID or system") }
         if let h = c.headphone, !ProfileStore.validSegment(h) { throw bad("headphone", "invalid headphone name \(h)") }
@@ -477,6 +492,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         full.headphone = "x"
         full.slots = .init(a: "x", b: "x"); full.output.device = "x"; full.autoeq.formFactor = "x"
         full.profiles.dir = "x"; full.autoeq.cacheDir = "x"
+        full.switch.toggleHotkey = "x"; full.switch.cycleHotkey = "x"
         var out: [String: JSONValue] = [:]
         func walk(_ v: JSONValue, _ prefix: String) {
             if case .object(let o) = v {
@@ -490,6 +506,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     }()
     static let nullableKeys: Set<String> = [
         "headphone", "slots.a", "slots.b", "output.device", "autoeq.form_factor", "profiles.dir", "autoeq.cache_dir",
+        "switch.toggle_hotkey", "switch.cycle_hotkey",
     ]
 
     /// The config as reported to clients: unset (automatic) paths read as the effective directory.
@@ -1378,7 +1395,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "run_id": opt(tone?.runId),
             "hold_silence": .bool(holdSilence),
             "stop_hotkey": .string(config.sweep.stopHotkey),
-            "hotkey": .string(hotkeyState.text),
+            "hotkey": .string(hotkeyState(.stop).text),
             "stops": .array(marks.map { jsonValue($0) }),
             "armed": .bool(arming.isArmed),
             "route": opt(arming.currentRoute),
@@ -1508,6 +1525,11 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "error": opt(s.ioStopError ?? ioStartError),
                 "stalled": .bool(stalled), "watchdog_timeout_s": .number(options.watchdogTimeout),
             ]),
+            "switch": .object([
+                "toggle_hotkey": opt(config.switch.toggleHotkey), "cycle_hotkey": opt(config.switch.cycleHotkey),
+                "toggle_hotkey_state": .string(hotkeyState(.toggle).text),
+                "cycle_hotkey_state": .string(hotkeyState(.cycle).text),
+            ]),
             "clipping": .object(["clipped": .bool(clipped), "peak_dbfs": opt(pk)]),
             "tone": toneJSON(),
             "tcc": .string(tcc.rawValue),
@@ -1573,10 +1595,50 @@ final class EarqdDaemon: AudioBackendDelegate {
     }
     func uiDisarm() { queue.sync { disarmTones() } }
 
-    /// The menubar reports whether the stop hotkey is live ("registered", "idle", "failed: ...").
-    /// Headless daemons never register one.
-    private var hotkeyState = HotkeyState.unavailable("headless (no menubar)")
-    func setHotkeyState(_ s: HotkeyState) { queue.async { self.hotkeyState = s } }
+    private var requestedKeys: [HotKeyCenter.Action: HotKeySpec] = [:]
+    private var registeredKeys: [HotKeyCenter.Action: HotkeyState] = [:]
+
+    func setHotkeyStates(_ keys: [HotKeyCenter.Action: HotKeySpec], _ states: [HotKeyCenter.Action: HotkeyState]) {
+        queue.async {
+            self.requestedKeys = keys; self.registeredKeys = states
+        }
+    }
+
+    private func hotkeyState(_ action: HotKeyCenter.Action) -> HotkeyState {
+        if options.headless { return .unavailable("headless (no menubar)") }
+        if action == .stop, !(toneBusy && tone?.kind == .sweep) { return .idle }
+        guard let chord = action.configured(in: config).flatMap(HotKeySpec.init) else {
+            return .unavailable("not configured")
+        }
+        guard chord == requestedKeys[action], let state = registeredKeys[action] else {
+            return .unavailable("registration pending")
+        }
+        return state
+    }
+
+    func performHotkey(_ action: HotKeyCenter.Action, chord: HotKeySpec) -> Result<JSONValue, EarqError> {
+        do { return .success(try queue.sync { try pressHotkey(action, chord: chord) }) } catch let e as EarqError {
+            // A queued Carbon event can outlive a config change or sweep. Ignore it.
+            if e.code == "hotkey_unavailable" { return .success(.null) }
+            return .failure(e)
+        } catch { return .failure(EarqError("internal", "\(error)")) }
+    }
+
+    private func pressHotkey(_ action: HotKeyCenter.Action, chord: HotKeySpec? = nil) throws -> JSONValue {
+        guard let current = action.configured(in: config).flatMap(HotKeySpec.init), chord == nil || chord == current
+        else {
+            throw EarqError("hotkey_unavailable", "hotkey is not configured for this chord")
+        }
+        let next: EarqState
+        switch action {
+        case .stop:
+            guard toneBusy && tone?.kind == .sweep else { throw EarqError("hotkey_unavailable", "no active sweep") }
+            return stopTone()
+        case .toggle: next = config.state == .a ? .b : .a
+        case .cycle: next = config.state == .a ? .b : config.state == .b ? .off : .a
+        }
+        return try use(["state": .string(next.rawValue)])
+    }
 
     // MARK: IPC
 
@@ -1841,6 +1903,12 @@ final class EarqdDaemon: AudioBackendDelegate {
             throw EarqError("unknown_method", "debug methods need --simulate")
         }
         switch method {
+        case "debug.hotkey":
+            switch str(p["action"]) {
+            case "toggle": return try pressHotkey(.toggle)
+            case "cycle": return try pressHotkey(.cycle)
+            default: throw EarqError("usage", "action must be toggle|cycle")
+            }
         case "debug.arm":
             // Same confirmation path as the menubar. Omitted route/generation means "confirm what
             // is current right now"; passing a captured token simulates a stale dialog.

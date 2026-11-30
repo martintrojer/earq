@@ -109,12 +109,19 @@ public struct Config: Codable, Equatable, Sendable {
     public struct Switch: Codable, Equatable, Sendable {
         public var crossfadeMs: Double
         public var levelMatch: Bool
-        public init(crossfadeMs: Double = 10, levelMatch: Bool = false) {
+        public var toggleHotkey: String?
+        public var cycleHotkey: String?
+        public init(
+            crossfadeMs: Double = 10, levelMatch: Bool = false, toggleHotkey: String? = nil, cycleHotkey: String? = nil
+        ) {
             self.crossfadeMs = crossfadeMs; self.levelMatch = levelMatch
+            self.toggleHotkey = toggleHotkey; self.cycleHotkey = cycleHotkey
         }
         enum CodingKeys: String, CodingKey {
             case crossfadeMs = "crossfade_ms"
             case levelMatch = "level_match"
+            case toggleHotkey = "toggle_hotkey"
+            case cycleHotkey = "cycle_hotkey"
         }
 
         /// Omitted keys fall back to documented defaults.
@@ -123,6 +130,8 @@ public struct Config: Codable, Equatable, Sendable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             crossfadeMs = c.contains(.crossfadeMs) ? try c.decode(Double.self, forKey: .crossfadeMs) : d.crossfadeMs
             levelMatch = c.contains(.levelMatch) ? try c.decode(Bool.self, forKey: .levelMatch) : d.levelMatch
+            toggleHotkey = try c.decodeIfPresent(String.self, forKey: .toggleHotkey)
+            cycleHotkey = try c.decodeIfPresent(String.self, forKey: .cycleHotkey)
         }
     }
     public struct Headroom: Codable, Equatable, Sendable {
