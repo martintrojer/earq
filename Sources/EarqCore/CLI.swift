@@ -375,8 +375,22 @@ private func doctor(_ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
             try p.run(); p.waitUntilExit()
             let msg = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            add("bundle_signing", p.terminationStatus == 0 ? "ok" : "error",
-                p.terminationStatus == 0 ? "\(app) signature valid" : "\(app): \(msg.isEmpty ? "signature invalid" : msg)")
+            if p.terminationStatus == 0 {
+                let dv = Process()
+                dv.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+                dv.arguments = ["-dv", app]
+                let dvErr = Pipe(); dv.standardError = dvErr; dv.standardOutput = Pipe()
+                var adhoc = false
+                if (try? dv.run()) != nil {
+                    dv.waitUntilExit()
+                    let info = String(decoding: dvErr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    adhoc = info.contains("Signature=adhoc")
+                }
+                add("bundle_signing", adhoc ? "warn" : "ok",
+                    adhoc ? "\(app) is ad-hoc signed; TCC grants reset on rebuild — use a stable self-signed identity" : "\(app) signature valid")
+            } else {
+                add("bundle_signing", "error", "\(app): \(msg.isEmpty ? "signature invalid" : msg)")
+            }
         } catch { add("bundle_signing", "warn", "\(app) found but codesign could not run: \(error)") }
     } else {
         add("bundle_signing", "error", "earqd.app not found in: \(env.appSearchPaths.joined(separator: ", "))")

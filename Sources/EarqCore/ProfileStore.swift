@@ -109,7 +109,9 @@ public enum EQMath {
         let all = bands.filter { appliesTo($0, left: left) } + tiltBands(tilt)
         func h(_ f: Double) -> Double { all.reduce(0) { $0 + bandDb($1, at: f, fs: fs) } }
         let nyq = fs / 2
-        var fs_ = logGrid(from: 1, to: nyq, points: 3000)
+        let minFc = all.map(\.fcHz).filter { $0 > 0 }.min() ?? 1.0
+        let lo = max(1e-3, min(1.0, minFc / 10.0))
+        var fs_ = [0.0] + logGrid(from: lo, to: nyq, points: 3000)
         fs_ += all.map(\.fcHz).filter { $0 > 0 && $0 <= nyq }
         fs_.sort()
         let v = fs_.map(h)
@@ -352,7 +354,9 @@ public struct ProfileStore {
         var mult = 1.0
         if t.hasSuffix("k") { mult = 1000; t.removeLast() }
         guard let v = Double(t), v.isFinite, v > 0 else { return nil }
-        return v * mult
+        let hz = v * mult
+        guard hz.isFinite, hz > 0 else { return nil }
+        return hz
     }
 }
 
