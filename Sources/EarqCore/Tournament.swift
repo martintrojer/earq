@@ -123,7 +123,7 @@ struct TournamentStore {
     /// atomically replaced snapshot; mutations fail fast while a waited round is in progress.
     func locked<T>(_ body: () throws -> T) throws -> T {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let fd = open(dir.appendingPathComponent(".tournament.lock").path, O_CREAT | O_RDWR, 0o600)
+        let fd = open(dir.appendingPathComponent(".tournament.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw EarqError("lock_failed", "cannot open tournament lock") }
         defer { close(fd) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {

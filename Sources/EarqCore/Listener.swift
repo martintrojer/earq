@@ -187,7 +187,7 @@ public struct ListenerStore: Sendable {
     public func update(_ body: (inout ListenerProfile) throws -> Void) throws -> ListenerProfile {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let fd = open(dir.appendingPathComponent(".listener.lock").path, O_CREAT | O_RDWR, 0o644)
+        let fd = open(dir.appendingPathComponent(".listener.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
         guard fd >= 0 else { throw EarqError("lock_failed", "cannot open listener lock") }
         defer { close(fd) }
         guard flock(fd, LOCK_EX) == 0 else { throw EarqError("lock_failed", "flock failed") }

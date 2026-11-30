@@ -272,7 +272,7 @@ public struct ProfileStore {
         if !FileManager.default.fileExists(atPath: ignore.path) {
             try? Data(".lock\n".utf8).write(to: ignore, options: .atomic)
         }
-        let fd = open(dir.appendingPathComponent(".lock").path, O_CREAT | O_RDWR, 0o644)
+        let fd = open(dir.appendingPathComponent(".lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
         guard fd >= 0 else {
             throw EarqError("lock_failed", "cannot open profile lock: \(String(cString: strerror(errno)))")
         }

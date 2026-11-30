@@ -343,7 +343,8 @@ struct WaitedResponseTests {
     #expect(!first.contains("--kind"))
     let firstArgs = first.split(separator: " ").dropFirst().map(String.init)
     #expect(d.cli(firstArgs, exit: 1)["error"].string == "not_armed")
-    #expect(d.cli(base + ["result", "--apply"], exit: 1)["error"].string == "tournament_incomplete")
+    let inc = d.cli(base + ["result", "--apply"], exit: 1)
+    #expect(inc["error"].string == "tournament_incomplete", "\(inc)")
     try d.arm()
     for i in 0..<3 {
         let cmd = try #require(d.cli(base + ["next"])["command"].string)
