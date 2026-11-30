@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | `Sources/earq_dsp/` | C11 | Hard real-time IOProc (`earq_io_render`), 64-bit Cytomic TPT-SVF filter chains, complementary linear crossfade, epoch/ack chain reclamation, sample-rate-invariant pink noise + cascaded fractional-octave bandpass, sample-counted sweep/audition engine, `-20 dBFS` post-DSP tone ceiling, peak metering. |
 | `Sources/EarqCore/` | Swift | Shared `Codable` models (`Profile`, `Config`, IPC payloads), `ProfileStore` (atomic writes, `--if-rev`, advisory `locked`, RBJ curve/headroom math), `AutoEq` (index search, strict `ParametricEQ.txt` parser/exporter, `LS`/`HS` `S=0.9` conversion, `--up-to` report), `IPCClient`. |
-| `Sources/earq/` | Swift | Agent-only 18-command JSON-first CLI. Offline profile/AutoEq commands work without `earqd`; daemon commands fail fast with `daemon_not_running`. |
+| `Sources/earq/` | Swift | Agent-only JSON-first CLI (see `earq help`). Offline profile/AutoEq commands work without `earqd`; daemon commands fail fast with `daemon_not_running`. |
 | `Sources/earqd/` | Swift | Menubar daemon (`earqd.app`). Single writer for `config.json` (exclusive `earqd.lock`), Core Audio private aggregate + dynamic tap lifecycle, idle-sleep gating, format quiesce, stall watchdog, sleep/wake & hot-plug recovery, route-bound local tone arming. |
 
 ## Key invariants

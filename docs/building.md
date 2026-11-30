@@ -2,7 +2,7 @@
 
 ## Option A: Install a prebuilt DMG (recommended)
 
-Download `earq-<version>-macos-arm64.dmg` from [GitHub Releases](../../releases). Each DMG contains:
+Download `earq-<version>-macos-<arch>.dmg` from [GitHub Releases](../../releases). Each DMG contains:
 - `earqd.app` (menubar daemon + bundled `earq` CLI)
 - `install.sh` (one-line setup helper)
 - the `earq-setup` agent skill, built into the CLI (`earq skill`; `earq skill install` writes the stub)
@@ -57,5 +57,5 @@ macOS tracks **System Audio Recording** permissions (TCC) by code-signing identi
 
 ## CI & Releases
 
-- **CI (`.github/workflows/ci.yml`):** Runs `swift build`, `swift test`, `./scripts/bundle-earqd.sh release`, and `codesign --verify` on every push to `main` and pull request (`macos-15`).
-- **Release (`.github/workflows/release.yml`):** Tagging `v*` (e.g. `git tag v0.1.0 && git push --tags`) or triggering `workflow_dispatch` runs tests, builds the release DMG + SHA-256 checksum, and publishes them to a GitHub Release.
+- **CI (`.github/workflows/ci.yml`):** On every push to `main` and pull request (`macos-15`): a `lint` job (`./scripts/lint.sh`: format, warnings-as-errors, clang analyzer) and a test job (`swift build --disable-sandbox`, `swift test --disable-sandbox`, `./scripts/bundle-earqd.sh release`, `codesign --verify`).
+- **Release (`.github/workflows/release.yml`):** Tagging `v*` (e.g. `git tag v0.1.0 && git push --tags`) builds the release DMG + SHA-256 checksum and publishes them to a GitHub Release. `workflow_dispatch` builds and uploads the artifact only; publishing is tag-only.

@@ -30,7 +30,7 @@ fi
 
 echo "Installing the earq-setup agent skill..."
 # A small stub that defers to `earq skill`, so app updates update the instructions too.
-"$APP/Contents/MacOS/earq" skill install >/dev/null
+"$APP/Contents/MacOS/earq" skill install >/dev/null || echo "warning: skill install failed; run 'earq skill install' to see why" >&2
 
 PROFILES="$HOME/Library/Application Support/earq/profiles"
 mkdir -p "$PROFILES"
