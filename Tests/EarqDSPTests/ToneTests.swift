@@ -373,3 +373,16 @@ func pinkRMSAndSpectrumAtDifferentSampleRates(_ rate: Double) throws {
     #expect(abs(20 * log10(rms(elsewhere[...]) / rms(plain[...]))) < 0.3)  // inaudible 2 octaves away
     #expect(boosted.allSatisfy { abs($0) <= 0.1 })  // still under the tone ceiling
 }
+
+@Test func injectedFaultAboveTheCeilingIsLimitedToTheCeiling() throws {
+    let dsp = try DSP()
+    defer { earq_engine_destroy(dsp.e) }
+    var p = sweep(EARQ_SIG_SINE, from: 1000, to: 1000, level: -20)
+    p.has_inject = true
+    p.inject = band(EARQ_BAND_PEAK, 1000, 9, 4)  // -20 dBFS RMS sine (peak 0.14) + 9 dB
+    try #require(earq_tone_start_sweep(dsp.e, &p, 1) == EARQ_OK)
+    let (l, r) = dsp.render(48_000)
+    let peak = (l + r).map { abs(Double($0)) }.max()!
+    #expect(peak <= 0.1 && peak > 0.0999)
+    #expect(earq_engine_tone_limits(dsp.e) > 0)
+}

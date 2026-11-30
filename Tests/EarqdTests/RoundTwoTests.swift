@@ -196,3 +196,76 @@ struct ClippingStatusTests {
         #expect(s["clipping"]["clipped"].bool == false)
     }
 }
+
+@Suite("tone ceiling and arming")
+struct CeilingAndArmingTests {
+    @Test func configuredLevelAboveTheCeilingStillClampsSweepAndAudition() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        try d.call("config", ["key": .string("sweep.level_dbfs"), "value": .number(0)])
+        let s = try d.call("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000)])
+        #expect(s["level_dbfs"].number == -20)
+        #expect(try d.call("tone.status")["run"]["level_dbfs"].number == -20)
+        let a = try d.call("tone.audition", ["at_hz": .number(1000), "burst_seconds": .number(0.5)])
+        #expect(a["level_dbfs"].number == -20)
+        let explicit = try d.call(
+            "tone.audition", ["at_hz": .number(1000), "level_dbfs": .number(-5), "burst_seconds": .number(0.5)])
+        #expect(explicit["level_dbfs"].number == -20)
+        try d.call("tone.stop")
+    }
+
+    @Test func disarmingMidToneAbortsItAndReleasesHold() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.fastSweeps(0.1)
+        try d.arm()
+        try d.call("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "hold_silence": .bool(true)])
+        let t = try d.call("debug.arm", ["armed": .bool(false)])
+        #expect(t["armed"].bool == false && t["status"].string == "armed_required")
+        #expect(t["run"]["outcome"].string == "aborted: disarmed")
+        #expect(t["hold_silence"].bool == false)
+        #expect(d.error("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000)]) == "not_armed")
+    }
+
+    @Test func unarmedTrainingIsRejectedWithExitOne() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.profile("ar5000/main")
+        let env = CLIEnv(paths: d.paths, appSearchPaths: [])
+        for args in [
+            ["train", "trial", "ar5000/main", "--kind", "peak"], ["train", "quiz", "ar5000/main", "--kind", "dip"],
+        ] {
+            let r = runCLI(args, env: env)
+            #expect(r.exit == 1, "\(args)")
+            let o = try JSONDecoder().decode(JSONValue.self, from: Data(r.stdout.utf8))
+            #expect(o["error"].string == "not_armed", "\(args)")
+        }
+        #expect(try d.call("tone.status")["run"].isNull)  // nothing ever played
+    }
+
+    @Test func debugArmingNeedsSimulate() throws {
+        // Core Audio backend, but detached with no output.device: no aggregate, tap or IO is created.
+        var tmpl = Array("/tmp/eqd-XXXXXX".utf8CString)
+        let dir = URL(fileURLWithPath: String(cString: try #require(mkdtemp(&tmpl))))
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let p = Process()
+        p.executableURL = try Bin.earqd()
+        p.arguments = ["--headless"]
+        p.environment = ProcessInfo.processInfo.environment.merging(["EARQ_SUPPORT_DIR": dir.path]) { $1 }
+        p.standardError = FileHandle.nullDevice
+        p.standardOutput = FileHandle.nullDevice
+        try p.run()
+        defer { p.terminate(); p.waitUntilExit() }
+        let c = IPCClient(socketPath: dir.appendingPathComponent("earqd.sock").path, timeout: 5)
+        #expect(eventually(10) { (try? c.call("ping", timeout: 1)) != nil })
+        #expect(try c.call("status")["mode"]["simulated"].bool == false)
+        for m in ["debug.arm", "debug.device", "debug.rebuild"] {
+            do {
+                _ = try c.call(m, ["armed": .bool(true)])
+                Issue.record("\(m) succeeded without --simulate")
+            } catch let e as EarqError { #expect(e.code == "unknown_method", "\(m)") }
+        }
+        #expect(try c.call("tone.status")["armed"].bool == false)
+    }
+}
