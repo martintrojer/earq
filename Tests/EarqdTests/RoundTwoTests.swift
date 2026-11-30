@@ -1,4 +1,5 @@
 import Foundation
+import earq_dsp
 import Testing
 
 @testable import EarqCore
@@ -267,5 +268,41 @@ struct CeilingAndArmingTests {
             } catch let e as EarqError { #expect(e.code == "unknown_method", "\(m)") }
         }
         #expect(try c.call("tone.status")["armed"].bool == false)
+    }
+}
+
+@Suite("auto headroom")
+struct AutoHeadroomTests {
+    func peakDb(_ bands: [(Double, Double, Double)], rate: Double) -> Double {
+        var d = earq_chain_desc()
+        d.band_count = UInt32(bands.count)
+        withUnsafeMutableBytes(of: &d.bands) { raw in
+            let b = raw.bindMemory(to: earq_band.self)
+            for (i, x) in bands.enumerated() {
+                b[i] = earq_band(type: EARQ_BAND_PEAK, channel: EARQ_CH_BOTH, fc_hz: x.0, gain_db: x.1, q: x.2, enabled: true)
+            }
+        }
+        return earq_curve_peak_db(&d, EARQ_CH_BOTH, rate)
+    }
+
+    @Test func autoPreampFollowsTheEngineRate() throws {
+        let d = try Daemon()
+        let bands: [(Double, Double, Double)] = [(16000, 12, 2), (23000, 12, 2)]
+        let json = #"{"preamp_db": 0, "bands": [{"type":"peak","fc_hz":16000,"gain_db":12,"q":2},"#
+            + #"{"type":"peak","fc_hz":23000,"gain_db":12,"q":2}]}"#
+        try d.store.apply(name: "air", json: Data(json.utf8))
+        try d.call("config", ["key": .string("headroom.mode"), "value": .string("auto")])
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-dac")])
+        try d.call("slots", ["a": .string("air")])
+        try d.call("use", ["state": .string("a")])
+        let at48 = try #require(try d.status()["slots"]["a"]["preamp_db"].number)
+        #expect(abs(at48 - (-peakDb(bands, rate: 48000) - 1)) < 1e-6)
+        let s = try d.call("debug.device", ["uid": .string("sim-dac"), "rate": .number(96000)])
+        let at96 = try #require(s["slots"]["a"]["preamp_db"].number)
+        #expect(abs(at96 - (-peakDb(bands, rate: 96000) - 1)) < 1e-6)
+        #expect(abs(at96 - at48) > 1)  // bilinear warping really does change the overlap
+        // profile mode reports the profile's own preamp
+        try d.call("config", ["key": .string("headroom.mode"), "value": .string("profile")])
+        #expect(try d.status()["slots"]["a"]["preamp_db"].number == 0)
     }
 }

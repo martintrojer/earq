@@ -138,6 +138,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         var error: String?
         var mtime: Date?
         var chainLoaded = false
+        var preampDb: Double?  // applied preamp (auto headroom is resolved at the engine rate)
     }
     private var slots = [Slot(), Slot()]
 
@@ -608,7 +609,8 @@ final class EarqdDaemon: AudioBackendDelegate {
             if slots[i].profile?.rev != p.rev || slots[i].name != name {
                 log(.info, "slot \(Self.letter(i)): \(name) rev \(p.rev) active")
             }
-            slots[i] = Slot(name: name, profile: p, error: nil, mtime: mt, chainLoaded: true)
+            slots[i] = Slot(
+                name: name, profile: p, error: nil, mtime: mt, chainLoaded: true, preampDb: try chainDesc(p).preamp_db)
         } catch {
             let msg = Self.describe(error)
             if slots[i].name == name && slots[i].chainLoaded {
@@ -637,8 +639,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             throw EarqError("profile_invalid", "\(p.name): too many bands")
         }
         var d = earq_chain_desc()
-        d.preamp_db =
-            config.headroom.mode == .auto ? EQMath.steadyStatePreamp(bands: p.bands, tilt: p.tilt) : p.preampDb
+        d.preamp_db = 0
         d.tilt_db = p.tilt.db
         d.tilt_exclude_mid = p.tilt.excludeMid
         d.band_count = UInt32(p.bands.count)
@@ -647,6 +648,13 @@ final class EarqdDaemon: AudioBackendDelegate {
             for (i, x) in p.bands.enumerated() {
                 b[i] = Self.cBand(x.type, x.channel, fc: x.fcHz, gain: x.gainDb, q: x.q, enabled: x.enabled)
             }
+        }
+        if config.headroom.mode == .auto {
+            // Same evaluator and rate as the renderer: warping near Nyquist changes how bands overlap.
+            let peak = earq_curve_peak_db(&d, EARQ_CH_BOTH, engineRate)
+            d.preamp_db = peak.isFinite ? min(0, -peak - 1.0) : 0  // invalid at this rate: makeChain rejects it
+        } else {
+            d.preamp_db = p.preampDb
         }
         return d
     }
@@ -1291,6 +1299,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         let s = slots[i]
         return .object([
             "name": opt(slotName(i)), "rev": opt(s.profile?.rev), "loaded": .bool(s.chainLoaded), "error": opt(s.error),
+            "preamp_db": opt(s.chainLoaded ? s.preampDb : nil),
         ])
     }
 
