@@ -123,6 +123,19 @@ public enum Commands {
                 OptSpec(name: "unlock", kind: .flag, help: "allow editing a locked profile"),
             ]),
         CommandSpec(
+            path: ["profile", "simplify"], summary: "Fit adjacent EQ bands into fewer bands within an error budget.",
+            args: [profileArg()],
+            options: [
+                OptSpec(
+                    name: "max-error-db", kind: .number, help: "per-ear response error budget in dB",
+                    defaultValue: "0.5"),
+                OptSpec(
+                    name: "within-octaves", kind: .number, help: "maximum separation between band centres",
+                    defaultValue: "0.33"),
+                OptSpec(name: "dry-run", kind: .flag, help: "report the fit without writing or reloading"),
+                OptSpec(name: "if-rev", kind: .string, help: "refuse unless the stored rev matches"),
+            ]),
+        CommandSpec(
             path: ["profile", "export"], summary: "Export as AutoEq ParametricEQ.txt (JSON-wrapped unless --raw).",
             args: [profileArg()],
             options: [

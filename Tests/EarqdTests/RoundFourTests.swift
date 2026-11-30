@@ -331,6 +331,21 @@ struct WaitedResponseTests {
     }
 }
 
+@Test func simplifyReloadsAnActiveProfileButPreviewDoesNot() throws {
+    let d = try Daemon()
+    try d.setUpPresetA()
+    let body =
+        #"{"bands":[{"type":"peak","fc_hz":7000,"gain_db":-3,"q":4},{"type":"peak","fc_hz":8400,"gain_db":-3,"q":4}]}"#
+    let initial = d.cli(["profile", "apply", "p1", body])
+    let preview = d.cli(["profile", "simplify", "p1", "--dry-run"])
+    #expect(preview["saved"].bool == false && preview["merges"].array.count == 1)
+    #expect(try d.store.load("p1").rev == initial["rev"].string)
+    let saved = d.cli(["profile", "simplify", "p1"])
+    #expect(saved["active"].bool == true)
+    #expect(saved["rev"].string == preview["rev"].string)
+    #expect(saved["rev"].string == (try d.store.load("p1")).rev)
+}
+
 /// Quiz rounds that complete the quiz phase (both kinds passed at the bottom rung).
 private func quizDone() -> [Trial] {
     [1.0, 1.0].enumerated().flatMap { i, g in

@@ -250,30 +250,35 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
             input = env.readStdin()
         }
         let r = try st.apply(name: n, json: input, ifRev: a.opts["if-rev"], unlock: a.flags.contains("unlock"))
-        let curve = ProfileStore.curve(r.profile, at: [])
-        var o: [String: JSONValue] = [
-            "saved": .bool(true), "name": .string(n), "rev": .string(r.profile.rev),
-            "previous_rev": r.previousRev.map { .string($0) } ?? .null, "changed": .bool(r.changed),
-            "peak_boost_db": .number(curve.peakBoostDb), "steady_state_preamp_db": .number(curve.steadyStatePreampDb),
-            "warnings": .array(curve.warning.map { [.string($0)] } ?? []),
-        ]
-        if r.changed {
-            // Single reload notification; saved != active.
-            // `active` only on explicit daemon evidence: result {"active": true}. A bare ack means saved only.
-            do {
-                let res = try client.call("profile.reload", ["name": .string(n), "rev": .string(r.profile.rev)])
-                var active = false
-                if case .object(let ro) = res, case .bool(true)? = ro["active"] { active = true }
-                o["active"] = .bool(active); o["daemon"] = res
-            } catch let e as EarqError where e.code == "daemon_not_running" {
-                o["active"] = .bool(false); o["daemon"] = .string("not_running")
-            } catch let e as EarqError {
-                o["active"] = .bool(false); o["daemon"] = .string("\(e.code): \(e.message)")
-            }
-        } else {
-            o["active"] = .null
+        return .object(profileWriteReport(r, name: n, saved: true, client: client))
+    case "simplify":
+        let n = try name()
+        let maxError = try a.num("max-error-db") ?? 0.5, within = try a.num("within-octaves") ?? 0.33
+        guard maxError > 0, within > 0 else {
+            throw EarqError("usage", "--max-error-db and --within-octaves must be positive")
         }
-        return .object(o)
+        let original = try st.load(n)
+        guard !original.locked else { throw EarqError("locked", "profile \(n) is locked") }
+        if let want = a.opts["if-rev"], want != original.rev {
+            throw EarqError(
+                "rev_mismatch", "expected rev \(want) but profile is at \(original.rev)",
+                details: ["current_rev": .string(original.rev)])
+        }
+        var p = try ProfileStore.normalize(original)
+        let merges = ProfileStore.simplify(&p, maxError: maxError, withinOctaves: within)
+        let dryRun = a.flags.contains("dry-run"), save = !dryRun && !merges.isEmpty
+        if !merges.isEmpty {
+            p.name = n
+            p = try ProfileStore.normalize(p)
+        }
+        var r = ProfileStore.ApplyResult(profile: p, previousRev: original.rev, changed: !merges.isEmpty)
+        if save {
+            r = try st.apply(name: n, json: JSONEncoder().encode(p), ifRev: original.rev)
+        }
+        var report = profileWriteReport(r, name: n, saved: save, client: client)
+        report["dry_run"] = .bool(dryRun)
+        report["merges"] = jsonValue(merges)
+        return .object(report)
     case "export":
         let p = try st.load(try name())
         let ex = try AutoEq.export(p, allowLossy: a.flags.contains("allow-lossy") || a.flags.contains("flatten"))
@@ -336,6 +341,36 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
         ])
     default: throw EarqError("usage", "unknown profile subcommand \(sub)")
     }
+}
+
+private func profileWriteReport(
+    _ r: ProfileStore.ApplyResult, name: String, saved: Bool, client: IPCClient
+) -> [String: JSONValue] {
+    let curve = ProfileStore.curve(r.profile, at: [])
+    var o: [String: JSONValue] = [
+        "saved": .bool(saved), "name": .string(name), "rev": .string(r.profile.rev),
+        "previous_rev": r.previousRev.map { .string($0) } ?? .null, "changed": .bool(r.changed),
+        "peak_boost_db": .number(curve.peakBoostDb), "steady_state_preamp_db": .number(curve.steadyStatePreampDb),
+        "warnings": .array(curve.warning.map { [.string($0)] } ?? []), "active": .null,
+    ]
+    if saved && r.changed {
+        // A bare reload acknowledgement means saved only, not active.
+        do {
+            let res = try client.call("profile.reload", ["name": .string(name), "rev": .string(r.profile.rev)])
+            if case .object(let ro) = res {
+                o["active"] = .bool(ro["active"] == .bool(true))
+            } else {
+                o["active"] = .bool(false)
+            }
+            o["daemon"] = res
+        } catch let e as EarqError {
+            o["active"] = .bool(false)
+            o["daemon"] = .string(e.code == "daemon_not_running" ? "not_running" : "\(e.code): \(e.message)")
+        } catch {
+            o["active"] = .bool(false); o["daemon"] = .string("\(error)")
+        }
+    }
+    return o
 }
 
 /// `profile export --raw` prints plain text rather than JSON.
