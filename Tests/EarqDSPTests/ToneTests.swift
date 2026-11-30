@@ -476,3 +476,27 @@ private func maxStep(_ x: ArraySlice<Float>) -> Float { zip(x, x.dropFirst()).ma
     let x = dsp.render(4000).0
     #expect(abs(20 * log10(rms(x[500..<3500])) + 51) < 1e-5)  // -45 dBFS through A's -6 dB
 }
+
+@Test func clippedMusicRampsOutAndBackInAroundTonesAndHolds() throws {
+    let dsp = try DSP(8000)
+    defer { earq_engine_destroy(dsp.e) }
+    try dsp.publish(chain(preamp: 60))  // 0.5 in → 500 before the guard: every music sample clips
+    try #require(earq_engine_set_state_once(dsp.e, 0, 0) == EARQ_OK)
+    let music = [Float](repeating: 0.5, count: 24_000)
+    let lead = dsp.render(400, left: music, right: music).0
+    #expect(lead.allSatisfy { $0 == 1 })
+    var p = sweep()  // 20 000 frames
+    try #require(earq_tone_start_sweep(dsp.e, &p, 1) == EARQ_OK)
+    let run = lead + dsp.render(20_400, left: music, right: music).0
+    #expect(!earq_tone_active(dsp.e))
+    #expect(maxStep(run[...]) < 0.015)  // was 1 → 0 at onset and 0 → 1 at completion
+    #expect(run[400 + 79] > 0 && run[400 + 79] < 0.02 && run.last == 1)
+    p.hold_silence = true
+    try #require(earq_tone_start_sweep(dsp.e, &p, 2) == EARQ_OK)
+    let held = dsp.render(20_400, left: music, right: music).0
+    #expect(!earq_tone_active(dsp.e) && held.last == 0)
+    try #require(earq_tone_stop(dsp.e) == EARQ_OK)  // hold released
+    let back = held + dsp.render(200, left: music, right: music).0
+    #expect(maxStep(back[...]) < 0.015)
+    #expect(back.last == 1)
+}

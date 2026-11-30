@@ -726,36 +726,39 @@ void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r, fl
                 e->music_level = 0;
             else if (!pending && e->music_level < e->music_ramp)
                 ++e->music_level; // ramp in after a run (or its hold) ends
-            double g = (double)e->music_level / e->music_ramp;
+            // The ramp multiplies the guarded music (below), as the envelope does for tones:
+            // ramping before the guard would leave a hot preset pinned at the ceiling.
+            env = (double)e->music_level / e->music_ramp;
             if (pending) --e->music_level; // ramp out before the first tone sample (level > 0 here)
-            y[0] *= g;
-            y[1] *= g;
         }
-        // The meter and clip count describe music only; ceiling hits on a tone are counted apart.
+        // The meter and clip count describe audible music only (silenced music is neither);
+        // ceiling hits on a tone are counted apart.
+        bool audible = tone_playing || env > 0;
         for (unsigned ch = 0; ch < 2; ++ch) {
             if (!isfinite(y[ch])) {
                 if (tone_playing) {
                     limited = true;
-                } else {
+                } else if (audible) {
                     clipped = true;
                     peak = INFINITY;
                 }
                 y[ch] = 0;
             } else {
                 double magnitude = fabs(y[ch]);
-                if (!tone_playing && magnitude > peak) peak = magnitude;
+                if (!tone_playing && env * magnitude > peak) peak = env * magnitude;
                 if (magnitude > ceiling) {
                     if (tone_playing)
                         limited = true;
-                    else
+                    else if (audible)
                         clipped = true;
                     y[ch] = copysign(ceiling, y[ch]);
                 }
             }
         }
-        e->music_was_zero = tone_playing || (y[0] == 0 && y[1] == 0);
-        if (out_l) out_l[i] = (float)(env * tail_gain * y[0]);
-        if (out_r) out_r[i] = (float)(env * tail_gain * y[1]);
+        double out[2] = {env * tail_gain * y[0], env * tail_gain * y[1]};
+        e->music_was_zero = tone_playing || (out[0] == 0 && out[1] == 0);
+        if (out_l) out_l[i] = (float)out[0];
+        if (out_r) out_r[i] = (float)out[1];
     }
     meter(e, peak, clipped, limited);
     atomic_store_explicit(&e->clock, ((uint64_t)e->playing.program.serial << 32) | e->playing.frame,
