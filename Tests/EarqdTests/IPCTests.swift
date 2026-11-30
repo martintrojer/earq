@@ -240,10 +240,13 @@ struct IPCTests {
         let nx = d.cli(["train", "next"])
         #expect(nx["mode"].string == "quiz" && nx["command"].string?.hasPrefix("earq train quiz") == true)
 
-        // forced-choice quiz: recorded at once, graded by the answer
+        // forced-choice quiz: recorded once it has played, graded by the answer
         let qz = d.cli(["train", "quiz", "ar5000/main", "--kind", "dip", "--gain", "12", "--burst", "0.5"])
         let qid = try #require(qz["run_id"].string)
         #expect(qz["mode"].string == "quiz")
+        #expect(d.cli(["train", "result", qid], exit: 1)["error"].string == "trial_not_found")  // still playing
+        try d.call("debug.render", ["frames": .number(rate * 1.4 + 512)])  // 0.5 s, 0.4 s gap, 0.5 s
+        #expect(eventually { (try? d.call("tone.status"))?["run"]["outcome"].string == "completed" })
         #expect(d.cli(["train", "result", qid])["result"].string == "awaiting_answer")
         let qa = d.cli(["train", "answer", qid, "dip"])
         #expect(qa["result"].string == "correct" && qa["mode"].string == "quiz")

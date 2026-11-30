@@ -214,6 +214,72 @@ struct RunIDHistoryTests {
     }
 }
 
+@Suite("training records (round four)")
+struct TrainingRecordTests {
+    func setUp(_ d: Daemon) throws {
+        try d.setUpPresetA()
+        try d.profile("ar5000/main", gain: 0)
+        try d.arm()
+        try d.call("debug.render", ["manual": .bool(true)])  // nothing renders unless the test asks
+    }
+
+    func notRecorded(_ d: Daemon, _ id: String) {
+        #expect(d.cli(["train", "result", id], exit: 1)["error"].string == "trial_not_found")
+        #expect(d.cli(["train", "answer", id, "dip"], exit: 1)["error"].string == "trial_not_found")
+        #expect(d.cli(["listener"])["quiz"]["answered"].number == 0)
+        #expect(d.cli(["listener"])["trials"].number == 0)
+    }
+
+    func routeChange(_ d: Daemon) throws {
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-speakers")])
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-dac")])
+        try d.arm()
+    }
+
+    @Test func anAbortedWaitedQuizIsNotGradable() throws {
+        let d = try Daemon()
+        try setUp(d)
+        let q = BackgroundCLI(d, ["train", "quiz", "ar5000/main", "--kind", "dip", "--burst", "0.5", "--wait"])
+        #expect(running(d))
+        try routeChange(d)
+        let r = try q.result()
+        #expect(r.exit == 0 && r.json["status"].string == "aborted: route_change")
+        notRecorded(d, try #require(r.json["run_id"].string))
+    }
+
+    @Test func aReplacedWaitedQuizIsNotGradable() throws {
+        let d = try Daemon()
+        try setUp(d)
+        let q = BackgroundCLI(d, ["train", "quiz", "ar5000/main", "--kind", "dip", "--burst", "0.5", "--wait"])
+        #expect(running(d))
+        try d.call("tone.audition", ["at_hz": .number(1000)])
+        let r = try q.result()
+        #expect(r.exit == 0 && r.json["status"].string == "replaced")
+        try d.call("tone.stop")
+        notRecorded(d, try #require(r.json["run_id"].string))
+    }
+
+    @Test func anUnwaitedQuizAbortedBeforeItFinishesIsNotRecorded() throws {
+        let d = try Daemon()
+        try setUp(d)
+        let q = d.cli(["train", "quiz", "ar5000/main", "--kind", "peak", "--burst", "0.5"])
+        #expect(q["status"].string == "running")
+        try routeChange(d)
+        notRecorded(d, try #require(q["run_id"].string))
+    }
+
+    @Test func anAbortedWaitedHuntIsNotRecorded() throws {
+        let d = try Daemon()
+        try setUp(d)
+        let t = BackgroundCLI(d, ["train", "trial", "ar5000/main", "--kind", "peak", "--wait"])
+        #expect(running(d))
+        try routeChange(d)
+        let r = try t.result()
+        #expect(r.exit == 0 && r.json["status"].string == "aborted: route_change")
+        notRecorded(d, try #require(r.json["run_id"].string))
+    }
+}
+
 @Suite("waited responses")
 struct WaitedResponseTests {
     /// The emitted `train next` commands, run against the simulator: the waited response keeps the

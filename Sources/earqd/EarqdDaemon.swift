@@ -170,12 +170,13 @@ final class EarqdDaemon: AudioBackendDelegate {
         var started: TimeInterval
         var durationS: Double
         var state: RunState = .running
-        var trial: TrialSpec? = nil  // training sweep: graded and recorded when it ends
+        var trial: TrialSpec? = nil  // training round: recorded only if it completes or is stopped
     }
     struct TrialSpec {
         var fault: Fault
         var headphone: String?, profile: String?
         var pulse: Bool
+        var mode: TrainingMode = .hunt
     }
     private var tone: ToneRun?
     private var nextRun: UInt64 = 0
@@ -1013,19 +1014,28 @@ final class EarqdDaemon: AudioBackendDelegate {
         ioGraceUntil = uptime + 0.2  // let the 50 ms fade-out render
     }
 
-    /// Grades a training sweep against its hidden fault and appends it to listener.json.
+    /// Appends a finished training round to listener.json: a hunt graded against its hidden
+    /// fault, a quiz awaiting its answer. Aborted or replaced rounds are never recorded.
     private func recordTrial(_ t: ToneRun, _ spec: TrialSpec, stopped: Bool) {
-        let stop = stopped ? marks.last(where: { $0.runId == t.runId && $0.kind == .stop })?.rawHz : nil
-        let g = Trial.grade(fault: spec.fault, fromHz: t.fromHz, ops: t.ops, stopHz: stop, signal: t.signal)
-        let trial = Trial(
-            runId: t.runId, date: ISO8601DateFormatter().string(from: Date()), headphone: spec.headphone,
-            profile: spec.profile, signal: t.signal, pulse: spec.pulse, ops: t.ops, fault: spec.fault,
-            fromHz: t.fromHz, toHz: t.toHz, detected: g.detected, stopHz: stop, reactionMs: g.reactionMs, mode: .hunt,
-            outcome: g.outcome)
+        let date = ISO8601DateFormatter().string(from: Date())
+        let trial: Trial
+        if spec.mode == .quiz {
+            trial = Trial(
+                runId: t.runId, date: date, headphone: spec.headphone, profile: spec.profile, signal: t.signal,
+                pulse: spec.pulse, ops: 0, fault: spec.fault, fromHz: t.fromHz, toHz: t.toHz, detected: false,
+                stopHz: nil, reactionMs: nil, mode: .quiz)
+        } else {
+            let stop = stopped ? marks.last(where: { $0.runId == t.runId && $0.kind == .stop })?.rawHz : nil
+            let g = Trial.grade(fault: spec.fault, fromHz: t.fromHz, ops: t.ops, stopHz: stop, signal: t.signal)
+            trial = Trial(
+                runId: t.runId, date: date, headphone: spec.headphone, profile: spec.profile, signal: t.signal,
+                pulse: spec.pulse, ops: t.ops, fault: spec.fault, fromHz: t.fromHz, toHz: t.toHz,
+                detected: g.detected, stopHz: stop, reactionMs: g.reactionMs, mode: .hunt, outcome: g.outcome)
+        }
         do { try ListenerStore(url: paths.listenerURL).update { $0.trials.append(trial) } } catch {
             log(.warn, "could not record training trial \(t.runId): \(error)")
         }
-        log(.info, "training \(t.runId): \(spec.fault.kind.rawValue) \(g.outcome.rawValue)")
+        log(.info, "training \(t.runId): \(spec.mode.rawValue) \(spec.fault.kind.rawValue) \(trial.outcome?.rawValue ?? "recorded")")
     }
 
     private func finish(_ outcome: RunState) {
@@ -1238,6 +1248,19 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         let dur = segs * (burst > 0 ? burst : alt ? 1.5 : 2.5) + (segs - 1) * (alt ? 0.3 : 0.4)
         let base = try toneBase(p)
+        let pulse = bool(p["pulse"]) ?? config.sweep.pulse
+        var trial: TrialSpec?
+        if case .object(let tr)? = p["trial"] {
+            // A forced-choice quiz: normal, then the band; graded by the user's answer.
+            _ = try choice(tr["mode"], "trial.mode", default: TrainingMode.quiz, allowed: [.quiz])
+            guard let a, b == nil, order == .ab, a.gain_db != 0 else {
+                throw EarqError("usage", "a quiz needs one band with a nonzero gain, no vs, and order ab")
+            }
+            trial = TrialSpec(
+                fault: .band(fcHz: a.fc_hz, gainDb: a.gain_db, q: a.q), headphone: str(tr["headphone"]),
+                profile: str(tr["profile"]), pulse: pulse, mode: .quiz)
+            try requireListenerHistory()
+        }
         if dryRun { return .null }
         var ap = earq_audition_params()
         ap.at_hz = center
@@ -1245,7 +1268,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         if let b { ap.has_band_b = true; ap.band_b = b }
         ap.order = order.dsp; ap.channel = channel.auditionDsp
         ap.signal = signal.dsp
-        ap.pulsed = bool(p["pulse"]) ?? config.sweep.pulse
+        ap.pulsed = pulse
         ap.burst_seconds = burst
         ap.width_octaves = width; ap.level_dbfs = lvl; ap.hold_silence = hold
         ap.base = base
@@ -1258,13 +1281,13 @@ final class EarqdDaemon: AudioBackendDelegate {
             ToneRun(
                 id: id, runId: runId, kind: .audition, signal: signal, channel: channel,
                 fromHz: center / ratio, toHz: center * ratio, ops: 0, reactionMs: 0, levelDbfs: lvl,
-                hold: hold, started: uptime, durationS: dur))
+                hold: hold, started: uptime, durationS: dur, trial: trial))
         return .object([
             "run_id": .string(runId), "status": .string("running"), "kind": .string("audition"),
             "at_hz": .number(center), "order": .string(order.rawValue), "signal": .string(signal.rawValue),
             "channel": .string(channel.rawValue), "width_octaves": .number(width), "level_dbfs": .number(lvl),
             "duration_s": .number(dur), "hold_silence": .bool(hold), "has_band": .bool(a != nil),
-            "has_vs": .bool(b != nil), "route": opt(arming.currentRoute),
+            "has_vs": .bool(b != nil), "training": .bool(trial != nil), "route": opt(arming.currentRoute),
         ])
     }
 

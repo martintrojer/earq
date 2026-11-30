@@ -519,6 +519,12 @@ private func findTrial(_ env: CLIEnv, _ runId: String) throws -> Trial {
     return t
 }
 
+/// A waited training round that was aborted or replaced is not recorded and can't be answered.
+private func unfinishedNote(_ status: JSONValue?) -> String? {
+    guard case .string(let s)? = status, s == "replaced" || s.hasPrefix("aborted") else { return nil }
+    return "this round did not finish (\(s)) and was not recorded: nothing to answer; run it again"
+}
+
 private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
     guard let sub = argv.first else { throw EarqError("usage", "train needs a subcommand; run `earq help train`") }
     let a = try Commands.args(["train", sub], Array(argv.dropFirst()))
@@ -581,28 +587,25 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
                 "type": .string("peak"), "fc_hz": .number(w.centerHz), "gain_db": .number(gain), "q": .number(q),
             ]),
         ]
+        // The daemon records the round when it completes or is stopped, never if it is aborted or replaced.
+        let (hp, _) = ProfileStore.splitName(p.name)
+        var trial: [String: JSONValue] = ["mode": .string(TrainingMode.quiz.rawValue), "profile": .string(p.name)]
+        if let h = hp ?? cfg.headphone { trial["headphone"] = .string(h) }
+        params["trial"] = .object(trial)
         if a.flags.contains("wait") { params["wait"] = .bool(true) }
         let r = try client.call("tone.audition", params, timeout: a.flags.contains("wait") ? 330 : nil)
         let ro: [String: JSONValue] = { if case .object(let o) = r { return o } else { return [:] } }()
         guard let runId = ro["run_id"].flatMap({ if case .string(let s) = $0 { return s } else { return nil } }) else {
             throw EarqError("internal", "tone.audition returned no run_id")
         }
-        let (hp, _) = ProfileStore.splitName(p.name)
-        try listener.update {
-            $0.trials.append(
-                Trial(
-                    runId: runId, date: ISO8601DateFormatter().string(from: Date()), headphone: hp ?? cfg.headphone,
-                    profile: p.name, signal: signal, pulse: a.flags.contains("pulse"), ops: 0,
-                    fault: .band(fcHz: w.centerHz, gainDb: gain, q: q), fromHz: w.centerHz, toHz: w.centerHz,
-                    detected: false, stopHz: nil, reactionMs: nil, mode: .quiz))
-        }
         return .object([
             "run_id": .string(runId), "status": ro["status"] ?? .null, "duration_s": ro["duration_s"] ?? .null,
             "mode": .string(TrainingMode.quiz.rawValue), "gain_db": .number(gain), "q": .number(q),
             "signal": .string(signal.rawValue),
             "note": .string(
-                "the first half is normal, the second half has the fault: ask \"peak or dip?\" and record it with "
-                    + "earq train answer \(runId) peak|dip (do not reveal the answer first)"),
+                unfinishedNote(ro["status"])
+                    ?? "the first half is normal, the second half has the fault: ask \"peak or dip?\" and record it with "
+                    + "earq train answer \(runId) peak|dip once the round has ended (do not reveal the answer first)"),
         ])
     case "trial":
         let p = try trainingProfile(a, st, cfg)
@@ -679,7 +682,7 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             "window": .object(["from_hz": .number(w.fromHz), "to_hz": .number(w.toHz)]),
             "sweep": .object(["from_hz": .number(place.fromHz), "to_hz": .number(place.toHz)]),
             "note": .string(
-                "blind trial: fault position hidden; the user presses \(hotkeyDisplay(cfg.sweep.stopHotkey)) when they hear it. "
+                unfinishedNote(ro["status"]) ?? "blind trial: fault position hidden; the user presses \(hotkeyDisplay(cfg.sweep.stopHotkey)) when they hear it. "
                     + "The first \(fmt(TrainingTiming.leadSeconds)) s never contain the fault."),
         ])
     case "answer":

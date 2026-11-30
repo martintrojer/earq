@@ -88,7 +88,7 @@ public enum Fault: Equatable, Sendable {
     public var q: Double { if case .band(_, _, let q) = self { return q } else { return 0 } }
 }
 
-public enum TrainingMode: String, Codable, Sendable {
+public enum TrainingMode: String, Codable, CaseIterable, Sendable {
     case hunt  // blind sweep, press the stop key
     case quiz  // forced choice: was it a peak or a dip?
 }
