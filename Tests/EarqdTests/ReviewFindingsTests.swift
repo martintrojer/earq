@@ -173,9 +173,11 @@ struct IOBoundaryTests {
         var mark = earq_mark()
         #expect(earq_tone_mark_at(f.engine, false, &mark) == EARQ_ERR_INVALID)  // DSP clock never advanced
         earq_io_set_gate(f.io, true)
+        let silent = f.list([f.buffer([Float](repeating: 0, count: 16), declared: 16, channels: 2)])
+        earq_io_render(f.io, UnsafePointer(silent.unsafePointer), out.unsafeMutablePointer)
+        #expect(earq_tone_mark_at(f.engine, false, &mark) == EARQ_OK)  // open: the tone clock runs
         earq_io_render(f.io, UnsafePointer(inp.unsafePointer), out.unsafeMutablePointer)
-        #expect(f.stats.live_input_cycles == 1)
-        #expect(earq_tone_mark_at(f.engine, false, &mark) == EARQ_OK)
+        #expect(f.stats.live_input_cycles == 1 && f.stats.zero_input_cycles == 1)
     }
 
     @Test func monoOutputReceivesTheFoldDown() throws {

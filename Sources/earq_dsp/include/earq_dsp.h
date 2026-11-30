@@ -83,8 +83,11 @@ uint32_t earq_engine_reclaim(earq_engine *engine);
 void earq_engine_render(earq_engine *engine, const float *in_l, const float *in_r, float *out_l, float *out_r,
                         uint32_t frames);
 
-/* Tone/sweep/audition control is sample-counted. Music is inaudible during
- * the run, and resumes after the final sample unless hold_silence is set.
+/* Tone/sweep/audition control is sample-counted. Music ramps out over 10 ms
+ * before the first tone sample (at once if it is already silent), is inaudible
+ * during the run, and ramps back in after the final sample unless hold_silence
+ * is set (then after the stop that releases it). Stop cuts the tone at once.
+ * Burst and pulse envelopes apply after the ceiling, so boosts keep soft edges.
  * A replacement fades the outgoing burst to zero (up to 50 ms), then starts
  * the latest requested run. Its mark clock starts with its first sample.
  * Fractional-octave requests are rejected if either upper edge reaches

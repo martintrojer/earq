@@ -105,13 +105,16 @@ func sweepSamplesAndMarksFollowRenderedClock(_ downward: Bool) throws {
     try #require(earq_tone_start_audition(dsp.e, &p, 4) == EARQ_OK)
     let input = [Float](repeating: 0.5, count: 26_500)
     let (l, r) = dsp.render(input.count, left: input, right: input)
-    #expect(l[0..<12_000] == r[14_400..<26_400])
+    let ramp = 80  // music ramps out over 10 ms before the first tone sample
+    #expect(l[0] == 0.5 && r[0] == 0.5 && l[ramp - 1] > 0 && l[ramp - 1] < 0.01)
+    #expect(l[ramp..<ramp + 12_000] == r[ramp + 14_400..<ramp + 26_400])
     #expect(rms(l[400..<11_600]) > 0.004)
-    #expect(l[12_000...].allSatisfy { $0 == 0 })
-    #expect(r[..<14_400].allSatisfy { $0 == 0 } && r[26_400...].allSatisfy { $0 == 0 })
+    #expect(l[(ramp + 12_000)...].allSatisfy { $0 == 0 })
+    #expect(r[ramp..<ramp + 14_400].allSatisfy { $0 == 0 } && r[(ramp + 26_400)...].allSatisfy { $0 == 0 })
     #expect(!earq_tone_active(dsp.e))
     try #require(earq_tone_stop(dsp.e) == EARQ_OK)
-    #expect(dsp.render(30, left: input).0.allSatisfy { $0 == 0.5 })
+    let back = dsp.render(100, left: input).0  // hold released: music ramps back in
+    #expect(back[0] > 0 && back[0] < 0.01 && back[(ramp - 1)...].allSatisfy { $0 == 0.5 })
 }
 
 @Test func stopCancelsUnrenderedRunButNotALaterStart() throws {
@@ -128,7 +131,8 @@ func sweepSamplesAndMarksFollowRenderedClock(_ downward: Bool) throws {
     let output = dsp.render(512, left: input).0
     #expect(earq_tone_active(dsp.e))
     #expect(rms(output[400...]) > 0.004)
-    #expect(output.max()! < 0.01)
+    #expect(zip(output[..<80], output[1..<80]).allSatisfy { $0 > $1 })  // music ramps out first
+    #expect(output[80...].max()! < 0.01)
 }
 
 @Test func replacingToneFadesItsLimitedWaveformThenStartsTheLatestRun() throws {
@@ -196,7 +200,7 @@ func sweepSamplesAndMarksFollowRenderedClock(_ downward: Bool) throws {
     let flat = dsp.render(4000).0
     #expect(abs(20 * log10(rms(flat[900..<3900])) + 45) < 1e-5)
     try #require(earq_tone_stop(dsp.e) == EARQ_OK)
-    let music = dsp.render(1, left: [0.5]).0[0]
+    let music = dsp.render(80, left: [Float](repeating: 0.5, count: 80)).0.last!  // after the ramp back in
     #expect(abs(Double(music) - 0.5 * pow(10, -6.0 / 20)) < 1e-7)
 }
 
@@ -385,4 +389,56 @@ func pinkRMSAndSpectrumAtDifferentSampleRates(_ rate: Double) throws {
     let peak = (l + r).map { abs(Double($0)) }.max()!
     #expect(peak <= 0.1 && peak > 0.0999)
     #expect(earq_engine_tone_limits(dsp.e) > 0)
+}
+
+private func maxStep(_ x: ArraySlice<Float>) -> Float { zip(x, x.dropFirst()).map { abs($1 - $0) }.max()! }
+
+@Test func musicRampsOutBeforeTheFirstToneSampleAndBackInAfterTheLast() throws {
+    let dsp = try DSP(8000)
+    defer { earq_engine_destroy(dsp.e) }
+    var p = sweep()  // 2.5 s fixed 1 kHz at -45 dBFS: 20 000 frames
+    try #require(earq_tone_start_sweep(dsp.e, &p, 1) == EARQ_OK)
+    let music = [Float](repeating: 0.5, count: 21_000)
+    let first = dsp.render(4080, left: music, right: music).0
+    var mark = earq_mark()
+    try #require(earq_tone_mark_at(dsp.e, false, &mark) == EARQ_OK)
+    #expect(mark.timestamp_ms == 1000.0 * 3999 / 8000, "\(mark.timestamp_ms)")  // the mark clock starts with the first tone sample
+    let rest = dsp.render(16_200, left: music, right: music).0
+    let all = first + rest
+    #expect(all[0] == 0.5 && all[79] > 0 && all[79] < 0.01 && all[80] == 0)
+    #expect(maxStep(all[...]) < 0.015)  // was a 0.5 step into and out of the tone
+    #expect(!earq_tone_active(dsp.e))
+    #expect(all[20_080] > 0 && all[20_080] < 0.01 && all[20_159...].allSatisfy { $0 == 0.5 })
+}
+
+@Test func emergencyStopCutsTheToneAtOnceAndMusicRampsBack() throws {
+    let dsp = try DSP(8000)
+    defer { earq_engine_destroy(dsp.e) }
+    var p = sweep(level: -20, base: EARQ_TONE_BASE_OFF)
+    try #require(earq_tone_start_sweep(dsp.e, &p, 1) == EARQ_OK)
+    let music = [Float](repeating: 0.5, count: 3000)
+    _ = dsp.render(3000, left: music)
+    try #require(earq_tone_stop(dsp.e) == EARQ_OK)
+    let after = dsp.render(100, left: music).0
+    #expect(after[0] <= 0.5 / 80 + 1e-7)  // no tone sample after the stop, music from zero
+    #expect(after[79...].allSatisfy { $0 == 0.5 })
+}
+
+@Test func softEdgesSurviveTheCeilingOnHeavilyBoostedBursts() throws {
+    let dsp = try DSP(8000)
+    defer { earq_engine_destroy(dsp.e) }
+    try dsp.publish(chain([band(EARQ_BAND_PEAK, 1000, 36)]), slot: 1)
+    var s = sweep(level: -45, base: EARQ_TONE_BASE_B)
+    try #require(earq_tone_start_sweep(dsp.e, &s, 1) == EARQ_OK)
+    let l = dsp.render(20_000).0
+    let envelope = 400.0  // 50 ms at 8 kHz
+    let bounded = l.indices.allSatisfy { i in
+        abs(Double(l[i])) <= 0.1 * min(1, Double(min(i, 19_999 - i)) / envelope) + 1e-7
+    }
+    #expect(bounded)  // was pinned to the ceiling from the first nonzero sample to the last
+    #expect(l[2000..<18_000].map { abs($0) }.max()! > 0.099)
+    s.pulsed = true
+    try #require(earq_tone_start_sweep(dsp.e, &s, 2) == EARQ_OK)
+    let pulsed = dsp.render(8000).0
+    #expect(abs(pulsed[4001]) < 0.001)  // the 25 ms pulse ramp is kept under the ceiling too
 }
