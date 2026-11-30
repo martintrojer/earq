@@ -18,14 +18,14 @@ You run the `earq` CLI (JSON-first). The user never types commands; they listen 
 - **Explain, stop, wait for "go".** The user cannot read while a tone plays. For **every** tone (rehearsal, demo, quiz round, training sweep, real sweep, audition): send the brief, **end your turn**, and play only after the user says "go" (or similar). Never announce and play in the same turn. Keep each brief short and in this order: what you will hear, what to ignore, what to do, how it ends. Afterwards ask for a one-word answer.
 - Never raise the tone level unless asked. Tone starts at `-45 dBFS` (`sweep.level_dbfs`). Music's volume slider does **not** attenuate the tone generator; adjust the hardware amp or `sweep.level_dbfs` instead. The `-20 dBFS` post-DSP ceiling is local-only and not agent-writable.
 - Fatigue hygiene: short chunks, silence between bursts, music resets between chunks, stop once the top 2-4 anomalies are fixed.
-- After every step, commit the profiles repo, decoding and expanding the JSON path from `earq config profiles.dir` (fail if empty), scoping **both** git commands to it, and quoting the path (it contains spaces): `P="$(earq config profiles.dir | python3 -c 'import os,sys,json; v=json.load(sys.stdin); print(os.path.expanduser(v.get("value", v) if isinstance(v,dict) else v))')" && [ -n "$P" ] && git -C "$P" add -A && git -C "$P" commit -m "<msg>"` (defaults to `~/Library/Application Support/earq/profiles`) so the user can revert to any stage.
+- After every step, commit the profiles repo. Take its absolute path from `earq profile list` (`dir`; fail if empty), scope **both** git commands to it, and quote it (it contains spaces): `P="$(earq profile list | python3 -c 'import sys,json; print(json.load(sys.stdin)["dir"])')" && [ -n "$P" ] && git -C "$P" add -A && git -C "$P" commit -m "<msg>"` (usually `~/Library/Application Support/earq/profiles`), so the user can revert to any stage.
 - Propose preference changes; never apply them silently.
 - Profile edits: `earq profile show <name>` first, then `earq profile apply <name> <json> --if-rev <rev>`. Profile history, copy, rename, delete use `git` in `profiles.dir`.
 
 ## Step 0: preparation
 
 1. `earq version`, `earq doctor` (read-only: signing, login item, TCC, devices, git repo) and `earq status` (state, slots, IO rate, clipping, tone status, config). Fix problems before continuing. If `{ error: "daemon_not_running" }`, ask the user to launch earqd.
-   - If `doctor` reports `profiles_git` as not a git repository, initialize it (with the same decoded `P` as in the ground rules): `mkdir -p "$P" && git -C "$P" init`. Every step below commits there.
+   - If `doctor` reports `profiles_git` as not a git repository, initialize it (with the same `P` as in the ground rules): `mkdir -p "$P" && git -C "$P" init`. Every step below commits there.
 2. `earq devices`. Confirm the **explicit output device UID** is the headphone DAC/amp (never `system-default`, speakers or AirPods). If not, `earq config output.device <uid>`.
 3. **Find & download a measurement (AutoEq or file/URL):**
    - Ask which headphones they have, then run `earq autoeq search "<query>"` (searches `autoeq.source`, defaulting to the public AutoEq repository's `results/INDEX.md`, and caches downloads in `autoeq.cache_dir` for offline reuse).

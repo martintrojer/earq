@@ -78,6 +78,12 @@ struct Args {
         }
         return s
     }
+    /// `--k` as one of a closed set of values.
+    func pick<E: RawRepresentable & CaseIterable & Equatable>(_ k: String, _ allowed: [E] = Array(E.allCases)) throws
+        -> E? where E.RawValue == String
+    {
+        try choice(k, allowed.map(\.rawValue)).flatMap(E.init(rawValue:))
+    }
 }
 
 public func jsonValue<T: Encodable>(_ v: T) -> JSONValue {
@@ -268,7 +274,8 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
             "hints": .array(
                 hs.map { h in
                     .object([
-                        "kind": .string(h.kind), "fc_hz": .number(h.band.fcHz), "gain_db": .number(h.band.gainDb),
+                        "kind": .string(h.kind.rawValue), "fc_hz": .number(h.band.fcHz),
+                        "gain_db": .number(h.band.gainDb),
                         "q": .number(h.band.q),
                         "from_hz": .number(h.fromHz), "to_hz": .number(h.toHz),
                         "sweep_seconds": .number(log2(h.toHz / h.fromHz) / ops),
@@ -438,8 +445,8 @@ private func skillCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
 
 // MARK: training ("EQ school") and the listener profile
 
-private let trainingStimuli: [(signal: String, pulse: Bool)] =
-    [("pink-oct", false), ("pink-third", false), ("warble", false), ("pink-third", true)]
+private let trainingStimuli: [(signal: Signal, pulse: Bool)] =
+    [(.pinkOct, false), (.pinkThird, false), (.warble, false), (.pinkThird, true)]
 
 /// "cmd+'" -> "⌘'" for messages to the user.
 func hotkeyDisplay(_ spec: String) -> String {
@@ -462,22 +469,18 @@ private func trainingProfile(_ a: Args, _ st: ProfileStore, _ cfg: Config) throw
 private func reveal(_ raw: Trial) -> JSONValue {
     let t = raw.regraded()
     var o: [String: JSONValue] = [
-        "run_id": .string(t.runId), "kind": .string(t.kind), "gain_db": .number(t.gainDb), "q": .number(t.q),
-        "signal": .string(t.signal), "pulse": .bool(t.pulse), "octaves_per_second": .number(t.ops),
+        "run_id": .string(t.runId), "kind": .string(t.kind.rawValue), "gain_db": .number(t.gainDb), "q": .number(t.q),
+        "signal": .string(t.signal.rawValue), "pulse": .bool(t.pulse), "octaves_per_second": .number(t.ops),
         "fc_hz": t.fcHz.map { .number($0) } ?? .null, "stopped": .bool(t.detected),
         "stop_hz": t.stopHz.map { .number($0) } ?? .null, "reaction_ms": t.reactionMs.map { .number($0) } ?? .null,
-        "hit": .bool(t.hit), "answer": t.answer.map { .string($0) } ?? .null,
+        "hit": .bool(t.hit), "answer": t.answer.map { .string($0.rawValue) } ?? .null,
     ]
-    o["mode"] = .string(t.isQuiz ? "quiz" : "hunt")
-    if t.isQuiz {
-        o["result"] = .string(t.answer == nil ? "awaiting_answer" : t.correct ? "correct" : "wrong")
+    o["mode"] = .string(t.mode.rawValue)
+    if let q = t.quizOutcome {
+        o["result"] = .string(q.rawValue)
     } else {
-        o["result"] = .string(
-            t.outcome
-                ?? (t.kind == "none"
-                    ? (t.detected ? "false_alarm" : "correct_rejection")
-                    : t.hit ? "hit" : t.detected ? "too_early" : "miss"))
-        if let onset = t.onsetHz, t.kind != "none" { o["audible_from_hz"] = .number(onset) }
+        o["result"] = .string((t.outcome ?? .miss).rawValue)  // regraded() always sets it
+        if let onset = t.onsetHz { o["audible_from_hz"] = .number(onset) }
     }
     if let ans = t.answer { o["named_correctly"] = .bool(ans == t.kind) }
     return .object(o)
@@ -511,15 +514,18 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         ])
     case "next":
         let n = ListenerStats.next(try listener.load(), stimuli: trainingStimuli, ops: cfg.sweep.octavesPerSecond)
-        var argvOut = ["earq", "train", n.mode == "quiz" ? "quiz" : "trial", "--kind", n.kind, "--signal", n.signal]
-        if n.kind != "none" { argvOut += ["--gain", fmt(abs(n.gainDb)), "--q", fmt(n.q)] }
+        var argvOut = [
+            "earq", "train", n.mode == .quiz ? "quiz" : "trial", "--kind", n.kind.rawValue, "--signal",
+            n.signal.rawValue,
+        ]
+        if n.kind != .none { argvOut += ["--gain", fmt(abs(n.gainDb)), "--q", fmt(n.q)] }
         if n.pulse { argvOut.append("--pulse") }
         return .object([
-            "mode": .string(n.mode), "kind": .string(n.kind), "gain_db": .number(n.gainDb), "q": .number(n.q),
-            "signal": .string(n.signal), "pulse": .bool(n.pulse),
+            "mode": .string(n.mode.rawValue), "kind": .string(n.kind.rawValue), "gain_db": .number(n.gainDb),
+            "q": .number(n.q), "signal": .string(n.signal.rawValue), "pulse": .bool(n.pulse),
             "command": .string(argvOut.joined(separator: " ")),
             "explain": .string(
-                n.mode == "quiz"
+                n.mode == .quiz
                     ? "forced choice: a short normal burst, a pause, then the same sound changed; ask peak or dip"
                     : "blind sweep: the user presses \(hotkeyDisplay(cfg.sweep.stopHotkey)) if part of it sticks out"),
         ])
@@ -529,16 +535,16 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             throw EarqError(
                 "no_training_window", "\(p.name) has no flat enough region for training (try another profile)")
         }
-        let kind = try a.choice("kind", ["peak", "dip"]) ?? "peak"
+        let kind = try a.pick("kind", [FaultKind.peak, .dip]) ?? .peak
         let mag = abs(try a.num("gain") ?? 12)
         guard mag >= 0.5, mag <= 12 else { throw EarqError("usage", "--gain must be within 0.5…12 dB") }
-        let gain = kind == "dip" ? -mag : mag
+        let gain = kind == .dip ? -mag : mag
         let q = try a.num("q") ?? 2
         guard q >= 0.5, q <= 20 else { throw EarqError("usage", "--q must be within 0.5…20") }
-        let signal = try a.choice("signal", ["pink-third", "pink-sixth", "pink-oct", "sine", "warble"]) ?? "pink-oct"
+        let signal = try a.pick("signal", Signal.auditionCases) ?? .pinkOct
         let burst = try a.num("burst") ?? 2.5
         var params: [String: JSONValue] = [
-            "at_hz": .number(w.centerHz), "signal": .string(signal), "width_octaves": .number(0),
+            "at_hz": .number(w.centerHz), "signal": .string(signal.rawValue), "width_octaves": .number(0),
             "order": .string("ab"), "on": .string("off"), "pulse": .bool(a.flags.contains("pulse")),
             "burst_seconds": .number(burst),
             "band": .object([
@@ -556,13 +562,14 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             $0.trials.append(
                 Trial(
                     runId: runId, date: ISO8601DateFormatter().string(from: Date()), headphone: hp ?? cfg.headphone,
-                    profile: p.name, signal: signal, pulse: a.flags.contains("pulse"), ops: 0, kind: kind,
-                    gainDb: gain, q: q, fcHz: w.centerHz, fromHz: w.centerHz, toHz: w.centerHz, detected: false,
-                    stopHz: nil, reactionMs: nil, mode: "quiz"))
+                    profile: p.name, signal: signal, pulse: a.flags.contains("pulse"), ops: 0,
+                    fault: .band(fcHz: w.centerHz, gainDb: gain, q: q), fromHz: w.centerHz, toHz: w.centerHz,
+                    detected: false, stopHz: nil, reactionMs: nil, mode: .quiz))
         }
         return .object([
             "run_id": .string(runId), "status": ro["status"] ?? .null, "duration_s": ro["duration_s"] ?? .null,
-            "mode": .string("quiz"), "gain_db": .number(gain), "q": .number(q), "signal": .string(signal),
+            "mode": .string(TrainingMode.quiz.rawValue), "gain_db": .number(gain), "q": .number(q),
+            "signal": .string(signal.rawValue),
             "note": .string(
                 "the first half is normal, the second half has the fault: ask \"peak or dip?\" and record it with "
                     + "earq train answer \(runId) peak|dip (do not reveal the answer first)"),
@@ -577,10 +584,10 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         let wi = try a.num("window").map { Int($0) } ?? 0
         guard windows.indices.contains(wi) else { throw EarqError("usage", "--window must be 0…\(windows.count - 1)") }
         let w = windows[wi]
-        let kind = try a.choice("kind", ["peak", "dip", "none"]) ?? "peak"
+        let kind = try a.pick("kind", FaultKind.allCases) ?? .peak
         let ops = try a.num("speed") ?? cfg.sweep.octavesPerSecond
         guard ops > 0, ops <= 1 else { throw EarqError("usage", "--speed must be in (0, 1] octaves per second") }
-        // Fault lands at least 2 s into the sweep and leaves 3 s afterwards to react.
+        // The fault never lands in the first seconds and leaves time afterwards to react.
         let lo = w.fromHz * pow(2, ops * TrainingTiming.leadSeconds),
             hi = w.toHz / pow(2, ops * TrainingTiming.tailSeconds)
         guard lo < hi else { throw EarqError("usage", "window too narrow at \(fmt(ops)) oct/s; use a slower --speed") }
@@ -592,21 +599,20 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
                 return lo * pow(hi / lo, Double.random(in: 0...1, using: &rng))
             }()
         fc = min(max(fc, lo), hi)
-        let signal =
-            try a.choice("signal", ["pink-third", "pink-sixth", "pink-oct", "sine", "warble"]) ?? cfg.sweep.signal
+        let signal = try a.pick("signal", Signal.auditionCases) ?? cfg.sweep.signal
         var params: [String: JSONValue] = [
-            "from_hz": .number(w.fromHz), "to_hz": .number(w.toHz), "signal": .string(signal),
+            "from_hz": .number(w.fromHz), "to_hz": .number(w.toHz), "signal": .string(signal.rawValue),
             "octaves_per_second": .number(ops), "pulse": .bool(a.flags.contains("pulse")), "on": .string("off"),
         ]
         let (hp, _) = ProfileStore.splitName(p.name)
-        var trial: [String: JSONValue] = ["kind": .string(kind), "profile": .string(p.name)]
+        var trial: [String: JSONValue] = ["kind": .string(kind.rawValue), "profile": .string(p.name)]
         if let h = hp ?? cfg.headphone { trial["headphone"] = .string(h) }
         params["trial"] = .object(trial)
         var gain = 0.0, q = 0.0
-        if kind != "none" {
+        if kind != .none {
             let mag = abs(try a.num("gain") ?? 9)
             guard mag >= 0.5, mag <= 12 else { throw EarqError("usage", "--gain must be within 0.5…12 dB") }
-            gain = kind == "dip" ? -mag : mag
+            gain = kind == .dip ? -mag : mag
             q = try a.num("q") ?? 4
             guard q >= 0.5, q <= 20 else { throw EarqError("usage", "--q must be within 0.5…20") }
             params["inject"] = .object([
@@ -619,7 +625,8 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         // The fault position stays hidden until `earq train result` / `answer`.
         return .object([
             "run_id": ro["run_id"] ?? .null, "status": ro["status"] ?? .null, "duration_s": ro["duration_s"] ?? .null,
-            "kind": .string(kind), "gain_db": .number(gain), "q": .number(q), "signal": .string(signal),
+            "kind": .string(kind.rawValue), "gain_db": .number(gain), "q": .number(q),
+            "signal": .string(signal.rawValue),
             "pulse": .bool(a.flags.contains("pulse")), "octaves_per_second": .number(ops),
             "window": .object(["from_hz": .number(w.fromHz), "to_hz": .number(w.toHz)]),
             "note": .string(
@@ -630,7 +637,9 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         let id = a.pos[0]
         _ = try findTrial(env, id)
         try listener.update { l in
-            if let i = l.trials.lastIndex(where: { $0.runId == id }) { l.trials[i].answer = a.pos[1] }
+            if let i = l.trials.lastIndex(where: { $0.runId == id }) {
+                l.trials[i].answer = FaultKind(rawValue: a.pos[1])
+            }
         }
         return reveal(try findTrial(env, id))
     case "result":
@@ -657,7 +666,7 @@ private func listenerCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) t
         }
         if let r = s.reactionMs { try set("sweep.reaction_ms", .number((r / 50).rounded() * 50)) }
         if let b = s.best {
-            try set("sweep.signal", .string(b.signal))
+            try set("sweep.signal", .string(b.signal.rawValue))
             try set("sweep.pulse", .bool(b.pulse))
             try set("sweep.octaves_per_second", .number(b.ops))
         }
@@ -691,10 +700,10 @@ struct SeededRNG: RandomNumberGenerator {
 private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue {
     guard let sub = argv.first else { throw EarqError("usage", "tone needs a subcommand; run `earq help tone`") }
     let a = try Commands.args(["tone", sub], Array(argv.dropFirst()))
-    func common(_ p: inout [String: JSONValue], signals: [String], channels: [String]) throws {
-        if let x = try a.choice("on", ["a", "b", "off"]) { p["on"] = .string(x) }
-        if let x = try a.choice("signal", signals) { p["signal"] = .string(x) }
-        if let x = try a.choice("channel", channels) { p["channel"] = .string(x) }
+    func common(_ p: inout [String: JSONValue], signals: [Signal], channels: [ToneChannel]) throws {
+        if let x = try a.pick("on", ToneBase.allCases) { p["on"] = .string(x.rawValue) }
+        if let x = try a.pick("signal", signals) { p["signal"] = .string(x.rawValue) }
+        if let x = try a.pick("channel", channels) { p["channel"] = .string(x.rawValue) }
         if let x = try a.num("level") { p["level_dbfs"] = .number(x) }
         if a.flags.contains("hold-silence") { p["hold_silence"] = .bool(true) }
         if a.flags.contains("wait") { p["wait"] = .bool(true) }
@@ -707,9 +716,7 @@ private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue 
             throw EarqError("usage", "tone sweep --from <hz> --to <hz>")
         }
         var p: [String: JSONValue] = ["from_hz": .number(f), "to_hz": .number(t)]
-        try common(
-            &p, signals: ["pink-third", "pink-sixth", "pink-oct", "sine", "warble", "pink"],
-            channels: ["both", "left", "right"])
+        try common(&p, signals: Signal.allCases, channels: ToneChannel.sweepCases)
         if let n = try a.num("loops") { p["loops"] = .number(n) }
         return try client.call("tone.sweep", p, timeout: waitT)
     case "audition":
@@ -727,12 +734,10 @@ private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue 
             throw EarqError("usage", "tone audition needs --at <hz> and/or --band <json>")
         }
         if p["vs"] != nil && p["band"] == nil { throw EarqError("usage", "--vs requires --band") }
-        if let o = try a.choice("order", ["ab", "ba", "abab"]) { p["order"] = .string(o) }
+        if let o = try a.pick("order", AuditionOrder.allCases) { p["order"] = .string(o.rawValue) }
         if let w = try a.num("width") { p["width_octaves"] = .number(w) }
         if let b = try a.num("burst") { p["burst_seconds"] = .number(b) }
-        try common(
-            &p, signals: ["pink-third", "pink-sixth", "pink-oct", "sine", "warble"],
-            channels: ["both", "left", "right", "alt-lr"])
+        try common(&p, signals: Signal.auditionCases, channels: ToneChannel.allCases)
         return try client.call("tone.audition", p, timeout: waitT)
     case "stop": return try client.call("tone.stop")
     case "status": return try client.call("tone.status")
@@ -748,8 +753,10 @@ private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue 
 
 private func doctor(_ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
     var checks: [JSONValue] = []
-    func add(_ n: String, _ s: String, _ d: String) {
-        checks.append(.object(["check": .string(n), "status": .string(s), "detail": .string(d)]))
+    var failed = false
+    func add(_ n: String, _ s: CheckStatus, _ d: String) {
+        if s == .error { failed = true }
+        checks.append(.object(["check": .string(n), "status": .string(s.rawValue), "detail": .string(d)]))
     }
     func str(_ v: JSONValue?, _ k: String) -> String? {
         if case .object(let o)? = v, case .string(let s)? = o[k] { return s } else { return nil }
@@ -757,23 +764,24 @@ private func doctor(_ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
     let fm = FileManager.default
     var cfg = Config()
     if fm.fileExists(atPath: env.paths.configURL.path) {
-        do { cfg = try env.paths.loadConfig(); add("config", "ok", env.paths.configURL.path) } catch let e as EarqError
-        { add("config", "error", e.message) } catch {}
+        do { cfg = try env.paths.loadConfig(); add("config", .ok, env.paths.configURL.path) } catch let e as EarqError {
+            add("config", .error, e.message)
+        } catch {}
     } else {
-        add("config", "warn", "no config.json (defaults in use)")
+        add("config", .warn, "no config.json (defaults in use)")
     }
 
     let dir = env.paths.profilesDir(cfg)
     var isDir: ObjCBool = false
     if fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue {
         let n = (try? ProfileStore(dir: dir).list().count) ?? 0
-        add("profiles_dir", "ok", "\(dir.path) (\(n) profiles)")
+        add("profiles_dir", .ok, "\(dir.path) (\(n) profiles)")
         let git = fm.fileExists(atPath: dir.appendingPathComponent(".git").path)
         add(
-            "profiles_git", git ? "ok" : "warn",
+            "profiles_git", git ? .ok : .warn,
             git ? "git repository initialized" : "not a git repository; run `git init` in \(dir.path)")
     } else {
-        add("profiles_dir", "warn", "\(dir.path) does not exist yet")
+        add("profiles_dir", .warn, "\(dir.path) does not exist yet")
     }
 
     // install: bundle + signature
@@ -798,36 +806,36 @@ private func doctor(_ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
                     adhoc = info.contains("Signature=adhoc")
                 }
                 add(
-                    "bundle_signing", adhoc ? "warn" : "ok",
+                    "bundle_signing", adhoc ? .warn : .ok,
                     adhoc
                         ? "\(app) is ad-hoc signed; TCC grants reset on rebuild — use a stable self-signed identity"
                         : "\(app) signature valid")
             } else {
-                add("bundle_signing", "error", "\(app): \(msg.isEmpty ? "signature invalid" : msg)")
+                add("bundle_signing", .error, "\(app): \(msg.isEmpty ? "signature invalid" : msg)")
             }
-        } catch { add("bundle_signing", "warn", "\(app) found but codesign could not run: \(error)") }
+        } catch { add("bundle_signing", .warn, "\(app) found but codesign could not run: \(error)") }
     } else {
-        add("bundle_signing", "error", "earqd.app not found in: \(env.appSearchPaths.joined(separator: ", "))")
+        add("bundle_signing", .error, "earqd.app not found in: \(env.appSearchPaths.joined(separator: ", "))")
     }
 
     // daemon-reported: SMAppService, TCC, devices
-    var daemon = "not_running"
+    var daemonUp = false
     var status: JSONValue?
     do {
-        status = try client.call("status", timeout: 2); daemon = "running"; add("daemon", "ok", "earqd reachable")
-    } catch let e as EarqError { add("daemon", e.code == "daemon_not_running" ? "warn" : "error", e.message) } catch {}
+        status = try client.call("status", timeout: 2); daemonUp = true; add("daemon", .ok, "earqd reachable")
+    } catch let e as EarqError { add("daemon", e.code == "daemon_not_running" ? .warn : .error, e.message) } catch {}
 
-    if daemon == "running" {
-        if let sm = str(status, "smappservice") {
-            add("smappservice", sm == "enabled" ? "ok" : "warn", sm)
+    if daemonUp {
+        if let raw = str(status, "smappservice"), let sm = LoginItemStatus(rawValue: raw) {
+            add("smappservice", sm == .enabled ? .ok : .warn, sm.rawValue)
         } else {
-            add("smappservice", "warn", "earqd did not report SMAppService status")
+            add("smappservice", .warn, "earqd did not report SMAppService status")
         }
-        switch str(status, "tcc") {
-        case "granted": add("tcc", "ok", "system audio recording permission granted")
-        case "denied": add("tcc", "error", "system audio recording permission denied (tap would capture silence)")
-        case let t?: add("tcc", "warn", "permission state: \(t)")
-        case nil: add("tcc", "warn", "earqd did not report the system audio permission state")
+        switch str(status, "tcc").flatMap(TCCState.init(rawValue:)) {
+        case .granted: add("tcc", .ok, "system audio recording permission granted")
+        case .denied: add("tcc", .error, "system audio recording permission denied (tap would capture silence)")
+        case .unknown: add("tcc", .warn, "permission state: unknown (play something in the tapped app)")
+        case nil: add("tcc", .warn, "earqd did not report the system audio permission state")
         }
         do {
             let dev = try client.call("devices", timeout: 5)
@@ -838,24 +846,23 @@ private func doctor(_ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
             }
             if let want = cfg.output.device {
                 add(
-                    "output_device", uids.contains(want) ? "ok" : "error",
+                    "output_device", uids.contains(want) ? .ok : .error,
                     uids.contains(want)
                         ? want : "configured output.device \(want) is not among \(uids.count) connected outputs")
             } else {
-                add("output_device", "warn", "output.device is not set (\(uids.count) outputs available)")
+                add("output_device", .warn, "output.device is not set (\(uids.count) outputs available)")
             }
             let src = cfg.input.source
+            let present: Bool = { if case .app(let id) = src { return apps.contains(id) } else { return true } }()
             add(
-                "input_source", src == "system" || apps.contains(src) ? "ok" : "warn",
-                src == "system" || apps.contains(src) ? src : "\(src) is not currently a tappable app")
-        } catch let e as EarqError { add("devices", "error", "\(e.code): \(e.message)") } catch {}
+                "input_source", present ? .ok : .warn,
+                present ? src.text : "\(src.text) is not currently a tappable app")
+        } catch let e as EarqError { add("devices", .error, "\(e.code): \(e.message)") } catch {}
     } else {
         add(
-            "output_device", cfg.output.device == nil ? "warn" : "unknown",
+            "output_device", cfg.output.device == nil ? .warn : .unknown,
             cfg.output.device.map { "\($0) (cannot verify: daemon not running)" } ?? "output.device is not set")
     }
-    let ok = !checks.contains {
-        if case .object(let o) = $0, case .string("error")? = o["status"] { return true } else { return false }
-    }
-    return .object(["ok": .bool(ok), "daemon": .string(daemon), "checks": .array(checks)])
+    let ok = !failed
+    return .object(["ok": .bool(ok), "daemon": .string(daemonUp ? "running" : "not_running"), "checks": .array(checks)])
 }

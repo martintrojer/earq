@@ -96,14 +96,14 @@ public struct Config: Codable, Equatable, Sendable {
         }
     }
     public struct Input: Codable, Equatable, Sendable {
-        public var source: String
-        public init(source: String = "com.apple.Music") { self.source = source }
+        public var source: InputSource
+        public init(source: InputSource = .app(bundleID: "com.apple.Music")) { self.source = source }
 
         /// Omitted keys fall back to documented defaults.
         public init(from decoder: Decoder) throws {
             let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            source = c.contains(.source) ? try c.decode(String.self, forKey: .source) : d.source
+            source = c.contains(.source) ? try c.decode(InputSource.self, forKey: .source) : d.source
         }
     }
     public struct Switch: Codable, Equatable, Sendable {
@@ -130,25 +130,28 @@ public struct Config: Codable, Equatable, Sendable {
         }
     }
     public struct Profiles: Codable, Equatable, Sendable {
-        public var dir: String
-        public init(dir: String = "~/Library/Application Support/earq/profiles") { self.dir = dir }
+        /// nil: `<support dir>/profiles`, so it follows EARQ_SUPPORT_DIR.
+        public var dir: String?
+        public init(dir: String? = nil) { self.dir = dir }
 
-        /// Omitted keys fall back to documented defaults.
+        /// 0.1-0.3 wrote the default path explicitly; treat it as "automatic".
+        static let legacyDefault = "~/Library/Application Support/earq/profiles"
         public init(from decoder: Decoder) throws {
-            let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            dir = c.contains(.dir) ? try c.decode(String.self, forKey: .dir) : d.dir
+            let v = try c.decodeIfPresent(String.self, forKey: .dir)
+            dir = v == Self.legacyDefault ? nil : v
         }
     }
     public struct AutoEq: Codable, Equatable, Sendable {
         public var source: String
         public var measurers: [String]
         public var formFactor: String?
-        public var cacheDir: String
+        /// nil: `<support dir>/autoeq-cache`, so it follows EARQ_SUPPORT_DIR.
+        public var cacheDir: String?
         public init(
             source: String = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results",
             measurers: [String] = [], formFactor: String? = nil,
-            cacheDir: String = "~/Library/Application Support/earq/autoeq-cache"
+            cacheDir: String? = nil
         ) {
             self.source = source; self.measurers = measurers
             self.formFactor = formFactor; self.cacheDir = cacheDir
@@ -166,11 +169,12 @@ public struct Config: Codable, Equatable, Sendable {
             source = c.contains(.source) ? try c.decode(String.self, forKey: .source) : d.source
             measurers = c.contains(.measurers) ? try c.decode([String].self, forKey: .measurers) : d.measurers
             formFactor = try c.decodeIfPresent(String.self, forKey: .formFactor) ?? d.formFactor
-            cacheDir = c.contains(.cacheDir) ? try c.decode(String.self, forKey: .cacheDir) : d.cacheDir
+            let cd = try c.decodeIfPresent(String.self, forKey: .cacheDir)
+            cacheDir = cd == "~/Library/Application Support/earq/autoeq-cache" ? nil : cd  // legacy explicit default
         }
     }
     public struct Sweep: Codable, Equatable, Sendable {
-        public var signal: String
+        public var signal: Signal
         public var octavesPerSecond: Double
         public var reactionMs: Double
         public var auditionWidthOctaves: Double
@@ -178,7 +182,7 @@ public struct Config: Codable, Equatable, Sendable {
         public var stopHotkey: String
         public var pulse: Bool
         public init(
-            signal: String = "pink-third", octavesPerSecond: Double = 0.12,
+            signal: Signal = .pinkThird, octavesPerSecond: Double = 0.12,
             reactionMs: Double = 1500, auditionWidthOctaves: Double = 0.67,
             levelDbfs: Double = -45, stopHotkey: String = "cmd+'", pulse: Bool = false
         ) {
@@ -200,7 +204,7 @@ public struct Config: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            signal = c.contains(.signal) ? try c.decode(String.self, forKey: .signal) : d.signal
+            signal = c.contains(.signal) ? try c.decode(Signal.self, forKey: .signal) : d.signal
             octavesPerSecond =
                 c.contains(.octavesPerSecond)
                 ? try c.decode(Double.self, forKey: .octavesPerSecond) : d.octavesPerSecond
@@ -216,14 +220,14 @@ public struct Config: Codable, Equatable, Sendable {
         }
     }
     public struct Log: Codable, Equatable, Sendable {
-        public var level: String
-        public init(level: String = "info") { self.level = level }
+        public var level: LogLevel
+        public init(level: LogLevel = .info) { self.level = level }
 
         /// Omitted keys fall back to documented defaults.
         public init(from decoder: Decoder) throws {
             let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            level = c.contains(.level) ? try c.decode(String.self, forKey: .level) : d.level
+            level = c.contains(.level) ? try c.decode(LogLevel.self, forKey: .level) : d.level
         }
     }
 
@@ -298,27 +302,6 @@ public struct Mark: Codable, Equatable, Sendable {
         case rawHz = "raw_hz"
         case adjustedHz = "adjusted_hz"
         case timestampMs = "timestamp_ms"
-    }
-}
-
-public struct ToneStatus: Codable, Equatable, Sendable {
-    public var runId: String?
-    public var status: String  // idle | running | armed_required
-    public var currentHz: Double?
-    public var holdSilence: Bool
-    public var marks: [Mark]
-    public init(
-        runId: String? = nil, status: String = "idle", currentHz: Double? = nil,
-        holdSilence: Bool = false, marks: [Mark] = []
-    ) {
-        self.runId = runId; self.status = status; self.currentHz = currentHz
-        self.holdSilence = holdSilence; self.marks = marks
-    }
-    enum CodingKeys: String, CodingKey {
-        case status, marks
-        case runId = "run_id"
-        case currentHz = "current_hz"
-        case holdSilence = "hold_silence"
     }
 }
 

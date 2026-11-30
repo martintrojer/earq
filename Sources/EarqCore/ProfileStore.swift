@@ -39,13 +39,11 @@ public struct EarqPaths: Sendable {
         }
     }
     public func profilesDir(_ c: Config) -> URL {
-        // default profiles dir follows the support dir when overridden
-        if c.profiles.dir == Config.Profiles().dir { return supportDir.appendingPathComponent("profiles") }
-        return URL(fileURLWithPath: Self.expand(c.profiles.dir))
+        c.profiles.dir.map { URL(fileURLWithPath: Self.expand($0)) } ?? supportDir.appendingPathComponent("profiles")
     }
     public func cacheDir(_ c: Config) -> URL {
-        if c.autoeq.cacheDir == Config.AutoEq().cacheDir { return supportDir.appendingPathComponent("autoeq-cache") }
-        return URL(fileURLWithPath: Self.expand(c.autoeq.cacheDir))
+        c.autoeq.cacheDir.map { URL(fileURLWithPath: Self.expand($0)) }
+            ?? supportDir.appendingPathComponent("autoeq-cache")
     }
 }
 

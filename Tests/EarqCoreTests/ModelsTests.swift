@@ -9,7 +9,7 @@ import Testing
     #expect(c.output.device == nil)
     #expect(c.headroom.mode == .profile)
     #expect(c.switch.crossfadeMs == 10)
-    #expect(c.input.source == "com.apple.Music")
+    #expect(c.input.source == .app(bundleID: "com.apple.Music"))
     #expect(c.sweep.levelDbfs == -45)
     #expect(c.sweep.octavesPerSecond == 0.12)
     #expect(c.launchAtLogin)
@@ -48,11 +48,11 @@ import Testing
         from: Data(
             #"{"sweep":{"level_dbfs":-50},"autoeq":{"form_factor":"over-ear"},"switch":{},"slots":{"a":"arya"}}"#.utf8))
     #expect(c.sweep.levelDbfs == -50)
-    #expect(c.sweep.signal == "pink-third")
+    #expect(c.sweep.signal == .pinkThird)
     #expect(c.sweep.octavesPerSecond == 0.12)
     #expect(c.sweep.stopHotkey == "cmd+'")
     #expect(c.autoeq.formFactor == "over-ear")
-    #expect(c.autoeq.cacheDir == "~/Library/Application Support/earq/autoeq-cache")
+    #expect(c.autoeq.cacheDir == nil && c.profiles.dir == nil)  // nil: under the support dir
     #expect(c.switch.crossfadeMs == 10)
     #expect(c.slots.a == "arya" && c.slots.b == nil)
 }

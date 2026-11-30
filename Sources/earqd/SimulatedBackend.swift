@@ -62,7 +62,7 @@ final class SimulatedBackend: AudioBackend {
         }
     }
 
-    func configure(outputUID: String?, tapSource: String?) {
+    func configure(outputUID: String?, tapSource: InputSource?) {
         let dev = devices.first { $0.uid == outputUID && $0.present }
         snapshot.outputUID = outputUID
         snapshot.outputPresent = dev != nil
@@ -80,11 +80,11 @@ final class SimulatedBackend: AudioBackend {
         }
         snapshot.tapSource = tapSource
         let m = tapSource.map(matching) ?? []
-        snapshot.sourcePresent = tapSource == "system" || !m.isEmpty
+        snapshot.sourcePresent = tapSource == .system || !m.isEmpty
         snapshot.sourceRunningOutput = m.contains { $0.runningOutput }
         var attach = snapshot.aggregateReady && tapSource != nil && snapshot.sourcePresent
         snapshot.tapError = nil
-        if attach && tapSource == "system" {
+        if attach && tapSource == .system {
             do { _ = try systemTapExclusion(selfObject: selfProcessObject) } catch {
                 attach = false; snapshot.tapError = (error as? EarqError)?.message ?? "\(error)"
             }
@@ -92,7 +92,7 @@ final class SimulatedBackend: AudioBackend {
         if attach != snapshot.tapAttached || (attach && snapshot.tapPIDs != m.map(\.pid)) {
             setIO(false)
             snapshot.tapAttached = attach
-            snapshot.tapPIDs = attach && tapSource != "system" ? m.map(\.pid) : []
+            snapshot.tapPIDs = attach && tapSource != .system ? m.map(\.pid) : []
         }
         if snapshot.aggregateReady { mapChannels() }
         updateFeed()
@@ -100,8 +100,12 @@ final class SimulatedBackend: AudioBackend {
 
     private var aggregateUID: String?
 
-    private func matching(_ source: String) -> [App] {
-        appList.filter { $0.present && (source == "system" || $0.bundleID == source) }
+    private func matching(_ source: InputSource) -> [App] {
+        appList.filter { a in
+            guard a.present else { return false }
+            if case .app(let id) = source { return a.bundleID == id }
+            return true
+        }
     }
 
     private func clearMaps() {

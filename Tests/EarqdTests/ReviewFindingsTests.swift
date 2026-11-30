@@ -274,7 +274,7 @@ struct ConfigRecoveryTests {
         try FileManager.default.removeItem(at: d.paths.configURL)
         #expect(eventually { (try? d.status())?["config_error"].isNull == true })
         try d.call("config", ["key": .string("log.level"), "value": .string("debug")])
-        #expect(try EarqPaths(supportDir: d.dir).loadConfig().log.level == "debug")  // file recreated
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().log.level == .debug)  // file recreated
     }
 
     @Test func inPlaceConfigEditIsApplied() throws {

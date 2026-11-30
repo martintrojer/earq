@@ -16,11 +16,11 @@ do { options = try DaemonOptions.parse(argv) } catch let e as EarqError {
 
 let daemon = EarqdDaemon(options: options)
 if options.simulate {
-    daemon.smAppServiceStatus = { "notFound" }
+    daemon.smAppServiceStatus = { .notFound }
 } else {
     // SMAppService queries are XPC round-trips; cache briefly.
     let lock = NSLock()
-    var cached: (String, Date)?
+    var cached: (LoginItemStatus, Date)?
     daemon.smAppServiceStatus = {
         lock.lock(); defer { lock.unlock() }
         if let c = cached, Date().timeIntervalSince(c.1) < 5 { return c.0 }

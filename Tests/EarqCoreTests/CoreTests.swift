@@ -24,8 +24,8 @@ func cli(_ args: [String], _ dir: URL, stdin: String = "") -> (obj: [String: Any
 @Test func scaffold_config_null_regression() throws {
     for bad in [
         #"{"sweep":{"level_dbfs":null}}"#, #"{"switch":{"crossfade_ms":null}}"#,
-        #"{"input":{"source":null}}"#, #"{"headroom":{"mode":null}}"#, #"{"profiles":{"dir":null}}"#,
-        #"{"autoeq":{"cache_dir":null}}"#, #"{"log":{"level":null}}"#,
+        #"{"input":{"source":null}}"#, #"{"headroom":{"mode":null}}"#, #"{"log":{"level":null}}"#,
+        #"{"sweep":{"signal":"chirp"}}"#, #"{"log":{"level":"loud"}}"#,
     ] {
         #expect(throws: (any Error).self) { try JSONDecoder().decode(Config.self, from: Data(bad.utf8)) }
     }
@@ -779,9 +779,9 @@ final class Locked<T>: @unchecked Sendable {
     #expect(hs.map(\.band.fcHz) == [1836, 3583, 5055])  // 2962 merged into 3583 (within 1/3 oct, lower score)
     #expect(skipped.map(\.fcHz).sorted() == [8700, 10000])  // broad peak + shelf
     let peak = try #require(hs.first { $0.band.fcHz == 5055 })
-    #expect(peak.kind == "peak" && peak.audition.gainDb == -3 && peak.audition.q == 3.2)
+    #expect(peak.kind == .peak && peak.audition.gainDb == -3 && peak.audition.q == 3.2)
     #expect(peak.fromHz < 5055 && peak.toHz > 5055 && log2(peak.toHz / peak.fromHz) >= 0.7)
-    #expect(hs.first { $0.band.fcHz == 3583 }?.kind == "dip")
+    #expect(hs.first { $0.band.fcHz == 3583 }?.kind == .dip)
 
     // stored on import, preserved by apply, reported by the CLI
     let sup = tmpDir()
@@ -797,47 +797,50 @@ final class Locked<T>: @unchecked Sendable {
 // MARK: listener profile & training
 
 private func trial(
-    _ kind: String, gain: Double, hit: Bool, signal: String = "pink-third", pulse: Bool = false,
-    ops: Double = 0.12, reaction: Double = 700, answer: String? = nil, id: Int = 0
+    _ kind: FaultKind, gain: Double, hit: Bool, signal: Signal = .pinkThird, pulse: Bool = false,
+    ops: Double = 0.12, reaction: Double = 700, answer: FaultKind? = nil, id: Int = 0
 ) -> Trial {
     let fc = 1500.0
     // stop `reaction` ms after the fault becomes audible (its onset), as the grader measures it
     let onset = fc / pow(2, Trial.spreadOctaves(signal: signal, q: 4))
     let stop = hit ? onset * pow(2, ops * reaction / 1000) : nil
+    let fault: Fault = kind == .none ? .none : .band(fcHz: fc, gainDb: gain, q: 4)
     return Trial(
         runId: "run-\(id)", date: "2026-11-30T00:00:00Z", headphone: "h", profile: "h/main", signal: signal,
-        pulse: pulse, ops: ops, kind: kind, gainDb: gain, q: 4, fcHz: kind == "none" ? nil : fc,
-        fromHz: 1000, toHz: 2400, detected: hit, stopHz: kind == "none" ? (hit ? 1800 : nil) : stop,
-        reactionMs: kind == "none" || !hit ? nil : reaction, answer: answer)
+        pulse: pulse, ops: ops, fault: fault, fromHz: 1000, toHz: 2400, detected: hit,
+        stopHz: kind == .none ? (hit ? 1800 : nil) : stop, reactionMs: kind == .none || !hit ? nil : reaction,
+        answer: answer)
 }
 
 @Test func trialGradingUsesTheAudibleOnsetAndReactionWindow() {
-    func g(_ fc: Double, _ stop: Double?, signal: String = "sine", q: Double = 4, from: Double = 1000) -> String {
-        Trial.grade(kind: "peak", fcHz: fc, fromHz: from, ops: 0.12, stopHz: stop, signal: signal, q: q).outcome
+    func g(_ fc: Double, _ stop: Double?, signal: Signal = .sine, q: Double = 4, from: Double = 1000) -> TrialOutcome {
+        Trial.grade(fault: .band(fcHz: fc, gainDb: 9, q: q), fromHz: from, ops: 0.12, stopHz: stop, signal: signal)
+            .outcome
     }
     // narrow fault in a sine: audible ~0.09 oct before fc; stop 0.6 s after fc -> reaction 0.6 + 0.75 s
-    let spread = Trial.spreadOctaves(signal: "sine", q: 4)
+    let spread = Trial.spreadOctaves(signal: .sine, q: 4)
     #expect(abs(spread - 0.09) < 0.01)
-    let h = Trial.grade(kind: "peak", fcHz: 1500, fromHz: 1000, ops: 0.12, stopHz: 1500 * pow(2, 0.072))
-    #expect(h.outcome == "hit" && abs(h.reactionMs! - (600 + spread / 0.12 * 1000)) < 1e-6)
-    #expect(g(1500, 1400) == "too_early")  // before the audible onset
-    #expect(g(1500, 1500 * pow(2, 0.12 * 5)) == "too_late")
-    #expect(g(1500, nil) == "miss")
-    #expect(g(1500, 1010) == "too_early")  // first 1.5 s: reacting to the start
-    #expect(Trial.grade(kind: "none", fcHz: nil, fromHz: 1000, ops: 0.12, stopHz: 1700).outcome == "false_alarm")
-    #expect(Trial.grade(kind: "none", fcHz: nil, fromHz: 1000, ops: 0.12, stopHz: nil).outcome == "correct_rejection")
+    let h = Trial.grade(
+        fault: .band(fcHz: 1500, gainDb: 9, q: 4), fromHz: 1000, ops: 0.12, stopHz: 1500 * pow(2, 0.072))
+    #expect(h.outcome == .hit && abs(h.reactionMs! - (600 + spread / 0.12 * 1000)) < 1e-6)
+    #expect(g(1500, 1400) == .tooEarly)  // before the audible onset
+    #expect(g(1500, 1500 * pow(2, 0.12 * 5)) == .tooLate)
+    #expect(g(1500, nil) == .miss)
+    #expect(g(1500, 1010) == .tooEarly)  // first 1.5 s: reacting to the start
+    #expect(Trial.grade(fault: .none, fromHz: 1000, ops: 0.12, stopHz: 1700).outcome == .falseAlarm)
+    #expect(Trial.grade(fault: .none, fromHz: 1000, ops: 0.12, stopHz: nil).outcome == .correctRejection)
 
     // Dogfood session 2 (window from 831 Hz, wide Q 2 faults in pink-oct): stops shortly before fc were real detections.
-    #expect(g(1143, 1083, signal: "pink-oct", q: 2, from: 831) == "hit")  // run-20
-    #expect(g(1378, 1268, signal: "pink-oct", q: 2, from: 831) == "hit")  // run-21
-    #expect(g(1225, 1143, signal: "pink-oct", q: 2, from: 831) == "hit")  // run-19
-    #expect(g(1225, 923, signal: "pink-oct", q: 2, from: 831) == "too_early")  // run-18: 1.3 s into the sweep
+    #expect(g(1143, 1083, signal: .pinkOct, q: 2, from: 831) == .hit)  // run-20
+    #expect(g(1378, 1268, signal: .pinkOct, q: 2, from: 831) == .hit)  // run-21
+    #expect(g(1225, 1143, signal: .pinkOct, q: 2, from: 831) == .hit)  // run-19
+    #expect(g(1225, 923, signal: .pinkOct, q: 2, from: 831) == .tooEarly)  // run-18: 1.3 s into the sweep
     // the same 0.08-octave-early stop with a narrow fault in a sine is still too early
-    #expect(g(1143, 1083, signal: "sine", q: 8, from: 831) == "too_early")
+    #expect(g(1143, 1083, signal: .sine, q: 8, from: 831) == .tooEarly)
     // wide/broad trials grade generously but do not feed reaction time
-    var t = trial("peak", gain: 12, hit: true, signal: "pink-oct")
-    t.q = 2
-    #expect(!t.isPrecise && trial("peak", gain: 9, hit: true).isPrecise)
+    var t = trial(.peak, gain: 12, hit: true, signal: .pinkOct)
+    t.fault = .band(fcHz: 1500, gainDb: 12, q: 2)
+    #expect(!t.isPrecise && trial(.peak, gain: 9, hit: true).isPrecise)
 }
 
 @Test func listenerSummaryLearnsReactionThresholdsAndBestStimulus() {
@@ -845,15 +848,15 @@ private func trial(
     var i = 0
     func add(_ t: Trial) { var t = t; t.runId = "run-\(i)"; i += 1; p.trials.append(t) }
     for g in [9.0, 9.0, 6.0, 6.0, 3.0, 3.0, 3.0] {
-        add(trial("peak", gain: g, hit: g >= 6, reaction: g == 9 ? 600 : 800, answer: "peak"))
+        add(trial(.peak, gain: g, hit: g >= 6, reaction: g == 9 ? 600 : 800, answer: .peak))
     }
     for g in [-9.0, -9.0, -6.0, -6.0] {
-        add(trial("dip", gain: g, hit: g <= -9, signal: "warble", reaction: 900, answer: g <= -9 ? "dip" : nil))
+        add(trial(.dip, gain: g, hit: g <= -9, signal: .warble, reaction: 900, answer: g <= -9 ? .dip : nil))
     }
-    add(trial("none", gain: 0, hit: false)); add(trial("none", gain: 0, hit: true))
+    add(trial(.none, gain: 0, hit: false)); add(trial(.none, gain: 0, hit: true))
     let s = ListenerStats.summarize(p)
     #expect(abs((s.reactionMs ?? 0) - 800) < 1e-6)  // median of 600,600,800,800,900,900
-    #expect(s.thresholdDb["peak"] == 6 && s.thresholdDb["dip"] == 9)
+    #expect(s.thresholdDb[.peak] == 6 && s.thresholdDb[.dip] == 9)
     #expect(s.falseAlarmRate == 0.5 && s.catchTrials == 2)
     #expect(s.identification == 1)
     #expect(s.best?.key == "warble@0.12" || s.best?.key == "pink-third@0.12")
@@ -868,42 +871,45 @@ private func trial(
     }
 }
 
-private func quiz(_ kind: String, gain: Double, correct: Bool, id: Int) -> Trial {
+private func quiz(_ kind: FaultKind, gain: Double, correct: Bool, id: Int) -> Trial {
     Trial(
-        runId: "quiz-\(id)", date: "2026-11-30T00:00:00Z", headphone: "h", profile: "h/main", signal: "pink-oct",
-        pulse: false, ops: 0, kind: kind, gainDb: kind == "dip" ? -gain : gain, q: 2, fcHz: 1260, fromHz: 1260,
+        runId: "quiz-\(id)", date: "2026-11-30T00:00:00Z", headphone: "h", profile: "h/main", signal: .pinkOct,
+        pulse: false, ops: 0, fault: .band(fcHz: 1260, gainDb: kind == .dip ? -gain : gain, q: 2), fromHz: 1260,
         toHz: 1260, detected: false, stopHz: nil, reactionMs: nil,
-        answer: correct ? kind : (kind == "peak" ? "dip" : "peak"), mode: "quiz")
+        answer: correct ? kind : (kind == .peak ? .dip : .peak),
+        mode: .quiz)
 }
 
 @Test func trainingStartsWithAQuizLadderThenBlindSweeps() {
-    let stim: [(signal: String, pulse: Bool)] = [("pink-oct", false), ("pink-third", false)]
+    let stim: [(signal: Signal, pulse: Bool)] = [(.pinkOct, false), (.pinkThird, false)]
     var p = ListenerProfile()
     // a novice starts with an obvious, wide, steady forced-choice round
     let first = ListenerStats.next(p, stimuli: stim, ops: 0.12)
-    #expect(first.mode == "quiz" && abs(first.gainDb) == 12 && first.q == 2 && first.signal == "pink-oct")
+    #expect(first.mode == .quiz && abs(first.gainDb) == 12 && first.q == 2 && first.signal == .pinkOct)
     // two right at 12 dB -> 8 dB for that kind; a wrong answer goes back up a rung
-    p.trials = [quiz("peak", gain: 12, correct: true, id: 1), quiz("peak", gain: 12, correct: true, id: 2)]
+    p.trials = [quiz(.peak, gain: 12, correct: true, id: 1), quiz(.peak, gain: 12, correct: true, id: 2)]
     #expect(ListenerStats.rung(p.trials, success: \.correct) == 8)
-    p.trials.append(quiz("peak", gain: 8, correct: false, id: 3))
+    p.trials.append(quiz(.peak, gain: 8, correct: false, id: 3))
     #expect(ListenerStats.rung(p.trials, success: \.correct) == 12)
     // kinds look random, not alternating
     let kinds = (0..<8).map { ListenerStats.kind(for: $0) }
-    #expect(Set(kinds).count == 2 && kinds != ["peak", "dip", "peak", "dip", "peak", "dip", "peak", "dip"])
+    #expect(Set(kinds).count == 2 && kinds != [.peak, .dip, .peak, .dip, .peak, .dip, .peak, .dip])
     // unanswered quiz rounds do not count
     p.trials.append(
         Trial(
-            runId: "quiz-x", date: "", headphone: nil, profile: nil, signal: "pink-oct", pulse: false, ops: 0,
-            kind: "dip", gainDb: -12, q: 2, fcHz: 1260, fromHz: 1260, toHz: 1260, detected: false, stopHz: nil,
-            reactionMs: nil, mode: "quiz"))
+            runId: "quiz-x", date: "", headphone: nil, profile: nil, signal: .pinkOct, pulse: false, ops: 0,
+            fault: .band(fcHz: 1260, gainDb: -12, q: 2), fromHz: 1260, toHz: 1260, detected: false, stopHz: nil,
+            reactionMs: nil, mode: .quiz))
     #expect(ListenerStats.summarize(p).quizTrials == 3)
 
     // once both kinds are named at 8 dB or below, training moves on to blind sweeps
-    p.trials = [8.0, 8.0, 5.0].flatMap { g in ["peak", "dip"].map { quiz($0, gain: g, correct: true, id: Int(g)) } }
+    p.trials = [8.0, 8.0, 5.0].flatMap { g in
+        [FaultKind.peak, .dip].map { quiz($0, gain: g, correct: true, id: Int(g)) }
+    }
     let s = ListenerStats.summarize(p)
-    #expect(s.quizThresholdDb["peak"] == 8 && s.quizThresholdDb["dip"] == 8)
+    #expect(s.quizThresholdDb[.peak] == 8 && s.quizThresholdDb[.dip] == 8)
     let hunt = ListenerStats.next(p, stimuli: stim, ops: 0.12)
-    #expect(hunt.mode == "hunt" && hunt.kind == "peak" && hunt.gainDb == 12 && hunt.q == 2 && hunt.signal == "pink-oct")
+    #expect(hunt.mode == .hunt && hunt.kind == .peak && hunt.gainDb == 12 && hunt.q == 2 && hunt.signal == .pinkOct)
     // quiz rounds never count as hunt trials
     #expect(s.trials == 0 && s.levels.isEmpty)
 }
@@ -942,7 +948,7 @@ private func quiz(_ kind: String, gain: Double, correct: Bool, id: Int) -> Trial
 @Test func listenerStoreRoundTripsAndCLIShowsAndResets() throws {
     let dir = tmpDir()
     let store = ListenerStore(url: EarqPaths(supportDir: dir).listenerURL)
-    try store.update { $0.trials.append(trial("peak", gain: 9, hit: true, id: 7)) }
+    try store.update { $0.trials.append(trial(.peak, gain: 9, hit: true, id: 7)) }
     #expect(try store.load().trials.count == 1)
     let show = cli(["listener"], dir)
     #expect(show.exit == 0 && show.obj["trials"] as? Double == 1)
@@ -971,10 +977,53 @@ private func quiz(_ kind: String, gain: Double, correct: Bool, id: Int) -> Trial
 @Test func oldHistoryIsRegradedByCurrentRules() {
     // session 2 run-20 as recorded under the old rules: stopped 0.08 oct before fc, so no reaction time
     let old = Trial(
-        runId: "run-20", date: "", headphone: "h", profile: "h/main", signal: "pink-oct", pulse: false, ops: 0.12,
-        kind: "dip", gainDb: -12, q: 2, fcHz: 1143, fromHz: 831, toHz: 1909, detected: true, stopHz: 1083,
-        reactionMs: nil, answer: "dip")
-    #expect(!old.hit && old.regraded().hit && old.regraded().outcome == "hit")
+        runId: "run-20", date: "", headphone: "h", profile: "h/main", signal: .pinkOct, pulse: false, ops: 0.12,
+        fault: .band(fcHz: 1143, gainDb: -12, q: 2), fromHz: 831, toHz: 1909, detected: true, stopHz: 1083,
+        reactionMs: nil, answer: .dip)
+    #expect(!old.hit && old.regraded().hit && old.regraded().outcome == .hit)
     let s = ListenerStats.summarize(ListenerProfile(trials: [old]))
-    #expect(s.levels["dip"]?.first?.hits == 1)
+    #expect(s.levels[.dip]?.first?.hits == 1)
+}
+
+@Test func typedConfigKeepsTheSameJSONAndMigratesSentinels() throws {
+    // directories: null and the old explicit default both mean "under the support dir"
+    let legacy = try JSONDecoder().decode(
+        Config.self,
+        from: Data(
+            #"{"profiles":{"dir":"~/Library/Application Support/earq/profiles"},"autoeq":{"cache_dir":"~/Library/Application Support/earq/autoeq-cache"}}"#
+                .utf8))
+    #expect(legacy.profiles.dir == nil && legacy.autoeq.cacheDir == nil)
+    let support = tmpDir()
+    #expect(EarqPaths(supportDir: support).profilesDir(legacy) == support.appendingPathComponent("profiles"))
+    let custom = try JSONDecoder().decode(Config.self, from: Data(#"{"profiles":{"dir":"/tmp/p"}}"#.utf8))
+    #expect(EarqPaths(supportDir: support).profilesDir(custom).path == "/tmp/p")
+    // input.source: "system" is its own case, anything else is a bundle ID; both round-trip as strings
+    let sys = try JSONDecoder().decode(Config.self, from: Data(#"{"input":{"source":"system"}}"#.utf8))
+    #expect(sys.input.source == .system)
+    let out = String(decoding: try JSONEncoder().encode(sys.input), as: UTF8.self)
+    #expect(out == #"{"source":"system"}"#)
+    // enums encode as their old strings
+    let sweep = String(decoding: try JSONEncoder().encode(Config.Sweep(signal: .pinkOct)), as: UTF8.self)
+    #expect(sweep.contains(#""signal":"pink-oct""#))
+    #expect(try JSONDecoder().decode(Config.self, from: Data(#"{"log":{"level":"warning"}}"#.utf8)).log.level == .warn)
+}
+
+@Test func listenerJSONKeepsItsLayoutAndOldFilesLoad() throws {
+    // an early 0.3.0 record: no mode, string outcome-less, dip stored with a negative gain
+    let old =
+        #"{"run_id":"run-1","date":"d","signal":"pink-oct","pulse":false,"ops":0.12,"kind":"dip","gain_db":-12,"q":2,"fc_hz":1143,"from_hz":831,"to_hz":1909,"detected":true,"stop_hz":1083,"answer":"dip"}"#
+    let t = try JSONDecoder().decode(Trial.self, from: Data(old.utf8))
+    #expect(
+        t.mode == .hunt && t.fault == .band(fcHz: 1143, gainDb: -12, q: 2) && t.answer == .dip && t.signal == .pinkOct)
+    let catchTrial =
+        #"{"run_id":"run-2","date":"d","signal":"sine","pulse":false,"ops":0.12,"kind":"none","gain_db":0,"q":0,"from_hz":831,"to_hz":1909,"detected":false}"#
+    #expect(try JSONDecoder().decode(Trial.self, from: Data(catchTrial.utf8)).fault == .none)
+    // and encodes back to the same flat keys
+    let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]
+    let again = String(decoding: try e.encode(t), as: UTF8.self)
+    for key in [
+        #""kind":"dip""#, #""gain_db":-12"#, #""fc_hz":1143"#, #""q":2"#, #""mode":"hunt""#, #""signal":"pink-oct""#,
+    ] {
+        #expect(again.contains(key), "\(key)")
+    }
 }

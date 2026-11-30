@@ -60,7 +60,7 @@ struct IPCTests {
             d.error("config", ["key": .string("switch.crossfade_ms"), "value": .string("fast")]) == "invalid_value")
         #expect(d.error("config", ["key": .string("input.source"), "value": .null]) == "invalid_value")
         // rejected writes leave disk untouched
-        #expect(try EarqPaths(supportDir: d.dir).loadConfig().sweep.signal == "pink-third")
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().sweep.signal == .pinkThird)
     }
 
     @Test func useAndSlots() throws {

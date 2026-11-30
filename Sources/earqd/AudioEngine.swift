@@ -44,7 +44,7 @@ struct AudioSnapshot: Equatable {
     var outputName: String?
     var aggregateReady = false
     var aggregateError: String?
-    var tapSource: String?
+    var tapSource: InputSource?
     var tapAttached = false
     var tapError: String?
     var tapPIDs: [Int32] = []
@@ -73,8 +73,8 @@ protocol AudioBackend: AnyObject {
     func outputDevices() -> [OutputDevice]
     func apps() -> [AppProcess]
     /// Build/tear down the private aggregate for `outputUID` and attach/detach the tap for `tapSource`
-    /// (bundle ID or "system"). Topology changes leave IO stopped; the daemon restarts it.
-    func configure(outputUID: String?, tapSource: String?)
+    /// (one app or all apps). Topology changes leave IO stopped; the daemon restarts it.
+    func configure(outputUID: String?, tapSource: InputSource?)
     /// Quiesce on a format-generation change and re-validate. Leaves IO stopped.
     func revalidateFormat()
     func setIO(_ on: Bool)
@@ -172,7 +172,7 @@ final class CoreAudioBackend: AudioBackend {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var tapUUID: String?
     private var tapProcesses: [AudioObjectID] = []
-    private var tapSourceActual: String?
+    private var tapSourceActual: InputSource?
     private var formatValid = false
 
     private var systemListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
@@ -251,8 +251,11 @@ final class CoreAudioBackend: AudioBackend {
         }
     }
 
-    private func matching(_ source: String, _ all: [ProcessInfo_]) -> [ProcessInfo_] {
-        source == "system" ? all.filter { $0.pid != getpid() } : all.filter { $0.bundleID == source }
+    private func matching(_ source: InputSource, _ all: [ProcessInfo_]) -> [ProcessInfo_] {
+        switch source {
+        case .system: return all.filter { $0.pid != getpid() }
+        case .app(let id): return all.filter { $0.bundleID == id }
+        }
     }
 
     /// IsRunningOutput listeners on the processes that feed the tap (idle-sleep gating).
@@ -278,13 +281,13 @@ final class CoreAudioBackend: AudioBackend {
             snapshot.sourcePresent = false; snapshot.sourceRunningOutput = false; return
         }
         let m = matching(src, processes())
-        snapshot.sourcePresent = src == "system" || !m.isEmpty
+        snapshot.sourcePresent = src == .system || !m.isEmpty
         snapshot.sourceRunningOutput = m.contains { $0.running }
     }
 
     // MARK: topology
 
-    func configure(outputUID: String?, tapSource: String?) {
+    func configure(outputUID: String?, tapSource: InputSource?) {
         let dev = outputUID.flatMap(deviceID(uid:))
         snapshot.outputUID = outputUID
         snapshot.outputPresent = dev != nil
@@ -366,14 +369,14 @@ final class CoreAudioBackend: AudioBackend {
         clearMaps()
     }
 
-    private func reconcileTap(_ source: String?) {
+    private func reconcileTap(_ source: InputSource?) {
         guard let source, aggregateID != kAudioObjectUnknown else { destroyTap(); return }
         let all = processes()
         let m = matching(source, all)
-        if source != "system" && m.isEmpty { destroyTap(); snapshot.tapError = nil; return }
+        if source != .system && m.isEmpty { destroyTap(); snapshot.tapError = nil; return }
         // system mode taps everything except our own process object (feedback-loop guard, fail closed)
         let wantIDs: [AudioObjectID]
-        if source == "system" {
+        if source == .system {
             do { wantIDs = try systemTapExclusion(selfObject: selfProcessObject) } catch {
                 destroyTap(); snapshot.tapError = (error as? EarqError)?.message ?? "\(error)"; return
             }
@@ -386,7 +389,7 @@ final class CoreAudioBackend: AudioBackend {
         }
         destroyTap()
         let desc =
-            source == "system"
+            source == .system
             ? CATapDescription(stereoGlobalTapButExcludeProcesses: wantIDs)
             : CATapDescription(stereoMixdownOfProcesses: wantIDs)
         desc.name = "earqd tap"
@@ -401,7 +404,7 @@ final class CoreAudioBackend: AudioBackend {
             return
         }
         tapID = id; tapUUID = uuid.uuidString; tapProcesses = wantIDs; tapSourceActual = source
-        snapshot.tapPIDs = source == "system" ? [] : m.map(\.pid)
+        snapshot.tapPIDs = source == .system ? [] : m.map(\.pid)
         attachTap()
     }
 

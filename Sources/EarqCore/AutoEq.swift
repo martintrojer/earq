@@ -177,7 +177,7 @@ public enum AutoEq {
 
     public struct Hint: Sendable {
         public var band: Band
-        public var kind: String  // "peak" (measured peak, cut) or "dip" (measured dip, boost)
+        public var kind: FaultKind  // .peak (measured peak, cut) or .dip (measured dip, boost)
         public var fromHz: Double, toHz: Double
         public var score: Double
         public var audition: Band  // milder version of the measurement's own correction
@@ -205,7 +205,7 @@ public enum AutoEq {
             aud.gainDb = (b.gainDb < 0 ? -1 : 1) * Swift.min(abs(b.gainDb), 3)
             cands.append(
                 Hint(
-                    band: b, kind: b.gainDb < 0 ? "peak" : "dip", fromHz: lo, toHz: hi,
+                    band: b, kind: b.gainDb < 0 ? .peak : .dip, fromHz: lo, toHz: hi,
                     score: abs(b.gainDb) * Swift.min(b.q, 8), audition: aud))
         }
         cands.sort { $0.score > $1.score }

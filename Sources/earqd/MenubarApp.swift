@@ -110,13 +110,13 @@ final class HotKeyCenter {
 // MARK: - Launch at login
 
 enum LoginItem {
-    static func status() -> String {
+    static func status() -> LoginItemStatus {
         switch SMAppService.mainApp.status {
-        case .enabled: return "enabled"
-        case .requiresApproval: return "requiresApproval"
-        case .notRegistered: return "notRegistered"
-        case .notFound: return "notFound"
-        @unknown default: return "notFound"
+        case .enabled: return .enabled
+        case .requiresApproval: return .requiresApproval
+        case .notRegistered: return .notRegistered
+        case .notFound: return .notFound
+        @unknown default: return .notFound
         }
     }
 
@@ -208,7 +208,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        daemon.setHotkeyState("idle")
+        daemon.setHotkeyState(.idle)
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         menu.delegate = self
         menu.autoenablesItems = false
@@ -254,9 +254,9 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard model.sweeping else {
             if hotkeys.isRegistered {
                 hotkeys.unregister(); registeredKeys = []
-                daemon.log("info", "sweep ended: global hotkeys unregistered")
+                daemon.log(.info, "sweep ended: global hotkeys unregistered")
             }
-            daemon.setHotkeyState("idle")
+            daemon.setHotkeyState(.idle)
             return
         }
         let s = model.config.sweep
@@ -264,16 +264,16 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard want != registeredKeys || !hotkeys.isRegistered else { return }
         var keys: [(HotKeyCenter.Action, HotKeySpec)] = []
         guard let k = HotKeySpec(s.stopHotkey) else {
-            daemon.setHotkeyState("failed: unparseable \(s.stopHotkey)"); return
+            daemon.setHotkeyState(.failed("unparseable \(s.stopHotkey)")); return
         }
         keys.append((.stop, k))
         let failed = hotkeys.register(keys)
         registeredKeys = want
         if let f = failed.first {
-            daemon.setHotkeyState("failed: \(f.0.display) unavailable (OSStatus \(f.1)); use the menubar Stop")
+            daemon.setHotkeyState(.failed("\(f.0.display) unavailable (OSStatus \(f.1)); use the menubar Stop"))
         } else {
-            daemon.setHotkeyState("registered")
-            daemon.log("info", "sweep running: registered \(k.display)")
+            daemon.setHotkeyState(.registered)
+            daemon.log(.info, "sweep running: registered \(k.display)")
         }
     }
 
@@ -340,9 +340,9 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func sweepTitle() -> String {
         let sig =
-            ["pink-third": "pink-1/3", "pink-oct": "pink-1/1"][model.toneSignal ?? ""] ?? (model.toneSignal ?? "")
+            model.toneSignal?.shortLabel ?? ""
         let f = model.toneHz > 0 ? Self.hz(model.toneHz) : "…"
-        return "\(model.toneKind == "audition" ? "Audition" : "Sweep"): \(f) (\(sig))"
+        return "\(model.toneKind == .audition ? "Audition" : "Sweep"): \(f) (\(sig))"
     }
 
     private func rebuild() {
@@ -410,11 +410,11 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sweepItem = nil
         }
 
-        ghost(menu, "Input: \(c.input.source == "com.apple.Music" ? "Music" : c.input.source)", "input.source")
+        ghost(menu, "Input: \(c.input.source.label)", "input.source")
         ghost(menu, "Sample rate: \(Self.hz(m.sampleRate))", "(read-only: set the DAC rate in Audio MIDI Setup)")
         ghost(menu, "Headroom: \(c.headroom.mode == .profile ? "profile preamp" : "auto")", "headroom.mode")
         ghost(menu, "Crossfade: \(fmt(c.switch.crossfadeMs)) ms", "switch.crossfade_ms")
-        ghost(menu, "Profiles: \(c.profiles.dir)", "profiles.dir")
+        ghost(menu, "Profiles: \(m.profilesDir)", "profiles.dir")
         let aeq = submenu(menu, "AutoEq")
         ghost(aeq, "Source: \(c.autoeq.source)", "autoeq.source")
         ghost(
@@ -422,7 +422,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "Measurers: \(c.autoeq.measurers.isEmpty ? "no preference" : c.autoeq.measurers.joined(separator: ", "))",
             "autoeq.measurers")
         ghost(aeq, "Form factor: \(c.autoeq.formFactor ?? "any")", "autoeq.form_factor")
-        ghost(aeq, "Cache: \(c.autoeq.cacheDir)", "autoeq.cache_dir")
+        ghost(aeq, "Cache: \(c.autoeq.cacheDir ?? "default (in the earq support folder)")", "autoeq.cache_dir")
         let sw = submenu(menu, "Sweep")
         ghost(sw, "Signal: \(c.sweep.signal)", "sweep.signal")
         ghost(sw, "Speed: \(fmt(c.sweep.octavesPerSecond)) oct/s", "sweep.octaves_per_second")
@@ -430,8 +430,8 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ghost(sw, "Audition width: \(fmt(c.sweep.auditionWidthOctaves)) oct", "sweep.audition_width_octaves")
         ghost(sw, "Level: \(fmt(c.sweep.levelDbfs)) dBFS (ceiling −20 dBFS)", "sweep.level_dbfs")
         ghost(sw, "Stop hotkey: \(c.sweep.stopHotkey)", "sweep.stop_hotkey")
-        ghost(menu, "Launch at login: \(c.launchAtLogin ? "on" : "off") (\(m.smStatus))", "launch_at_login")
-        ghost(menu, "Log level: \(c.log.level)", "log.level")
+        ghost(menu, "Launch at login: \(c.launchAtLogin ? "on" : "off") (\(m.smStatus.rawValue))", "launch_at_login")
+        ghost(menu, "Log level: \(c.log.level.rawValue)", "log.level")
         _ = add(menu, "Status: \(m.statusLine)", enabled: false, tip: "earq status")
         menu.addItem(.separator())
         _ = add(

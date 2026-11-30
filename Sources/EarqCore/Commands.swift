@@ -38,8 +38,8 @@ public struct CommandSpec: Sendable {
 }
 
 public enum Commands {
-    static let signals = ["pink-third", "pink-sixth", "pink-oct", "sine", "warble", "pink"]
-    static let auditionSignals = ["pink-third", "pink-sixth", "pink-oct", "sine", "warble"]
+    static let signals = Signal.allCases.map(\.rawValue)
+    static let auditionSignals = Signal.auditionCases.map(\.rawValue)
 
     static func profileArg(
         _ help: String = "profile name, <headphone>/<profile> or a short name in the active headphone",
@@ -52,7 +52,7 @@ public enum Commands {
         name: "hold-silence", kind: .flag, help: "keep Music muted after the tone until `earq tone stop`")
     static let pulse = OptSpec(name: "pulse", kind: .flag, help: "gate the signal on/off at 2 Hz (soft 25 ms ramps)")
     static let base = OptSpec(
-        name: "on", kind: .choice, help: "EQ the tone plays through", choices: ["a", "b", "off"],
+        name: "on", kind: .choice, help: "EQ the tone plays through", choices: ToneBase.allCases.map(\.rawValue),
         defaultValue: "current state")
     static let level = OptSpec(
         name: "level", kind: .number, help: "tone level in dBFS (never above the -20 dBFS ceiling)",
@@ -177,7 +177,7 @@ public enum Commands {
                     name: "signal", kind: .choice, help: "test signal (all RMS-matched)", choices: signals,
                     defaultValue: "sweep.signal"),
                 OptSpec(
-                    name: "channel", kind: .choice, help: "ears", choices: ["both", "left", "right"],
+                    name: "channel", kind: .choice, help: "ears", choices: ToneChannel.sweepCases.map(\.rawValue),
                     defaultValue: "both"),
                 level,
                 OptSpec(
@@ -195,7 +195,8 @@ public enum Commands {
                     help: #"candidate band, e.g. {"type":"peak","fc_hz":5000,"gain_db":-3,"q":4}"#),
                 OptSpec(name: "vs", kind: .json, help: "second candidate (bracket A vs B); needs --band"),
                 OptSpec(
-                    name: "order", kind: .choice, help: "presentation order", choices: ["ab", "ba", "abab"],
+                    name: "order", kind: .choice, help: "presentation order",
+                    choices: AuditionOrder.allCases.map(\.rawValue),
                     defaultValue: "ab"),
                 base,
                 OptSpec(
@@ -203,7 +204,7 @@ public enum Commands {
                     defaultValue: "sweep.signal"),
                 OptSpec(
                     name: "channel", kind: .choice, help: "ears (alt-lr: left then right)",
-                    choices: ["both", "left", "right", "alt-lr"], defaultValue: "both"),
+                    choices: ToneChannel.allCases.map(\.rawValue), defaultValue: "both"),
                 OptSpec(
                     name: "width", kind: .number, help: "sweep width in octaves (0 = fixed tone)",
                     defaultValue: "sweep.audition_width_octaves"),
@@ -227,7 +228,8 @@ public enum Commands {
             args: [profileArg("profile (default: slot A)", required: false)],
             options: [
                 OptSpec(
-                    name: "kind", kind: .choice, help: "fault kind", choices: ["peak", "dip"], defaultValue: "peak"),
+                    name: "kind", kind: .choice, help: "fault kind", choices: [FaultKind.peak, .dip].map(\.rawValue),
+                    defaultValue: "peak"),
                 OptSpec(name: "gain", kind: .number, help: "fault size in dB (0.5-12)", defaultValue: "12"),
                 OptSpec(name: "q", kind: .number, help: "fault Q (0.5-20)", defaultValue: "2"),
                 OptSpec(
@@ -246,7 +248,7 @@ public enum Commands {
             options: [
                 OptSpec(
                     name: "kind", kind: .choice, help: "fault kind (none = catch trial)",
-                    choices: ["peak", "dip", "none"], defaultValue: "peak"),
+                    choices: FaultKind.allCases.map(\.rawValue), defaultValue: "peak"),
                 OptSpec(name: "gain", kind: .number, help: "fault size in dB (0.5-12)", defaultValue: "9"),
                 OptSpec(name: "q", kind: .number, help: "fault Q (0.5-20)", defaultValue: "4"),
                 OptSpec(
@@ -264,7 +266,7 @@ public enum Commands {
             path: ["train", "answer"], summary: "Record what the user said it was; reveals the graded trial.",
             args: [
                 ArgSpec(name: "run_id", help: "training run id"),
-                ArgSpec(name: "answer", help: "the user's answer", choices: ["peak", "dip", "none"]),
+                ArgSpec(name: "answer", help: "the user's answer", choices: FaultKind.allCases.map(\.rawValue)),
             ]),
         CommandSpec(
             path: ["train", "result"],
