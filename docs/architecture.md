@@ -28,5 +28,7 @@
 4. **Hearing safety:** Tone playback requires explicit local arming bound to the current output route generation (reset on route change, sleep, or restart), starts at `-45 dBFS`, auto-stops by sample count inside `earq_dsp`, and passes through a compiled `-20 dBFS` post-DSP peak ceiling that neither the CLI nor `config.json` can raise.
 5. **Listener profile:** `listener.json` (per user, shared across headphones) holds raw training trials; `earqd` appends graded trials, the CLI records answers. Both write under an flock with atomic rename. All statistics are derived on read (`Sources/EarqCore/Listener.swift`).
 6. **Off vs Detach:** `Off` keeps the configured output route and applies the previously active slot's effective preamp for clickless linear-crossfade A/B/Off comparison. `Detach` releases the tap completely.
+7. **Loudness matching:** with `switch.level_match`, each preset gets an estimated loudness (stereo pink-noise power weighted to roughly 150 Hz–6 kHz, including preamp, bands and tilt). Louder presets and Off are attenuated to the quietest, never boosted. The gains are published with the chains in one real-time-safe snapshot and ride the existing crossfade.
+8. **Switch hotkeys:** `switch.toggle_hotkey` / `switch.cycle_hotkey` are Carbon hotkeys that stay registered while set (the stop key only exists during a sweep). They dispatch through the same path as `earq use`; registration state is reported in `earq status`.
 
 See [DSP design & tradeoffs](dsp.md) for filter topology, precision, Nyquist cramping, and headroom tradeoffs.
