@@ -461,8 +461,29 @@ final class EarqdDaemon: AudioBackendDelegate {
         "headphone", "slots.a", "slots.b", "output.device", "autoeq.form_factor", "profiles.dir", "autoeq.cache_dir",
     ]
 
+    /// The config as reported to clients: unset (automatic) paths read as the effective directory.
+    private func publicConfig() -> JSONValue {
+        var c = config
+        c.profiles.dir = c.profiles.dir ?? paths.profilesDir(c).path
+        c.autoeq.cacheDir = c.autoeq.cacheDir ?? paths.cacheDir(c).path
+        return jsonValue(c)
+    }
+
+    /// Setting a path to its automatic default stores nil, so it keeps following the support dir.
+    private func normalizingDefaultPaths(_ c: Config) -> Config {
+        var c = c
+        func isDefault(_ v: String?, _ auto: URL) -> Bool {
+            v.map { URL(fileURLWithPath: EarqPaths.expand($0)).standardizedFileURL == auto.standardizedFileURL }
+                ?? false
+        }
+        var auto = c; auto.profiles.dir = nil; auto.autoeq.cacheDir = nil
+        if isDefault(c.profiles.dir, paths.profilesDir(auto)) { c.profiles.dir = nil }
+        if isDefault(c.autoeq.cacheDir, paths.cacheDir(auto)) { c.autoeq.cacheDir = nil }
+        return c
+    }
+
     private func configValue(_ key: String) -> JSONValue {
-        var v = jsonValue(config)
+        var v = publicConfig()
         for part in key.split(separator: ".") {
             guard case .object(let o) = v, let n = o[String(part)] else { return .null }
             v = n
@@ -508,7 +529,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         do {
             let c = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(JSONValue.object(tree)))
             try Self.validate(c)
-            return c
+            return normalizingDefaultPaths(c)
         } catch let e as EarqError { throw e } catch {
             throw EarqError("invalid_value", "\(key): \(Self.describe(error))")
         }
@@ -1295,7 +1316,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "tcc": .string(tcc.rawValue),
             "smappservice": .string(smAppServiceStatus().rawValue),
             "sleeping": .bool(sleeping),
-            "config": jsonValue(config),
+            "config": publicConfig(),
             "config_error": opt(configError),
             "pid": .number(Double(getpid())),
             "version": .string(Self.version),
@@ -1525,7 +1546,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     private func configCmd(_ p: [String: JSONValue], method: String) throws -> JSONValue {
         guard let key = str(p["key"]) else {
             if method == "config.set" { throw EarqError("usage", "config.set requires key and value") }
-            return jsonValue(config)
+            return publicConfig()
         }
         guard Self.configKeys[key] != nil else {
             throw EarqError(

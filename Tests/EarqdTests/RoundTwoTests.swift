@@ -98,3 +98,32 @@ struct RunIDTests {
         try d.call("tone.stop")
     }
 }
+
+@Suite("config default paths")
+struct ConfigDefaultPathTests {
+    @Test func readsReportEffectivePathsAndSettingTheDefaultStoresNil() throws {
+        let d = try Daemon()
+        let profiles = d.dir.appendingPathComponent("profiles").path
+        let cache = d.dir.appendingPathComponent("autoeq-cache").path
+        #expect(try d.call("config", ["key": .string("profiles.dir")])["value"].string == profiles)
+        #expect(try d.call("config", ["key": .string("autoeq.cache_dir")])["value"].string == cache)
+        let all = try d.call("config")
+        #expect(all["profiles"]["dir"].string == profiles && all["autoeq"]["cache_dir"].string == cache)
+        #expect(try d.status()["config"]["profiles"]["dir"].string == profiles)
+
+        let other = d.dir.appendingPathComponent("elsewhere").path
+        #expect(
+            try d.call("config", ["key": .string("profiles.dir"), "value": .string(other)])["value"].string == other)
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().profiles.dir == other)
+        // writing the effective default back (or null) stores "automatic", so it follows the support dir
+        let r = try d.call("config", ["key": .string("profiles.dir"), "value": .string(profiles)])
+        #expect(r["value"].string == profiles)
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().profiles.dir == nil)
+        try d.call("config", ["key": .string("autoeq.cache_dir"), "value": .string(other)])
+        try d.call("config", ["key": .string("autoeq.cache_dir"), "value": .null])
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().autoeq.cacheDir == nil)
+        #expect(try d.call("config", ["key": .string("autoeq.cache_dir")])["value"].string == cache)
+        try d.call("config", ["key": .string("autoeq.cache_dir"), "value": .string(cache)])
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().autoeq.cacheDir == nil)
+    }
+}
