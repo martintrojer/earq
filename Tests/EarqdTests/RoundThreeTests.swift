@@ -144,3 +144,42 @@ struct IOQuiescenceTests {
         })
     }
 }
+
+@Suite("durable run IDs")
+struct DurableRunIDTests {
+    @Test func lateQuizCannotReuseAnIDReservedByThePreviousDaemon() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let params: [String: JSONValue] = ["at_hz": .number(1000)]
+        let oldID = try #require(try d.call("tone.audition", params)["run_id"].string)
+        // The CLI has received its quiz ID but has not appended the trial yet.
+        try d.restart()
+        try d.arm()
+        let newID = try #require(try d.call("tone.audition", params)["run_id"].string)
+        #expect(oldID == "run-1" && newID == "run-2")
+        try ListenerStore(url: d.paths.listenerURL).update {
+            $0.trials.append(
+                Trial(
+                    runId: oldID, date: "2026-01-01T00:00:00Z", headphone: nil, profile: nil, signal: .sine,
+                    pulse: false, ops: 0, fault: .none, fromHz: 1000, toHz: 1000, detected: false,
+                    stopHz: nil, reactionMs: nil, mode: .quiz))
+        }
+        try d.restart()
+        try d.arm()
+        #expect(try d.call("tone.audition", params)["run_id"].string == "run-3")
+    }
+
+    @Test func aFailedReservationDoesNotReturnAnIDOrStartATone() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let counter = d.dir.appendingPathComponent("run-counter")
+        try FileManager.default.createDirectory(at: counter, withIntermediateDirectories: false)
+        let params: [String: JSONValue] = ["at_hz": .number(1000)]
+        #expect(d.error("tone.audition", params) == "write_failed")
+        #expect(try d.call("tone.status")["run_id"].isNull)
+        try FileManager.default.removeItem(at: counter)
+        #expect(try d.call("tone.audition", params)["run_id"].string == "run-1")
+    }
+}

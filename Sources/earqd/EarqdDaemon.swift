@@ -179,6 +179,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     }
     private var tone: ToneRun?
     private var nextRun: UInt64 = 0
+    private var runCounterError: String?
     private var outcomes: [String: RunState] = [:]
     private var marks: [Mark] = []
     private var holdSilence = false
@@ -916,23 +917,37 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
     }
 
-    /// Public run IDs must not repeat ones persisted in listener.json by an earlier daemon
-    /// (`train result`/`answer` look them up), so numbering continues after the highest `run-N`.
+    private var runCounterURL: URL { paths.supportDir.appendingPathComponent("run-counter") }
+
+    /// The support-dir ownership lock serializes reservations across daemons. Older installs
+    /// have only the listener records; IDs issued by this version need not have a record yet.
     private func seedRunIDs() {
         do {
+            do {
+                let raw = try String(contentsOf: runCounterURL, encoding: .utf8)
+                guard let counter = UInt64(raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                    throw EarqError("run_counter_invalid", "invalid run-counter")
+                }
+                nextRun = counter
+            } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+                // First reservation or upgrade from a daemon that didn't persist the counter.
+            }
             let ids = try ListenerStore(url: paths.listenerURL).load().trials.map(\.runId)
-            nextRun =
-                ids.compactMap { $0.hasPrefix("run-") ? UInt64($0.dropFirst(4)) : nil }.filter { $0 < 1 << 53 }.max()
-                ?? 0
+            let persisted = ids.compactMap { $0.hasPrefix("run-") ? UInt64($0.dropFirst(4)) : nil }.max() ?? 0
+            nextRun = max(nextRun, persisted)
         } catch {
-            log(.warn, "listener.json unreadable (\(Self.describe(error))); run IDs start from the clock")
-            nextRun = UInt64(Date().timeIntervalSince1970)  // still unlikely to collide with old IDs
+            runCounterError = Self.describe(error)
+            log(.warn, "cannot seed run IDs: \(runCounterError!)")
         }
     }
 
-    private func newRunID() -> (UInt64, String) {
-        nextRun += 1
-        return (nextRun, "run-\(nextRun)")
+    private func newRunID() throws -> (UInt64, String) {
+        if let error = runCounterError { throw EarqError("run_counter_invalid", error) }
+        guard nextRun < UInt64.max else { throw EarqError("run_counter_exhausted", "no run IDs left") }
+        let id = nextRun + 1
+        try AtomicFile.write(Data("\(id)\n".utf8), to: runCounterURL)
+        nextRun = id
+        return (id, "run-\(id)")
     }
 
     private func begin(_ r: ToneRun) {
@@ -1092,7 +1107,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             signal: signal.dsp, channel: channel.dsp ?? EARQ_CH_BOTH, from_hz: from, to_hz: to, octaves_per_second: ops,
             level_dbfs: lvl, hold_silence: hold, base: base, pulsed: pulse,
             loops: UInt32(loops), has_inject: inject != nil, inject: inject ?? earq_band())
-        let (id, runId) = newRunID()
+        let (id, runId) = try newRunID()
         let st = earq_tone_start_sweep(engine, &sp, id)
         guard st == EARQ_OK else {
             throw EarqError("invalid_tone", "earq_dsp rejected the sweep (status \(st.rawValue))")
@@ -1192,7 +1207,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         ap.burst_seconds = burst
         ap.width_octaves = width; ap.level_dbfs = lvl; ap.hold_silence = hold
         ap.base = try toneBase(p)
-        let (id, runId) = newRunID()
+        let (id, runId) = try newRunID()
         let st = earq_tone_start_audition(engine, &ap, id)
         guard st == EARQ_OK else {
             throw EarqError("invalid_tone", "earq_dsp rejected the audition (status \(st.rawValue))")
