@@ -400,3 +400,93 @@ struct ConfigHeadphoneTests {
         #expect(d.error("config", ["key": .string("headphone"), "value": .string("../x")]) == "invalid_name")
     }
 }
+
+@Suite("daemon paths")
+struct DaemonPathTests {
+    @Test func slotBAndClearingTheActiveSlot() throws {
+        let d = try Daemon()
+        try d.profile("p1")
+        try d.profile("p2", gain: -6)
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-dac")])
+        try d.call("slots", ["a": .string("p1"), "b": .string("p2")])
+        #expect(try d.call("use", ["state": .string("b")])["effective_state"].string == "b")
+        #expect(try d.status()["slots"]["b"]["loaded"].bool == true)
+        try d.call("slots", ["b": .null])  // clear the slot that is playing
+        let s = try d.status()
+        #expect(s["desired_state"].string == "b" && s["effective_state"].string == "off")
+        #expect(s["state_reason"].string == "slot b is empty")
+        #expect(d.error("use", ["state": .string("b")]) == "no_slot")
+    }
+
+    @Test func toneBaseSelectsASlotOrFlat() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let base: [String: JSONValue] = ["at_hz": .number(1000), "burst_seconds": .number(0.5)]
+        #expect(d.error("tone.audition", base.merging(["on": .string("b")]) { $1 }) == "no_slot")
+        #expect(d.error("tone.audition", base.merging(["on": .string("z")]) { $1 }) == "usage")
+        for on in ["a", "off"] {
+            #expect(try d.call("tone.audition", base.merging(["on": .string(on)]) { $1 })["status"].string == "running")
+        }
+        try d.profile("p2")
+        try d.call("slots", ["b": .string("p2")])
+        #expect(try d.call("tone.audition", base.merging(["on": .string("b")]) { $1 })["status"].string == "running")
+        try d.call("tone.stop")
+    }
+
+    @Test func downwardSweepStopIsCorrectedTowardsTheStart() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.fastSweeps(0.25)
+        try d.call("config", ["key": .string("sweep.reaction_ms"), "value": .number(400)])
+        try d.arm()
+        try d.call("tone.sweep", ["from_hz": .number(4000), "to_hz": .number(1000), "signal": .string("sine")])
+        #expect(eventually { (try? d.call("tone.status"))?["current_hz"].number ?? 4000 < 3600 })
+        let stop = try d.call("tone.stop")["stopped_at"]
+        let raw = try #require(stop["raw_hz"].number), adj = try #require(stop["adjusted_hz"].number)
+        #expect(raw < 4000 && adj > raw && adj <= 4000)
+        #expect(abs(adj - min(4000, raw * pow(2, 0.25 * 0.4))) < 1e-6)  // heard ~0.1 oct earlier (higher)
+    }
+
+    func trials(_ d: Daemon) throws -> [Trial] { try ListenerStore(url: d.paths.listenerURL).load().trials }
+
+    @Test func trainingSweepsThatRunOutAreRecordedAsMissOrCorrectRejection() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.fastSweeps(1)
+        try d.arm()
+        let sweep: [String: JSONValue] = [
+            "from_hz": .number(1000), "to_hz": .number(2000), "signal": .string("sine"), "wait": .bool(true),
+        ]
+        let none = try d.client.call(
+            "tone.sweep", sweep.merging(["trial": .object(["kind": .string("none")])]) { $1 }, timeout: 30)
+        #expect(none["status"].string == "completed")
+        let peak = try d.client.call(
+            "tone.sweep",
+            sweep.merging([
+                "trial": .object(["kind": .string("peak")]),
+                "inject": .object(["fc_hz": .number(1400), "gain_db": .number(9), "q": .number(2)]),
+            ]) { $1 }, timeout: 30)
+        #expect(peak["status"].string == "completed")
+        let t = try trials(d)
+        #expect(t.map(\.runId) == [none["run_id"].string, peak["run_id"].string].compactMap { $0 })
+        #expect(t.map(\.outcome) == [.correctRejection, .miss])
+        #expect(t.allSatisfy { !$0.detected && $0.stopHz == nil })
+    }
+
+    @Test func abortedTrainingSweepsAreNotRecorded() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.fastSweeps(0.1)
+        try d.arm()
+        try d.call(
+            "tone.sweep",
+            [
+                "from_hz": .number(1000), "to_hz": .number(2000), "signal": .string("sine"),
+                "trial": .object(["kind": .string("none")]),
+            ])
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-speakers")])
+        #expect(try d.call("tone.status")["run"]["outcome"].string == "aborted: route_change")
+        #expect(try trials(d).isEmpty)
+    }
+}

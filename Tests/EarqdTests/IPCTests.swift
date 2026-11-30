@@ -202,15 +202,11 @@ struct IPCTests {
         try d.setUpPresetA()
         try d.profile("ar5000/main")
         try d.arm()
-        let env = CLIEnv(paths: d.paths, appSearchPaths: [])
-        func run(_ a: [String]) -> JSONValue {
-            (try? JSONDecoder().decode(JSONValue.self, from: Data(runCLI(a, env: env).stdout.utf8))) ?? .null
-        }
-        let w = run(["train", "windows", "ar5000/main"])
+        let w = d.cli(["train", "windows", "ar5000/main"])
         #expect(w["windows"].array.count == 2)
 
         // hit: fault at 1.1 kHz in window 0 (the first 4 s never hold the fault), stop ~0.6 s after passing it
-        let t = run([
+        let t = d.cli([
             "train", "trial", "ar5000/main", "--kind", "peak", "--gain", "9", "--speed", "0.12", "--fc", "1100",
         ])
         let id = try #require(t["run_id"].string)
@@ -218,36 +214,36 @@ struct IPCTests {
         #expect(eventually(12) { (try? d.call("tone.status"))?["current_hz"].number ?? 0 > 1100 * pow(2, 0.12 * 0.6) })
         let stop = try d.call("tone.stop")
         #expect(stop["stopped"].bool == true)
-        let res = run(["train", "result", id])
+        let res = d.cli(["train", "result", id])
         #expect(res["result"].string == "hit" && res["fc_hz"].number == 1100)
         let rt = try #require(res["reaction_ms"].number)  // measured from the audible onset (~0.17 oct early)
         #expect(rt > 1500 && rt < 4000)
-        #expect(run(["train", "answer", id, "peak"])["named_correctly"].bool == true)
+        #expect(d.cli(["train", "answer", id, "peak"])["named_correctly"].bool == true)
 
         // catch trial: stopping without a fault is a false alarm
-        let c = run(["train", "trial", "ar5000/main", "--kind", "none", "--speed", "0.12"])
+        let c = d.cli(["train", "trial", "ar5000/main", "--kind", "none", "--speed", "0.12"])
         let cid = try #require(c["run_id"].string)
         #expect(eventually { (try? d.call("tone.status"))?["current_hz"].number ?? 0 > 0 })
         try d.call("tone.stop")
-        #expect(run(["train", "result", cid])["result"].string == "false_alarm")
+        #expect(d.cli(["train", "result", cid])["result"].string == "false_alarm")
 
-        let show = run(["listener"])
+        let show = d.cli(["listener"])
         #expect(show["trials"].number == 2 && show["false_alarm_rate"].number == 1)
-        let nx = run(["train", "next"])
+        let nx = d.cli(["train", "next"])
         #expect(nx["mode"].string == "quiz" && nx["command"].string?.hasPrefix("earq train quiz") == true)
 
         // forced-choice quiz: recorded at once, graded by the answer
-        let qz = run(["train", "quiz", "ar5000/main", "--kind", "dip", "--gain", "12", "--burst", "0.5"])
+        let qz = d.cli(["train", "quiz", "ar5000/main", "--kind", "dip", "--gain", "12", "--burst", "0.5"])
         let qid = try #require(qz["run_id"].string)
         #expect(qz["mode"].string == "quiz")
-        #expect(run(["train", "result", qid])["result"].string == "awaiting_answer")
-        let qa = run(["train", "answer", qid, "dip"])
+        #expect(d.cli(["train", "result", qid])["result"].string == "awaiting_answer")
+        let qa = d.cli(["train", "answer", qid, "dip"])
         #expect(qa["result"].string == "correct" && qa["mode"].string == "quiz")
-        #expect(run(["listener"])["quiz"]["answered"].number == 1)
+        #expect(d.cli(["listener"])["quiz"]["answered"].number == 1)
         // the note names the configured stop key, not a stale one
         #expect(t["note"].string?.contains("⌘'") == true)
         // not enough data yet: apply changes nothing
-        #expect(run(["listener", "apply"])["applied"] == .object([:]))
+        #expect(d.cli(["listener", "apply"])["applied"] == .object([:]))
         // a training sweep never echoes its fault, and refuses mismatched specs
         #expect(
             d.error(
@@ -357,19 +353,14 @@ struct IPCTests {
     @Test func cliTalksToDaemon() throws {
         let d = try Daemon()
         try d.profile("arya")
-        let env = CLIEnv(paths: d.paths, appSearchPaths: [])
-        func run(_ a: [String]) -> JSONValue {
-            let r = runCLI(a, env: env)
-            return (try? JSONDecoder().decode(JSONValue.self, from: Data(r.stdout.utf8))) ?? .null
-        }
-        #expect(run(["config", "output.device", "sim-dac"])["saved"].bool == true)
-        #expect(run(["slots", "--a", "arya"])["slots"]["a"].string == "arya")
-        #expect(run(["use", "a"])["effective_state"].string == "a")
-        #expect(run(["status"])["effective_state"].string == "a")
-        #expect(run(["tone", "sweep", "--from", "1k", "--to", "2k"])["error"].string == "not_armed")
-        let apply = run(["profile", "apply", "arya", #"{"bands":[{"type":"peak","fc_hz":200,"gain_db":-2,"q":1}]}"#])
+        #expect(d.cli(["config", "output.device", "sim-dac"])["saved"].bool == true)
+        #expect(d.cli(["slots", "--a", "arya"])["slots"]["a"].string == "arya")
+        #expect(d.cli(["use", "a"])["effective_state"].string == "a")
+        #expect(d.cli(["status"])["effective_state"].string == "a")
+        #expect(d.cli(["tone", "sweep", "--from", "1k", "--to", "2k"], exit: 1)["error"].string == "not_armed")
+        let apply = d.cli(["profile", "apply", "arya", #"{"bands":[{"type":"peak","fc_hz":200,"gain_db":-2,"q":1}]}"#])
         #expect(apply["saved"].bool == true && apply["active"].bool == true)
-        let doc = run(["doctor"])
+        let doc = d.cli(["doctor"])
         let checks = Dictionary(
             uniqueKeysWithValues: doc["checks"].array.compactMap { c in
                 c["check"].string.map { ($0, c["status"].string ?? "") }
@@ -378,7 +369,7 @@ struct IPCTests {
         #expect(checks["output_device"] == "ok")
         #expect(checks["input_source"] == "ok")
         #expect(checks["smappservice"] != nil && checks["tcc"] != nil)
-        #expect(run(["use", "detach"])["desired_state"].string == "detached")
+        #expect(d.cli(["use", "detach"])["desired_state"].string == "detached")
     }
 
     @Test func headphonesRememberPerHeadphoneABSlots() throws {
@@ -388,28 +379,23 @@ struct IPCTests {
         try d.profile("ar5000/main")
         try d.profile("ar5000/autoeq")
 
-        let env = CLIEnv(paths: d.paths, appSearchPaths: [])
-        func run(_ a: [String]) -> JSONValue {
-            let r = runCLI(a, env: env)
-            return (try? JSONDecoder().decode(JSONValue.self, from: Data(r.stdout.utf8))) ?? .null
-        }
-        #expect(run(["config", "output.device", "sim-dac"])["saved"].bool == true)
+        #expect(d.cli(["config", "output.device", "sim-dac"])["saved"].bool == true)
 
         // Select arya and assign A=main, B=warm
-        let h1 = run(["headphone", "arya"])
+        let h1 = d.cli(["headphone", "arya"])
         #expect(h1["headphone"].string == "arya")
-        #expect(run(["slots", "--a", "main", "--b", "warm"])["slots"]["a"].string == "arya/main")
-        #expect(run(["use", "a"])["effective_state"].string == "a")
+        #expect(d.cli(["slots", "--a", "main", "--b", "warm"])["slots"]["a"].string == "arya/main")
+        #expect(d.cli(["use", "a"])["effective_state"].string == "a")
 
         // Switch to ar5000 -> auto-selects ar5000 profiles without clobbering arya
-        let h2 = run(["headphone", "ar5000"])
+        let h2 = d.cli(["headphone", "ar5000"])
         #expect(h2["headphone"].string == "ar5000")
-        #expect(run(["slots", "--a", "main", "--b", "autoeq"])["slots"]["b"].string == "ar5000/autoeq")
+        #expect(d.cli(["slots", "--a", "main", "--b", "autoeq"])["slots"]["b"].string == "ar5000/autoeq")
 
         // Switch back to arya -> restores arya/main and arya/warm!
-        let h3 = run(["headphone", "arya"])
+        let h3 = d.cli(["headphone", "arya"])
         #expect(h3["slots"]["a"].string == "arya/main")
         #expect(h3["slots"]["b"].string == "arya/warm")
-        #expect(run(["status"])["headphone"].string == "arya")
+        #expect(d.cli(["status"])["headphone"].string == "arya")
     }
 }

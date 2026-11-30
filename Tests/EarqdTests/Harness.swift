@@ -140,4 +140,17 @@ final class Daemon {
     }
 
     func arm() throws { try call("debug.arm", ["armed": .bool(true)]) }
+
+    /// Runs the `earq` CLI in-process against this daemon. Stdout must be one JSON value and the
+    /// exit code must be `exit` (0 ok, 1 error, 2 usage); either failing is recorded as an issue.
+    @discardableResult
+    func cli(_ args: [String], exit: Int32 = 0, sourceLocation: SourceLocation = #_sourceLocation) -> JSONValue {
+        let r = runCLI(args, env: CLIEnv(paths: paths, appSearchPaths: []))
+        #expect(r.exit == exit, "earq \(args.joined(separator: " ")): \(r.stdout)", sourceLocation: sourceLocation)
+        guard let v = try? JSONDecoder().decode(JSONValue.self, from: Data(r.stdout.utf8)) else {
+            Issue.record("earq \(args.joined(separator: " ")) printed non-JSON: \(r.stdout)", sourceLocation: sourceLocation)
+            return .null
+        }
+        return v
+    }
 }
