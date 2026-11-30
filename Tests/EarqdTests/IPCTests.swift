@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Testing
+
 @testable import EarqCore
 
 @Suite("earqd IPC round-trips")
@@ -24,7 +25,8 @@ struct IPCTests {
         let d = try Daemon()
         let v = try d.call("devices")
         let outs = v["outputs"].array
-        #expect(outs.contains { $0["uid"].string == "sim-dac" && $0["rate"].number == 48000 && $0["name"].string != nil })
+        #expect(
+            outs.contains { $0["uid"].string == "sim-dac" && $0["rate"].number == 48000 && $0["name"].string != nil })
         #expect(v["apps"].array.contains { $0["bundle_id"].string == "com.apple.Music" })
     }
 
@@ -131,11 +133,11 @@ struct IPCTests {
     @Test func armedSweepMarkStopStatus() throws {
         let d = try Daemon()
         try d.setUpPresetA()
-        try d.fastSweeps(0.5)       // 1 kHz → 2 kHz in 2 s
+        try d.fastSweeps(0.5)  // 1 kHz → 2 kHz in 2 s
         try d.arm()
         let r = try d.call("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "level_dbfs": .number(-5)])
         #expect(r["status"].string == "running")
-        #expect(r["level_dbfs"].number == -20)        // post-DSP ceiling is not agent-overridable
+        #expect(r["level_dbfs"].number == -20)  // post-DSP ceiling is not agent-overridable
         let run = try #require(r["run_id"].string)
         #expect(try d.status()["io"]["running"].bool == true)
 
@@ -145,9 +147,10 @@ struct IPCTests {
 
         let stop = try d.call("tone.stop")
         #expect(stop["stopped"].bool == true && stop["run_id"].string == run)
-        let raw = try #require(stop["stopped_at"]["raw_hz"].number), adj = try #require(stop["stopped_at"]["adjusted_hz"].number)
+        let raw = try #require(stop["stopped_at"]["raw_hz"].number),
+            adj = try #require(stop["stopped_at"]["adjusted_hz"].number)
         #expect(raw >= 1000 && raw <= 2000)
-        #expect(adj <= raw && adj >= 1000)              // reaction-delay correction on an upward sweep
+        #expect(adj <= raw && adj >= 1000)  // reaction-delay correction on an upward sweep
         #expect(stop["stopped_at"]["kind"].string == "stop" && stop["stopped_at"]["run_id"].string == run)
         let after = try d.call("tone.status")
         #expect(after["status"].string == "idle")
@@ -163,7 +166,9 @@ struct IPCTests {
         try d.setUpPresetA()
         try d.arm()
         for sig in ["pink-sixth", "warble", "pink-oct", "sine", "pink-third"] {
-            let s = try d.call("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(1200), "signal": .string(sig), "pulse": .bool(true)])
+            let s = try d.call(
+                "tone.sweep",
+                ["from_hz": .number(1000), "to_hz": .number(1200), "signal": .string(sig), "pulse": .bool(true)])
             #expect(s["status"].string == "running" && s["signal"].string == sig)
             let a = try d.call("tone.audition", ["at_hz": .number(3000), "signal": .string(sig), "pulse": .bool(true)])
             #expect(a["status"].string == "running")
@@ -171,8 +176,11 @@ struct IPCTests {
         #expect(d.error("tone.audition", ["at_hz": .number(3000), "signal": .string("pink")]) == "usage")
         let l = try d.call("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "loops": .number(3)])
         #expect(l["loops"].number == 3)
-        #expect(d.error("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "loops": .number(9)]) == "usage")
-        #expect(d.error("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "signal": .string("chirp")]) == "usage")
+        #expect(
+            d.error("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "loops": .number(9)]) == "usage")
+        #expect(
+            d.error("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "signal": .string("chirp")])
+                == "usage")
         try d.call("tone.stop")
     }
 
@@ -189,9 +197,10 @@ struct IPCTests {
         #expect(w["windows"].array.count == 2)
 
         // hit: fault at 1 kHz in window 0, stop ~0.6 s after passing it
-        let t = run(["train", "trial", "ar5000/main", "--kind", "peak", "--gain", "9", "--speed", "0.2", "--fc", "1000"])
+        let t = run(["train", "trial", "ar5000/main", "--kind", "peak", "--gain", "9", "--speed", "0.2", "--fc", "1000"]
+        )
         let id = try #require(t["run_id"].string)
-        #expect(t["status"].string == "running" && t["fc_hz"] == .null)        // position stays hidden
+        #expect(t["status"].string == "running" && t["fc_hz"] == .null)  // position stays hidden
         #expect(eventually(8) { (try? d.call("tone.status"))?["current_hz"].number ?? 0 > 1000 * pow(2, 0.2 * 0.6) })
         let stop = try d.call("tone.stop")
         #expect(stop["stopped"].bool == true)
@@ -214,10 +223,20 @@ struct IPCTests {
         // not enough data yet: apply changes nothing
         #expect(run(["listener", "apply"])["applied"] == .object([:]))
         // a training sweep never echoes its fault, and refuses mismatched specs
-        #expect(d.error("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000),
-                                       "trial": .object(["kind": .string("peak")])]) == "usage")
-        #expect(d.error("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000),
-                                       "inject": .object(["fc_hz": .number(5000), "gain_db": .number(9)])]) == "usage")
+        #expect(
+            d.error(
+                "tone.sweep",
+                [
+                    "from_hz": .number(1000), "to_hz": .number(2000),
+                    "trial": .object(["kind": .string("peak")])
+                ]) == "usage")
+        #expect(
+            d.error(
+                "tone.sweep",
+                [
+                    "from_hz": .number(1000), "to_hz": .number(2000),
+                    "inject": .object(["fc_hz": .number(5000), "gain_db": .number(9)])
+                ]) == "usage")
     }
 
     @Test func auditionRunsAndAutoStops() throws {
@@ -225,31 +244,39 @@ struct IPCTests {
         try d.setUpPresetA()
         try d.arm()
         // locate burst with --wait: 2.5 s, then silence
-        let w = try d.client.call("tone.audition", ["at_hz": .number(3000), "signal": .string("sine"), "wait": .bool(true)], timeout: 30)
+        let w = try d.client.call(
+            "tone.audition", ["at_hz": .number(3000), "signal": .string("sine"), "wait": .bool(true)], timeout: 30)
         #expect(w["status"].string == "completed")
         // OFF-vs-ON with a candidate band; marks are sweep-only
-        let a = try d.call("tone.audition", ["band": .object(["fc_hz": .number(5600), "gain_db": .number(-3), "q": .number(4)]),
-                                             "vs": .object(["gain_db": .number(-6)]), "order": .string("abab")])
+        let a = try d.call(
+            "tone.audition",
+            [
+                "band": .object(["fc_hz": .number(5600), "gain_db": .number(-3), "q": .number(4)]),
+                "vs": .object(["gain_db": .number(-6)]), "order": .string("abab")
+            ])
         #expect(a["status"].string == "running" && a["has_vs"].bool == true)
         #expect(a["duration_s"].number == 4 * 2.5 + 3 * 0.4)
         #expect(eventually { (try? d.call("tone.status"))?["current_hz"].number != nil })
         // a new tone replaces the running one cleanly
         let b = try d.call("tone.audition", ["at_hz": .number(2000), "channel": .string("alt-lr")])
         #expect(b["run_id"] != a["run_id"])
-        #expect(try d.call("tone.stop")["stopped_at"] == .null)   // stop points are sweep-only
+        #expect(try d.call("tone.stop")["stopped_at"] == .null)  // stop points are sweep-only
         // invalid requests
         #expect(d.error("tone.audition", ["vs": .object(["gain_db": .number(-6)])]) == "usage")
         #expect(d.error("tone.audition", ["at_hz": .number(3000), "order": .string("aab")]) == "usage")
-        #expect(d.error("tone.sweep", ["from_hz": .number(8000), "to_hz": .number(23000)]) == "invalid_tone")  // Nyquist
+        // Nyquist
+        #expect(d.error("tone.sweep", ["from_hz": .number(8000), "to_hz": .number(23000)]) == "invalid_tone")
         try d.fastSweeps(0.02)
-        #expect(d.error("tone.sweep", ["from_hz": .number(20), "to_hz": .number(20000)]) == "invalid_tone")   // ~500 s > 300 s cap
+        // ~500 s > 300 s cap
+        #expect(d.error("tone.sweep", ["from_hz": .number(20), "to_hz": .number(20000)]) == "invalid_tone")
     }
 
     @Test func holdSilenceKeepsIOUntilStop() throws {
         let d = try Daemon()
         try d.setUpPresetA()
         try d.arm()
-        let r = try d.client.call("tone.audition", ["at_hz": .number(1000), "hold_silence": .bool(true), "wait": .bool(true)], timeout: 30)
+        let r = try d.client.call(
+            "tone.audition", ["at_hz": .number(1000), "hold_silence": .bool(true), "wait": .bool(true)], timeout: 30)
         #expect(r["status"].string == "completed")
         let s = try d.status()
         #expect(s["tone"]["hold_silence"].bool == true && s["io"]["running"].bool == true)
@@ -264,8 +291,14 @@ struct IPCTests {
         defer { close(fd) }
         var addr = sockaddr_un(); addr.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(d.paths.socketURL.path.utf8)
-        withUnsafeMutableBytes(of: &addr.sun_path) { p in for (i, b) in bytes.enumerated() { p[i] = b }; p[bytes.count] = 0 }
-        let rc = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        withUnsafeMutableBytes(of: &addr.sun_path) { p in
+            for (i, b) in bytes.enumerated() { p[i] = b }; p[bytes.count] = 0
+        }
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
         #expect(rc == 0)
         // two requests on one connection: garbage, then a valid ping
         let msg = "not json\n" + #"{"id":"7","method":"ping","params":{}}"# + "\n"
@@ -310,7 +343,10 @@ struct IPCTests {
         let apply = run(["profile", "apply", "arya", #"{"bands":[{"type":"peak","fc_hz":200,"gain_db":-2,"q":1}]}"#])
         #expect(apply["saved"].bool == true && apply["active"].bool == true)
         let doc = run(["doctor"])
-        let checks = Dictionary(uniqueKeysWithValues: doc["checks"].array.compactMap { c in c["check"].string.map { ($0, c["status"].string ?? "") } })
+        let checks = Dictionary(
+            uniqueKeysWithValues: doc["checks"].array.compactMap { c in
+                c["check"].string.map { ($0, c["status"].string ?? "") }
+            })
         #expect(checks["daemon"] == "ok")
         #expect(checks["output_device"] == "ok")
         #expect(checks["input_source"] == "ok")

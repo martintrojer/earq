@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import EarqCore
 
 @Suite("earqd file watching")
@@ -78,7 +79,7 @@ struct WatcherTests {
         #expect(s["config"]["switch"]["crossfade_ms"].number == 42)
         #expect(s["status_line"].string?.hasPrefix("config error") == true)
         #expect(d.error("config", ["key": .string("log.level"), "value": .string("debug")]) == "config_invalid")
-        #expect(try String(contentsOf: d.paths.configURL, encoding: .utf8).contains("sideways"))   // never clobbered
+        #expect(try String(contentsOf: d.paths.configURL, encoding: .utf8).contains("sideways"))  // never clobbered
 
         // repaired: applied again
         c.switch.crossfadeMs = 7

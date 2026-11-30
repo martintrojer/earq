@@ -19,8 +19,7 @@ double pink_tick(const pink_section c[PINK_POLES], pink_state *s) {
     s->rng = n;
     double x = (double)((n * UINT64_C(2685821657736338717)) >> 11) * 0x1p-52 - 1;
     for (unsigned i = 0; i < PINK_POLES; ++i) {
-        double y = c[i].gain * (x - c[i].zero * s->previous[i]) +
-                   c[i].pole * s->previous[i + 1];
+        double y = c[i].gain * (x - c[i].zero * s->previous[i]) + c[i].pole * s->previous[i + 1];
         s->previous[i] = x;
         x = y;
     }
@@ -37,8 +36,7 @@ svf pink_bandpass(double center, double sr, double ratio) {
     return svf_bandpass(g, (hi - lo) / (g * 0.5098245285339587)); // sqrt(2^(1/3)-1)
 }
 
-double pink_inverse_rms(const pink_section c[PINK_POLES], double sr,
-                        double center, double ratio) {
+double pink_inverse_rms(const pink_section c[PINK_POLES], double sr, double center, double ratio) {
     // Integrate power over the positive digital spectrum (white variance 1/3).
     // For narrow bands, integrate around the actual warped passband to keep
     // the quadrature accurate even with an edge very close to Nyquist.
@@ -56,8 +54,7 @@ double pink_inverse_rms(const pink_section c[PINK_POLES], double sr,
         double sin2 = w * w / (1 + w * w), power = 1;
         for (unsigned j = 0; j < PINK_POLES; ++j) {
             double p = c[j].pole, z = c[j].zero, a = c[j].gain;
-            power *= a * a * ((1 - z) * (1 - z) + 4 * z * sin2) /
-                             ((1 - p) * (1 - p) + 4 * p * sin2);
+            power *= a * a * ((1 - z) * (1 - z) + 4 * z * sin2) / ((1 - p) * (1 - p) + 4 * p * sin2);
         }
         if (ratio > 1) {
             double m = svf_magnitude(&bp, w), m2 = m * m;

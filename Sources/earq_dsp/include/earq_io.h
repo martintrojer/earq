@@ -20,10 +20,10 @@ extern "C" {
 typedef struct earq_io earq_io;
 
 typedef struct {
-    uint64_t heartbeat;            /* IO cycles (watchdog) */
-    uint64_t zero_input_cycles;    /* cycles whose captured input was all zeros (TCC heuristic) */
-    uint64_t live_input_cycles;    /* cycles with any non-zero captured sample */
-    uint64_t invalid_buffer_cycles;/* callbacks whose buffers did not match the validated layout */
+    uint64_t heartbeat;             /* IO cycles (watchdog) */
+    uint64_t zero_input_cycles;     /* cycles whose captured input was all zeros (TCC heuristic) */
+    uint64_t live_input_cycles;     /* cycles with any non-zero captured sample */
+    uint64_t invalid_buffer_cycles; /* callbacks whose buffers did not match the validated layout */
 } earq_io_stats;
 
 /* Non-realtime. `engine` must outlive the io object. */
@@ -34,8 +34,7 @@ void earq_io_destroy(earq_io *_Nullable io);
  * channels map to L/R; a single input channel is duplicated to both sides, a single output
  * channel receives the L/R fold-down. Pass in_buffers = 0 for no input. Requires quiesced IO
  * (the IOProc stopped) and leaves the gate closed. */
-earq_status earq_io_set_layout(earq_io *_Nonnull io,
-                               const uint32_t *_Nullable in_channels, uint32_t in_buffers,
+earq_status earq_io_set_layout(earq_io *_Nonnull io, const uint32_t *_Nullable in_channels, uint32_t in_buffers,
                                const uint32_t *_Nullable out_channels, uint32_t out_buffers);
 /* Atomic; safe from any thread. A closed gate renders silence. */
 void earq_io_set_gate(earq_io *_Nonnull io, bool open);

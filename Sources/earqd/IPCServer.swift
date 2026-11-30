@@ -41,7 +41,9 @@ final class IPCServer {
         guard s >= 0 else { return false }
         defer { close(s) }
         return withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(s, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(s, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
         } == 0
     }
 
@@ -53,7 +55,9 @@ final class IPCServer {
         guard fd >= 0 else { throw EarqError("ipc_error", "socket(): \(String(cString: strerror(errno)))") }
         let oldMask = umask(0o077)
         let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
         }
         umask(oldMask)
         guard rc == 0 else {
@@ -108,7 +112,7 @@ final class IPCServer {
             }
             let n = read(c, &chunk, chunk.count)
             if n <= 0 {
-                if !buf.isEmpty { _ = write(c, respond(buf)) } // tolerate a final unterminated line
+                if !buf.isEmpty { _ = write(c, respond(buf)) }  // tolerate a final unterminated line
                 return
             }
             buf.append(contentsOf: chunk[0..<n])
@@ -117,14 +121,17 @@ final class IPCServer {
 
     private func respond(_ line: Data) -> Data {
         guard let req = try? JSONDecoder().decode(IPCRequest.self, from: line) else {
-            return encode(.failure(id: "", code: "bad_request", message: "malformed IPC request (expected {id, method, params})"))
+            return encode(
+                .failure(id: "", code: "bad_request", message: "malformed IPC request (expected {id, method, params})"))
         }
         return encode(handler(req))
     }
 
     private func encode(_ r: IPCResponse) -> Data {
         let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        var d = (try? e.encode(r)) ?? Data(#"{"id":"","ok":false,"error":{"code":"internal","message":"encode failed"}}"#.utf8)
+        var d =
+            (try? e.encode(r))
+            ?? Data(#"{"id":"","ok":false,"error":{"code":"internal","message":"encode failed"}}"#.utf8)
         d.append(0x0A)
         return d
     }
@@ -149,9 +156,12 @@ enum AtomicFile {
     static func write(_ data: Data, to url: URL) throws {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).tmp-\(getpid())-\(UInt32.random(in: 0...UInt32.max))")
+        let tmp = dir.appendingPathComponent(
+            ".\(url.lastPathComponent).tmp-\(getpid())-\(UInt32.random(in: 0...UInt32.max))")
         let fd = open(tmp.path, O_CREAT | O_WRONLY | O_TRUNC, 0o644)
-        guard fd >= 0 else { throw EarqError("write_failed", "cannot create \(tmp.path): \(String(cString: strerror(errno)))") }
+        guard fd >= 0 else {
+            throw EarqError("write_failed", "cannot create \(tmp.path): \(String(cString: strerror(errno)))")
+        }
         let ok = data.withUnsafeBytes { p -> Bool in
             var off = 0
             while off < p.count {
@@ -182,8 +192,10 @@ final class DirectoryWatcher {
     private var pending: DispatchWorkItem?
     private var stopped = false
 
-    init(path: String, queue: DispatchQueue = DispatchQueue(label: "earqd.watch"),
-         debounce: DispatchTimeInterval = .milliseconds(150), onChange: @escaping () -> Void) {
+    init(
+        path: String, queue: DispatchQueue = DispatchQueue(label: "earqd.watch"),
+        debounce: DispatchTimeInterval = .milliseconds(150), onChange: @escaping () -> Void
+    ) {
         self.path = path; self.queue = queue; self.debounce = debounce; self.onChange = onChange
     }
 
@@ -201,12 +213,13 @@ final class DirectoryWatcher {
         guard !stopped, source == nil else { return }
         let fd = open(path, O_EVTONLY)
         guard fd >= 0 else {
-            queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.open_() }   // not there yet
+            queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.open_() }  // not there yet
             return
         }
-        let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
-                                                          eventMask: [.write, .delete, .rename, .link, .extend, .attrib],
-                                                          queue: queue)
+        let s = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .delete, .rename, .link, .extend, .attrib],
+            queue: queue)
         s.setEventHandler { [weak self, weak s] in
             guard let self, let s else { return }
             let ev = s.data
@@ -219,7 +232,7 @@ final class DirectoryWatcher {
         s.setCancelHandler { close(fd) }
         source = s
         s.resume()
-        schedule()   // pick up anything that happened while we were not watching
+        schedule()  // pick up anything that happened while we were not watching
     }
 
     private func schedule() {

@@ -1,5 +1,4 @@
-#!/usr/bin/env swift
-// Generates assets/AppIcon.icns for earqd.app (Concept 4: Outlined Ear + DSP Pulse).
+#!/usr/bin/env swift  // Generates assets/AppIcon.icns for earqd.app (Concept 4: Outlined Ear + DSP Pulse).
 // Usage: swift scripts/generate-icon.swift
 import AppKit
 import CoreGraphics
@@ -122,7 +121,7 @@ let sizes: [(String, Int)] = [
     ("icon_256x256.png", 256),
     ("icon_256x256@2x.png", 512),
     ("icon_512x512.png", 512),
-    ("icon_512x512@2x.png", 1024),
+    ("icon_512x512@2x.png", 1024)
 ]
 
 for (name, px) in sizes {

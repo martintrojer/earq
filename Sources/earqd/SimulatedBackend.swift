@@ -18,16 +18,18 @@ final class SimulatedBackend: AudioBackend {
 
     var devices: [Device] = [
         Device(uid: "sim-dac", name: "Simulated USB DAC", rate: 48000, present: true),
-        Device(uid: "sim-speakers", name: "Simulated Speakers", rate: 44100, present: true),
+        Device(uid: "sim-speakers", name: "Simulated Speakers", rate: 44100, present: true)
     ]
-    var appList: [App] = [App(bundleID: "com.apple.Music", name: "Music", pid: 90001, present: true, runningOutput: false)]
+    var appList: [App] = [
+        App(bundleID: "com.apple.Music", name: "Music", pid: 90001, present: true, runningOutput: false)
+    ]
 
     private let renderQueue = DispatchQueue(label: "earqd.sim.io", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
     private let lock = NSLock()
-    private var stalled = false          // guarded by lock
-    private var feedInput = false        // guarded by lock
-    private var rate: Double = 48000     // guarded by lock
+    private var stalled = false  // guarded by lock
+    private var feedInput = false  // guarded by lock
+    private var rate: Double = 48000  // guarded by lock
     private var framesDue: Double = 0
     private var lastTick: UInt64 = 0
     private var phase: Double = 0
@@ -42,8 +44,9 @@ final class SimulatedBackend: AudioBackend {
         outABL = AudioBufferList.allocate(maximumBuffers: 1)
         for abl in [inABL, outABL] {
             let bytes = chunk * 2 * MemoryLayout<Float>.size
-            abl[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(bytes),
-                                 mData: UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: 16))
+            abl[0] = AudioBuffer(
+                mNumberChannels: 2, mDataByteSize: UInt32(bytes),
+                mData: UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: 16))
             memset(abl[0].mData, 0, bytes)
         }
     }
@@ -54,7 +57,9 @@ final class SimulatedBackend: AudioBackend {
         devices.filter(\.present).map { OutputDevice(uid: $0.uid, name: $0.name, rate: $0.rate) }
     }
     func apps() -> [AppProcess] {
-        appList.filter(\.present).map { AppProcess(bundleID: $0.bundleID, name: $0.name, pid: $0.pid, runningOutput: $0.runningOutput) }
+        appList.filter(\.present).map {
+            AppProcess(bundleID: $0.bundleID, name: $0.name, pid: $0.pid, runningOutput: $0.runningOutput)
+        }
     }
 
     func configure(outputUID: String?, tapSource: String?) {
@@ -140,7 +145,7 @@ final class SimulatedBackend: AudioBackend {
         } else if !on && snapshot.ioRunning {
             earq_io_set_gate(io, false)
             timer?.cancel(); timer = nil
-            renderQueue.sync {}   // quiesce: no render in flight after this returns
+            renderQueue.sync {}  // quiesce: no render in flight after this returns
             snapshot.ioRunning = false
         }
     }
@@ -149,8 +154,8 @@ final class SimulatedBackend: AudioBackend {
         lock.lock(); let st = stalled, feed = feedInput, sr = rate; lock.unlock()
         let now = DispatchTime.now().uptimeNanoseconds
         framesDue += Double(now - lastTick) * sr / 1e9; lastTick = now
-        if st { framesDue = 0; return }   // IOProc hang: no heartbeat
-        framesDue = min(framesDue, sr)     // never try to catch up more than 1 s
+        if st { framesDue = 0; return }  // IOProc hang: no heartbeat
+        framesDue = min(framesDue, sr)  // never try to catch up more than 1 s
         while framesDue >= Double(chunk) {
             let inp = inABL[0].mData!.assumingMemoryBound(to: Float.self)
             for f in 0..<chunk {
@@ -185,8 +190,10 @@ final class SimulatedBackend: AudioBackend {
         if let i = appList.firstIndex(where: { $0.bundleID == bundleID }) {
             appList[i].present = present; appList[i].runningOutput = runningOutput
         } else {
-            appList.append(App(bundleID: bundleID, name: bundleID, pid: Int32(90001 + appList.count),
-                               present: present, runningOutput: runningOutput))
+            appList.append(
+                App(
+                    bundleID: bundleID, name: bundleID, pid: Int32(90001 + appList.count),
+                    present: present, runningOutput: runningOutput))
         }
     }
     func setTCC(denied: Bool) { tccDenied = denied; updateFeed() }

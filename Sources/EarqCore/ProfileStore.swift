@@ -1,5 +1,5 @@
-import Foundation
 import CryptoKit
+import Foundation
 
 // MARK: - Errors & paths
 
@@ -16,8 +16,9 @@ public struct EarqError: Error, Equatable {
 public struct EarqPaths: Sendable {
     public var supportDir: URL
     public init(supportDir: URL? = nil) {
-        if let s = supportDir { self.supportDir = s }
-        else if let e = ProcessInfo.processInfo.environment["EARQ_SUPPORT_DIR"], !e.isEmpty {
+        if let s = supportDir {
+            self.supportDir = s
+        } else if let e = ProcessInfo.processInfo.environment["EARQ_SUPPORT_DIR"], !e.isEmpty {
             self.supportDir = URL(fileURLWithPath: e)
         } else {
             self.supportDir = FileManager.default.homeDirectoryForCurrentUser
@@ -33,8 +34,9 @@ public struct EarqPaths: Sendable {
     /// Loads config.json (defaults when missing). `~` is NOT expanded in the returned struct.
     public func loadConfig() throws -> Config {
         guard let data = try? Data(contentsOf: configURL) else { return Config() }
-        do { return try JSONDecoder().decode(Config.self, from: data) }
-        catch { throw EarqError("config_invalid", "config.json: \(error)") }
+        do { return try JSONDecoder().decode(Config.self, from: data) } catch {
+            throw EarqError("config_invalid", "config.json: \(error)")
+        }
     }
     public func profilesDir(_ c: Config) -> URL {
         // default profiles dir follows the support dir when overridden
@@ -56,8 +58,10 @@ public enum EQMath {
     public static func tiltBands(_ t: Tilt) -> [Band] {
         guard t.db != 0 else { return [] }
         let (lo, hi) = t.excludeMid ? (200.0, 5000.0) : (1000.0, 1000.0)
-        return [Band(id: "tilt-lo", type: .lowshelf, fcHz: lo, gainDb: -t.db / 2, q: 0.6),
-                Band(id: "tilt-hi", type: .highshelf, fcHz: hi, gainDb: t.db / 2, q: 0.6)]
+        return [
+            Band(id: "tilt-lo", type: .lowshelf, fcHz: lo, gainDb: -t.db / 2, q: 0.6),
+            Band(id: "tilt-hi", type: .highshelf, fcHz: hi, gainDb: t.db / 2, q: 0.6)
+        ]
     }
 
     /// |H| in dB of one band at `f`.
@@ -71,15 +75,19 @@ public enum EQMath {
         case .peak:
             c = [1 + alpha * A, -2 * cs, 1 - alpha * A, 1 + alpha / A, -2 * cs, 1 - alpha / A]
         case .lowshelf:
-            c = [A * ((A + 1) - (A - 1) * cs + 2 * sqA * alpha), 2 * A * ((A - 1) - (A + 1) * cs),
-                 A * ((A + 1) - (A - 1) * cs - 2 * sqA * alpha),
-                 (A + 1) + (A - 1) * cs + 2 * sqA * alpha, -2 * ((A - 1) + (A + 1) * cs),
-                 (A + 1) + (A - 1) * cs - 2 * sqA * alpha]
+            c = [
+                A * ((A + 1) - (A - 1) * cs + 2 * sqA * alpha), 2 * A * ((A - 1) - (A + 1) * cs),
+                A * ((A + 1) - (A - 1) * cs - 2 * sqA * alpha),
+                (A + 1) + (A - 1) * cs + 2 * sqA * alpha, -2 * ((A - 1) + (A + 1) * cs),
+                (A + 1) + (A - 1) * cs - 2 * sqA * alpha
+            ]
         case .highshelf:
-            c = [A * ((A + 1) + (A - 1) * cs + 2 * sqA * alpha), -2 * A * ((A - 1) + (A + 1) * cs),
-                 A * ((A + 1) + (A - 1) * cs - 2 * sqA * alpha),
-                 (A + 1) - (A - 1) * cs + 2 * sqA * alpha, 2 * ((A - 1) - (A + 1) * cs),
-                 (A + 1) - (A - 1) * cs - 2 * sqA * alpha]
+            c = [
+                A * ((A + 1) + (A - 1) * cs + 2 * sqA * alpha), -2 * A * ((A - 1) + (A + 1) * cs),
+                A * ((A + 1) + (A - 1) * cs - 2 * sqA * alpha),
+                (A + 1) - (A - 1) * cs + 2 * sqA * alpha, 2 * ((A - 1) - (A + 1) * cs),
+                (A + 1) - (A - 1) * cs - 2 * sqA * alpha
+            ]
         }
         let w = 2 * Double.pi * f / fs
         func mag2(_ x0: Double, _ x1: Double, _ x2: Double) -> Double {
@@ -95,8 +103,10 @@ public enum EQMath {
     }
 
     /// Combined response (bands + tilt, excluding preamp) for one channel.
-    public static func responseDb(bands: [Band], tilt: Tilt = Tilt(), left: Bool, at f: Double,
-                                  fs: Double = referenceRate) -> Double {
+    public static func responseDb(
+        bands: [Band], tilt: Tilt = Tilt(), left: Bool, at f: Double,
+        fs: Double = referenceRate
+    ) -> Double {
         (bands.filter { appliesTo($0, left: left) } + tiltBands(tilt)).reduce(0) { $0 + bandDb($1, at: f, fs: fs) }
     }
 
@@ -173,7 +183,9 @@ public struct ProfileStore {
     }
     func url(_ name: String) throws -> URL {
         guard Self.validName(name) else {
-            throw EarqError("invalid_name", "profile name must be <name> or <headphone>/<name> matching [A-Za-z0-9][A-Za-z0-9._-]*: \(name)")
+            throw EarqError(
+                "invalid_name",
+                "profile name must be <name> or <headphone>/<name> matching [A-Za-z0-9][A-Za-z0-9._-]*: \(name)")
         }
         let parts = name.split(separator: "/").map(String.init)
         if parts.count == 2 {
@@ -194,7 +206,8 @@ public struct ProfileStore {
         return items.filter { name in
             guard Self.validSegment(name) else { return false }
             var isDir: ObjCBool = false
-            return FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path, isDirectory: &isDir) && isDir.boolValue
+            return FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path, isDirectory: &isDir)
+                && isDir.boolValue
         }.sorted()
     }
 
@@ -210,7 +223,7 @@ public struct ProfileStore {
         }
         do {
             var p = try JSONDecoder().decode(Profile.self, from: data)
-            p.rev = Self.computeRev(p)   // content hash, so hand edits can't hide behind a stale stored rev
+            p.rev = Self.computeRev(p)  // content hash, so hand edits can't hide behind a stale stored rev
             return p
         } catch { throw EarqError("profile_invalid", "\(name).json: \(error)") }
     }
@@ -219,7 +232,9 @@ public struct ProfileStore {
     func locked<T>(_ body: () throws -> T) throws -> T {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let fd = open(dir.appendingPathComponent(".lock").path, O_CREAT | O_RDWR, 0o644)
-        guard fd >= 0 else { throw EarqError("lock_failed", "cannot open profile lock: \(String(cString: strerror(errno)))") }
+        guard fd >= 0 else {
+            throw EarqError("lock_failed", "cannot open profile lock: \(String(cString: strerror(errno)))")
+        }
         defer { close(fd) }
         guard flock(fd, LOCK_EX) == 0 else { throw EarqError("lock_failed", "flock failed") }
         defer { flock(fd, LOCK_UN) }
@@ -247,8 +262,9 @@ public struct ProfileStore {
         }
         return names.sorted().compactMap { n in
             guard let p = try? load(n) else { return nil }
-            return ProfileSummary(name: n, rev: p.rev, locked: p.locked, preampDb: p.preampDb,
-                                  bands: p.bands.count, source: p.source)
+            return ProfileSummary(
+                name: n, rev: p.rev, locked: p.locked, preampDb: p.preampDb,
+                bands: p.bands.count, source: p.source)
         }
     }
 
@@ -263,7 +279,9 @@ public struct ProfileStore {
     public static func normalize(_ p: Profile) throws -> Profile {
         var p = p
         guard validName(p.name) else { throw EarqError("invalid_name", "invalid profile name: \(p.name)") }
-        guard p.preampDb.isFinite, p.tilt.db.isFinite else { throw EarqError("invalid_profile", "preamp_db/tilt must be finite") }
+        guard p.preampDb.isFinite, p.tilt.db.isFinite else {
+            throw EarqError("invalid_profile", "preamp_db/tilt must be finite")
+        }
         var used = Set<String>()
         for b in p.bands where !b.id.isEmpty {
             if !used.insert(b.id).inserted { throw EarqError("invalid_profile", "duplicate band id \(b.id)") }
@@ -276,11 +294,14 @@ public struct ProfileStore {
             }
             let b = p.bands[i]
             guard b.fcHz.isFinite, b.fcHz > 0, b.fcHz < EQMath.referenceRate / 2 else {
-                throw EarqError("invalid_profile", "band \(b.id): fc_hz must be in (0, 24000)") }
+                throw EarqError("invalid_profile", "band \(b.id): fc_hz must be in (0, 24000)")
+            }
             guard b.gainDb.isFinite, abs(b.gainDb) <= 40 else {
-                throw EarqError("invalid_profile", "band \(b.id): gain_db must be finite and within ±40") }
+                throw EarqError("invalid_profile", "band \(b.id): gain_db must be finite and within ±40")
+            }
             guard b.q.isFinite, b.q > 0, b.q <= 100 else {
-                throw EarqError("invalid_profile", "band \(b.id): q must be in (0, 100]") }
+                throw EarqError("invalid_profile", "band \(b.id): q must be in (0, 100]")
+            }
         }
         for left in [true, false] where p.bands.filter({ EQMath.appliesTo($0, left: left) }).count > 64 {
             throw EarqError("invalid_profile", "more than 64 bands on one channel")
@@ -308,7 +329,8 @@ public struct ProfileStore {
         obj["rev"] = ""
         var bands = (obj["bands"] as? [[String: Any]]) ?? []
         if obj["bands"] != nil && !(obj["bands"] is [[String: Any]]) {
-            throw EarqError("invalid_profile", "bands must be an array of objects") }
+            throw EarqError("invalid_profile", "bands must be an array of objects")
+        }
         for i in bands.indices {
             if bands[i]["id"] == nil { bands[i]["id"] = "" }
             if bands[i]["channel"] == nil { bands[i]["channel"] = "both" }
@@ -325,7 +347,7 @@ public struct ProfileStore {
         let dest = try url(p.name)
         try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
         let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try e.encode(p).write(to: dest, options: .atomic)   // temp file + rename
+        try e.encode(p).write(to: dest, options: .atomic)  // temp file + rename
     }
 
     public struct ApplyResult { public var profile: Profile; public var previousRev: String?; public var changed: Bool }
@@ -342,8 +364,9 @@ public struct ProfileStore {
                 throw EarqError("locked", "profile \(name) is locked; pass --unlock to modify")
             }
             if let want = ifRev, want != ex.rev {
-                throw EarqError("rev_mismatch", "expected rev \(want) but profile is at \(ex.rev)",
-                                details: ["current_rev": .string(ex.rev)])
+                throw EarqError(
+                    "rev_mismatch", "expected rev \(want) but profile is at \(ex.rev)",
+                    details: ["current_rev": .string(ex.rev)])
             }
             // keep ids stable for bands whose id the caller omitted? New ids are assigned fresh.
         } else if let want = ifRev {
@@ -384,17 +407,21 @@ public struct ProfileStore {
 
     public static func curve(_ p: Profile, at freqs: [Double]) -> Curve {
         let pts = freqs.map { f in
-            (hz: f, left: EQMath.responseDb(bands: p.bands, tilt: p.tilt, left: true, at: f),
-             right: EQMath.responseDb(bands: p.bands, tilt: p.tilt, left: false, at: f))
+            (
+                hz: f, left: EQMath.responseDb(bands: p.bands, tilt: p.tilt, left: true, at: f),
+                right: EQMath.responseDb(bands: p.bands, tilt: p.tilt, left: false, at: f)
+            )
         }
         let pl = EQMath.peakDb(bands: p.bands, tilt: p.tilt, left: true)
         let pr = EQMath.peakDb(bands: p.bands, tilt: p.tilt, left: false)
         let boost = max(pl, pr, 0)
-        let warn: String? = p.preampDb + max(pl, pr) > 0.0001
+        let warn: String? =
+            p.preampDb + max(pl, pr) > 0.0001
             ? "preamp_db (\(fmt(p.preampDb)) dB) does not cover peak boost (\(fmt(max(pl, pr))) dB): possible clipping"
             : nil
-        return Curve(points: pts, peakLeft: pl, peakRight: pr, peakBoostDb: boost,
-                     steadyStatePreampDb: min(0, -max(pl, pr) - 1.0), warning: warn)
+        return Curve(
+            points: pts, peakLeft: pl, peakRight: pr, peakBoostDb: boost,
+            steadyStatePreampDb: min(0, -max(pl, pr) - 1.0), warning: warn)
     }
 
     public static func parseHz(_ s: String) -> Double? {

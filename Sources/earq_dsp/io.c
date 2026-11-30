@@ -5,7 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { int32_t buffer, channel, stride; } io_map; /* buffer < 0: unmapped */
+typedef struct {
+    int32_t buffer, channel, stride;
+} io_map; /* buffer < 0: unmapped */
 
 struct earq_io {
     earq_engine *engine;
@@ -27,7 +29,10 @@ earq_io *earq_io_create(earq_engine *engine, uint32_t max_frames) {
     io->max_frames = max_frames;
     io->l = calloc(max_frames, sizeof(float));
     io->r = calloc(max_frames, sizeof(float));
-    if (!io->l || !io->r) { earq_io_destroy(io); return NULL; }
+    if (!io->l || !io->r) {
+        earq_io_destroy(io);
+        return NULL;
+    }
     io->in_l = io->in_r = io->out_l = io->out_r = (io_map){-1, 0, 0};
     atomic_init(&io->gate, 0);
     atomic_init(&io->heartbeat, 0);
@@ -53,14 +58,15 @@ static void map_layout(const uint32_t *ch, uint32_t buffers, io_map out[2], unsi
             out[(*count)++] = (io_map){(int32_t)b, (int32_t)c, (int32_t)ch[b]};
 }
 
-earq_status earq_io_set_layout(earq_io *io, const uint32_t *in_ch, uint32_t in_buffers,
-                               const uint32_t *out_ch, uint32_t out_buffers) {
+earq_status earq_io_set_layout(earq_io *io, const uint32_t *in_ch, uint32_t in_buffers, const uint32_t *out_ch,
+                               uint32_t out_buffers) {
     if (!io) return EARQ_ERR_INVALID;
     atomic_store_explicit(&io->gate, 0, memory_order_release);
     io->in_l = io->in_r = io->out_l = io->out_r = (io_map){-1, 0, 0};
     io->in_buffers = io->out_buffers = 0;
-    if (in_buffers > EARQ_IO_MAX_BUFFERS || out_buffers > EARQ_IO_MAX_BUFFERS ||
-        (in_buffers && !in_ch) || (out_buffers && !out_ch)) return EARQ_ERR_INVALID;
+    if (in_buffers > EARQ_IO_MAX_BUFFERS || out_buffers > EARQ_IO_MAX_BUFFERS || (in_buffers && !in_ch) ||
+        (out_buffers && !out_ch))
+        return EARQ_ERR_INVALID;
     io_map m[2];
     unsigned n;
     map_layout(out_ch, out_buffers, m, &n);
@@ -81,9 +87,7 @@ earq_status earq_io_set_layout(earq_io *io, const uint32_t *in_ch, uint32_t in_b
     return EARQ_OK;
 }
 
-void earq_io_set_gate(earq_io *io, bool open) {
-    atomic_store_explicit(&io->gate, open ? 1 : 0, memory_order_release);
-}
+void earq_io_set_gate(earq_io *io, bool open) { atomic_store_explicit(&io->gate, open ? 1 : 0, memory_order_release); }
 
 bool earq_io_gate_open(const earq_io *io) {
     return atomic_load_explicit(&((earq_io *)io)->gate, memory_order_acquire) != 0;
@@ -109,8 +113,7 @@ static bool layout_matches(const AudioBufferList *abl, uint32_t buffers, const u
 static float *mapped(const AudioBufferList *abl, io_map m, uint32_t frames) {
     if (m.buffer < 0 || m.stride <= 0) return NULL;
     const AudioBuffer *b = &abl->mBuffers[m.buffer];
-    if (!b->mData || (uint64_t)b->mDataByteSize < (uint64_t)frames * (uint64_t)m.stride * sizeof(float))
-        return NULL;
+    if (!b->mData || (uint64_t)b->mDataByteSize < (uint64_t)frames * (uint64_t)m.stride * sizeof(float)) return NULL;
     return (float *)b->mData + m.channel;
 }
 
@@ -125,8 +128,8 @@ void earq_io_render(earq_io *io, const AudioBufferList *in, AudioBufferList *out
         atomic_fetch_add_explicit(&io->invalid_buffers, 1, memory_order_relaxed);
         return;
     }
-    const uint32_t frames = out->mBuffers[io->out_l.buffer].mDataByteSize /
-                            (uint32_t)(io->out_l.stride * (int32_t)sizeof(float));
+    const uint32_t frames =
+        out->mBuffers[io->out_l.buffer].mDataByteSize / (uint32_t)(io->out_l.stride * (int32_t)sizeof(float));
     float *ol = mapped(out, io->out_l, frames);
     float *or_ = io->out_r.buffer >= 0 ? mapped(out, io->out_r, frames) : NULL;
     if (!frames || !ol || (io->out_r.buffer >= 0 && !or_)) {
@@ -166,7 +169,8 @@ void earq_io_render(earq_io *io, const AudioBufferList *in, AudioBufferList *out
                 or_[(done + f) * osr] = io->r[f];
             }
         } else {
-            for (uint32_t f = 0; f < n; ++f) ol[(done + f) * osl] = 0.5f * (io->l[f] + io->r[f]);
+            for (uint32_t f = 0; f < n; ++f)
+                ol[(done + f) * osl] = 0.5f * (io->l[f] + io->r[f]);
         }
         done += n;
     }
@@ -176,7 +180,10 @@ void earq_io_render(earq_io *io, const AudioBufferList *in, AudioBufferList *out
 OSStatus earq_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,
                       const AudioTimeStamp *in_time, AudioBufferList *out, const AudioTimeStamp *out_time,
                       void *client) {
-    (void)dev; (void)now; (void)in_time; (void)out_time;
+    (void)dev;
+    (void)now;
+    (void)in_time;
+    (void)out_time;
     if (client) earq_io_render((earq_io *)client, in, out);
     return 0;
 }

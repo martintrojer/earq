@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import EarqCore
 
 // The EarqdTests target links EarqCore only, so these tests drive the real `earqd` binary
@@ -22,13 +23,18 @@ extension JSONValue {
 enum Bin {
     static func earqd() throws -> URL {
         let fm = FileManager.default
-        if let p = ProcessInfo.processInfo.environment["EARQD_BIN"], fm.isExecutableFile(atPath: p) { return URL(fileURLWithPath: p) }
+        if let p = ProcessInfo.processInfo.environment["EARQD_BIN"], fm.isExecutableFile(atPath: p) {
+            return URL(fileURLWithPath: p)
+        }
         for b in Bundle.allBundles + Bundle.allFrameworks where b.bundleURL.pathExtension == "xctest" {
             let u = b.bundleURL.deletingLastPathComponent().appendingPathComponent("earqd")
             if fm.isExecutableFile(atPath: u.path) { return u }
         }
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        for c in [".build/debug/earqd", ".build/arm64-apple-macosx/debug/earqd", ".build/x86_64-apple-macosx/debug/earqd"] {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        for c in [
+            ".build/debug/earqd", ".build/arm64-apple-macosx/debug/earqd", ".build/x86_64-apple-macosx/debug/earqd"
+        ] {
             let u = root.appendingPathComponent(c)
             if fm.isExecutableFile(atPath: u.path) { return u }
         }
@@ -89,7 +95,9 @@ final class Daemon {
 
     /// The daemon-side error code for a failing call.
     func error(_ m: String, _ p: [String: JSONValue] = [:]) -> String? {
-        do { _ = try client.call(m, p); return nil } catch let e as EarqError { return e.code } catch { return "\(error)" }
+        do { _ = try client.call(m, p); return nil } catch let e as EarqError { return e.code } catch {
+            return "\(error)"
+        }
     }
 
     func status() throws -> JSONValue { try call("status") }

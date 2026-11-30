@@ -14,12 +14,9 @@ svf svf_band(const earq_band *b, double sr) {
     // Cytomic mixes of the input, bandpass and lowpass outputs. With the
     // bilinear prewarp these give RBJ peak/shelves (shelf alpha = sin(w)/(2Q)).
     switch (b->type) {
-    case EARQ_BAND_LOWSHELF:
-        return design(g / sqrt(a), k, 1, k * (a - 1), a * a - 1);
-    case EARQ_BAND_HIGHSHELF:
-        return design(g * sqrt(a), k, a * a, k * (1 - a) * a, 1 - a * a);
-    default:
-        return design(g, k / a, 1, k * (a - 1 / a), 0);
+    case EARQ_BAND_LOWSHELF: return design(g / sqrt(a), k, 1, k * (a - 1), a * a - 1);
+    case EARQ_BAND_HIGHSHELF: return design(g * sqrt(a), k, a * a, k * (1 - a) * a, 1 - a * a);
+    default: return design(g, k / a, 1, k * (a - 1 / a), 0);
     }
 }
 
@@ -33,8 +30,7 @@ double svf_magnitude(const svf *c, double warped) {
     double x = warped / c->g;
     double u = fmin(x, 1), v = fmin(1 / x, 1);
     double re = (v - u) * (v + u), im = u * v;
-    return hypot(dc_gain(c) * v * v - c->m0 * u * u,
-                 (c->m0 * c->k + c->m1) * im) / hypot(re, c->k * im);
+    return hypot(dc_gain(c) * v * v - c->m0 * u * u, (c->m0 * c->k + c->m1) * im) / hypot(re, c->k * im);
 }
 
 double svf_settle_samples(const svf *c) {
@@ -54,21 +50,20 @@ double svf_settle_samples(const svf *c) {
 bool valid_rate(double sr) { return sr >= 1000 && sr <= 768000; }
 
 bool valid_band(const earq_band *b, double sr) {
-    return b->type >= EARQ_BAND_PEAK && b->type <= EARQ_BAND_HIGHSHELF &&
-           b->channel >= EARQ_CH_BOTH && b->channel <= EARQ_CH_RIGHT &&
-           b->fc_hz / sr >= 1e-8 && b->fc_hz < sr / 2 &&
-           fabs(b->gain_db) <= 60 && b->q >= 0.01 && b->q <= 50;
+    return b->type >= EARQ_BAND_PEAK && b->type <= EARQ_BAND_HIGHSHELF && b->channel >= EARQ_CH_BOTH &&
+           b->channel <= EARQ_CH_RIGHT && b->fc_hz / sr >= 1e-8 && b->fc_hz < sr / 2 && fabs(b->gain_db) <= 60 &&
+           b->q >= 0.01 && b->q <= 50;
 }
 
 static earq_band tilt_band(const earq_chain_desc *d, unsigned high) {
     double f = d->tilt_exclude_mid ? (high ? 5000 : 200) : 1000;
-    return (earq_band){high ? EARQ_BAND_HIGHSHELF : EARQ_BAND_LOWSHELF,
-                       EARQ_CH_BOTH, f, d->tilt_db * (high ? 0.5 : -0.5), 0.6, true};
+    return (earq_band){
+        high ? EARQ_BAND_HIGHSHELF : EARQ_BAND_LOWSHELF, EARQ_CH_BOTH, f, d->tilt_db * (high ? 0.5 : -0.5), 0.6, true};
 }
 
 earq_status earq_chain_validate(const earq_chain_desc *d, double sr) {
-    if (!d || !valid_rate(sr) || !(fabs(d->preamp_db) <= 120) ||
-        !(fabs(d->tilt_db) <= 120) || d->band_count > EARQ_MAX_BANDS)
+    if (!d || !valid_rate(sr) || !(fabs(d->preamp_db) <= 120) || !(fabs(d->tilt_db) <= 120) ||
+        d->band_count > EARQ_MAX_BANDS)
         return EARQ_ERR_INVALID;
     unsigned count[2] = {0};
     for (uint32_t i = 0; i < d->band_count; ++i) {
@@ -78,8 +73,7 @@ earq_status earq_chain_validate(const earq_chain_desc *d, double sr) {
         count[0] += b->channel != EARQ_CH_RIGHT;
         count[1] += b->channel != EARQ_CH_LEFT;
     }
-    if (count[0] > EARQ_MAX_BANDS_PER_CHANNEL || count[1] > EARQ_MAX_BANDS_PER_CHANNEL)
-        return EARQ_ERR_INVALID;
+    if (count[0] > EARQ_MAX_BANDS_PER_CHANNEL || count[1] > EARQ_MAX_BANDS_PER_CHANNEL) return EARQ_ERR_INVALID;
     if (d->tilt_db != 0) {
         earq_band high = tilt_band(d, 1);
         if (!valid_band(&high, sr)) return EARQ_ERR_INVALID;
@@ -101,7 +95,8 @@ static void append_band(eq_program *p, const earq_band *b, double sr) {
 
 void build_program(eq_program *p, const earq_chain_desc *d, double sr) {
     *p = (eq_program){.gain = pow(10, d->preamp_db / 20)};
-    for (uint32_t i = 0; i < d->band_count; ++i) append_band(p, &d->bands[i], sr);
+    for (uint32_t i = 0; i < d->band_count; ++i)
+        append_band(p, &d->bands[i], sr);
     if (d->tilt_db == 0) return;
     for (unsigned i = 0; i < 2; ++i) {
         earq_band b = tilt_band(d, i);
@@ -134,8 +129,10 @@ static double response(const eq_program *p, unsigned ch, double w) {
 static double refine_peak(const eq_program *p, unsigned ch, double lo, double hi) {
     for (unsigned i = 0; i < 24; ++i) {
         double a = (2 * lo + hi) / 3, b = (lo + 2 * hi) / 3;
-        if (response(p, ch, exp(a)) < response(p, ch, exp(b))) lo = a;
-        else hi = b;
+        if (response(p, ch, exp(a)) < response(p, ch, exp(b)))
+            lo = a;
+        else
+            hi = b;
     }
     return response(p, ch, exp((lo + hi) / 2));
 }
@@ -153,7 +150,8 @@ static double peak_db(const eq_program *p, unsigned ch) {
             peak = fmax(peak, mid);
             peak = fmax(peak, refine_peak(p, ch, x - 2 * step, x));
         }
-        left = mid; mid = right;
+        left = mid;
+        mid = right;
     }
     for (uint32_t i = 0; i < p->count[ch]; ++i) {
         double x = log(p->section[ch][i].g);
@@ -171,16 +169,15 @@ static double at_frequency(const eq_program *p, earq_channel ch, double f, doubl
 }
 
 double earq_curve_db(const earq_chain_desc *d, earq_channel ch, double f, double sr) {
-    if (earq_chain_validate(d, sr) != EARQ_OK || ch < EARQ_CH_BOTH || ch > EARQ_CH_RIGHT ||
-        !(f >= 0 && f <= sr / 2)) return NAN;
+    if (earq_chain_validate(d, sr) != EARQ_OK || ch < EARQ_CH_BOTH || ch > EARQ_CH_RIGHT || !(f >= 0 && f <= sr / 2))
+        return NAN;
     eq_program p;
     build_program(&p, d, sr);
     return at_frequency(&p, ch, f, sr);
 }
 
 double earq_curve_peak_db(const earq_chain_desc *d, earq_channel ch, double sr) {
-    if (earq_chain_validate(d, sr) != EARQ_OK || ch < EARQ_CH_BOTH || ch > EARQ_CH_RIGHT)
-        return NAN;
+    if (earq_chain_validate(d, sr) != EARQ_OK || ch < EARQ_CH_BOTH || ch > EARQ_CH_RIGHT) return NAN;
     eq_program p;
     build_program(&p, d, sr);
     if (ch == EARQ_CH_LEFT) return peak_db(&p, 0);
@@ -188,11 +185,10 @@ double earq_curve_peak_db(const earq_chain_desc *d, earq_channel ch, double sr) 
     return fmax(peak_db(&p, 0), peak_db(&p, 1));
 }
 
-earq_status earq_dsp_eval_curve(const earq_chain_desc *d, double sr,
-                               const double *frequencies, size_t count,
-                               double *left_db, double *right_db, double *peak_boost_db) {
-    if (earq_chain_validate(d, sr) != EARQ_OK ||
-        (count && (!frequencies || !left_db || !right_db))) return EARQ_ERR_INVALID;
+earq_status earq_dsp_eval_curve(const earq_chain_desc *d, double sr, const double *frequencies, size_t count,
+                                double *left_db, double *right_db, double *peak_boost_db) {
+    if (earq_chain_validate(d, sr) != EARQ_OK || (count && (!frequencies || !left_db || !right_db)))
+        return EARQ_ERR_INVALID;
     for (size_t i = 0; i < count; ++i)
         if (!(frequencies[i] >= 0 && frequencies[i] <= sr / 2)) return EARQ_ERR_INVALID;
     eq_program p;

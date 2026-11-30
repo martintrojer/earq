@@ -3,19 +3,26 @@
 #include "earq_dsp.h"
 #include <math.h>
 
-#define EARQ_PI 3.14159265358979323846264338327950288
+#define EARQ_PI     3.14159265358979323846264338327950288
 #define EQ_CAPACITY (EARQ_MAX_BANDS_PER_CHANNEL + 2) /* two voicing shelves */
 
 /* Analog prototype 1/(s² + k*s + 1) after prewarping by g. */
-typedef struct { double g, k, a1, a2, a3, m0, m1, m2; } svf;
-typedef struct { double s1, s2; } svf_state;
+typedef struct {
+    double g, k, a1, a2, a3, m0, m1, m2;
+} svf;
+typedef struct {
+    double s1, s2;
+} svf_state;
 typedef struct {
     double gain;
     uint32_t count[2];
     svf section[2][EQ_CAPACITY];
     uint32_t settle[2][EQ_CAPACITY];
 } eq_program;
-typedef struct { eq_program program; svf_state state[2][EQ_CAPACITY]; } eq_path;
+typedef struct {
+    eq_program program;
+    svf_state state[2][EQ_CAPACITY];
+} eq_path;
 
 struct earq_chain {
     double sample_rate;
@@ -51,15 +58,19 @@ static inline double eq_tick(eq_path *p, unsigned ch, double x) {
     return p->program.gain * x;
 }
 
-#define PINK_POLES 9
+#define PINK_POLES       9
 #define TONE_NORM_POINTS 129
-#define TONE_BP_STAGES 3
+#define TONE_BP_STAGES   3
 
-typedef struct { double pole, zero, gain; } pink_section;
-typedef struct { double previous[PINK_POLES + 1]; uint64_t rng; } pink_state;
+typedef struct {
+    double pole, zero, gain;
+} pink_section;
+typedef struct {
+    double previous[PINK_POLES + 1];
+    uint64_t rng;
+} pink_state;
 void pink_design(pink_section c[PINK_POLES], double sr);
 double pink_tick(const pink_section c[PINK_POLES], pink_state *state);
 svf pink_bandpass(double center, double sr, double edge_ratio);
-double pink_inverse_rms(const pink_section c[PINK_POLES], double sr,
-                        double center, double edge_ratio);
+double pink_inverse_rms(const pink_section c[PINK_POLES], double sr, double center, double edge_ratio);
 #endif

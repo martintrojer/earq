@@ -16,18 +16,21 @@ struct DSP {
         if status != EARQ_OK { earq_chain_destroy(c) }
         try #require(status == EARQ_OK)
     }
-    func render(_ count: Int, left: [Float]? = nil, right: [Float]? = nil,
-                block: Int = 512) -> ([Float], [Float]) {
+    func render(
+        _ count: Int, left: [Float]? = nil, right: [Float]? = nil,
+        block: Int = 512
+    ) -> ([Float], [Float]) {
         var l = [Float](repeating: .nan, count: count), r = l
         (left ?? []).withUnsafeBufferPointer { inputL in
             (right ?? []).withUnsafeBufferPointer { inputR in
                 l.withUnsafeMutableBufferPointer { outputL in
                     r.withUnsafeMutableBufferPointer { outputR in
                         for i in stride(from: 0, to: count, by: block) {
-                            earq_engine_render(e, left == nil ? nil : inputL.baseAddress! + i,
-                                               right == nil ? nil : inputR.baseAddress! + i,
-                                               outputL.baseAddress! + i, outputR.baseAddress! + i,
-                                               UInt32(min(block, count - i)))
+                            earq_engine_render(
+                                e, left == nil ? nil : inputL.baseAddress! + i,
+                                right == nil ? nil : inputR.baseAddress! + i,
+                                outputL.baseAddress! + i, outputR.baseAddress! + i,
+                                UInt32(min(block, count - i)))
                         }
                     }
                 }
@@ -37,13 +40,17 @@ struct DSP {
     }
 }
 
-func band(_ type: earq_band_type = EARQ_BAND_PEAK, _ hz: Double = 1000, _ db: Double = 6,
-          _ q: Double = 1, _ channel: earq_channel = EARQ_CH_BOTH) -> earq_band {
+func band(
+    _ type: earq_band_type = EARQ_BAND_PEAK, _ hz: Double = 1000, _ db: Double = 6,
+    _ q: Double = 1, _ channel: earq_channel = EARQ_CH_BOTH
+) -> earq_band {
     earq_band(type: type, channel: channel, fc_hz: hz, gain_db: db, q: q, enabled: true)
 }
 
-func chain(_ bands: [earq_band] = [], preamp: Double = 0, tilt: Double = 0,
-           excludeMid: Bool = false) -> earq_chain_desc {
+func chain(
+    _ bands: [earq_band] = [], preamp: Double = 0, tilt: Double = 0,
+    excludeMid: Bool = false
+) -> earq_chain_desc {
     var d = earq_chain_desc()
     d.band_count = UInt32(bands.count)
     d.preamp_db = preamp
@@ -63,15 +70,23 @@ private func rbjImpulse(_ b: earq_band, _ rate: Double, _ frames: Int) -> [Float
     let n: (Double, Double, Double), d: (Double, Double, Double)
     switch b.type {
     case EARQ_BAND_LOWSHELF:
-        n = (a * ((a + 1) - (a - 1) * c + beta), 2 * a * ((a - 1) - (a + 1) * c),
-             a * ((a + 1) - (a - 1) * c - beta))
-        d = ((a + 1) + (a - 1) * c + beta, -2 * ((a - 1) + (a + 1) * c),
-             (a + 1) + (a - 1) * c - beta)
+        n = (
+            a * ((a + 1) - (a - 1) * c + beta), 2 * a * ((a - 1) - (a + 1) * c),
+            a * ((a + 1) - (a - 1) * c - beta)
+        )
+        d = (
+            (a + 1) + (a - 1) * c + beta, -2 * ((a - 1) + (a + 1) * c),
+            (a + 1) + (a - 1) * c - beta
+        )
     case EARQ_BAND_HIGHSHELF:
-        n = (a * ((a + 1) + (a - 1) * c + beta), -2 * a * ((a - 1) + (a + 1) * c),
-             a * ((a + 1) + (a - 1) * c - beta))
-        d = ((a + 1) - (a - 1) * c + beta, 2 * ((a - 1) - (a + 1) * c),
-             (a + 1) - (a - 1) * c - beta)
+        n = (
+            a * ((a + 1) + (a - 1) * c + beta), -2 * a * ((a - 1) + (a + 1) * c),
+            a * ((a + 1) + (a - 1) * c - beta)
+        )
+        d = (
+            (a + 1) - (a - 1) * c + beta, 2 * ((a - 1) - (a + 1) * c),
+            (a + 1) - (a - 1) * c - beta
+        )
     default:
         n = (1 + alpha * a, -2 * c, 1 - alpha * a)
         d = (1 + alpha / a, -2 * c, 1 - alpha / a)
@@ -103,8 +118,11 @@ func impulseMatchesRBJMagnitudeAndPhase(_ type: earq_band_type) throws {
 }
 
 @Test func stereoCurvesCombineBandsPreampAndTilt() throws {
-    var d = chain([band(EARQ_BAND_PEAK, 777.123, 7, 50, EARQ_CH_LEFT),
-                   band(EARQ_BAND_PEAK, 777.123, 3, 50)], preamp: -2)
+    var d = chain(
+        [
+            band(EARQ_BAND_PEAK, 777.123, 7, 50, EARQ_CH_LEFT),
+            band(EARQ_BAND_PEAK, 777.123, 3, 50)
+        ], preamp: -2)
     let frequencies = [0.0, 777.123, 24_000]
     var l = [Double](repeating: 0, count: 3), r = l, peak = 0.0
     let result = earq_dsp_eval_curve(&d, 48_000, frequencies, 3, &l, &r, &peak)
@@ -132,9 +150,11 @@ func impulseMatchesRBJMagnitudeAndPhase(_ type: earq_band_type) throws {
     #expect(earq_chain_validate(&d, 48_000) == EARQ_OK)
     d = chain(Array(repeating: left, count: 64) + [band()])
     #expect(earq_chain_validate(&d, 48_000) == EARQ_ERR_INVALID)
-    for invalid in [band(EARQ_BAND_PEAK, 24_000), band(EARQ_BAND_PEAK, .nan),
-                    band(EARQ_BAND_PEAK, 0), band(EARQ_BAND_PEAK, 1000, .infinity),
-                    band(EARQ_BAND_PEAK, 1000, 2, 0), band(EARQ_BAND_PEAK, 1000, 2, 50.1)] {
+    for invalid in [
+        band(EARQ_BAND_PEAK, 24_000), band(EARQ_BAND_PEAK, .nan),
+        band(EARQ_BAND_PEAK, 0), band(EARQ_BAND_PEAK, 1000, .infinity),
+        band(EARQ_BAND_PEAK, 1000, 2, 0), band(EARQ_BAND_PEAK, 1000, 2, 50.1)
+    ] {
         d = chain([invalid])
         #expect(earq_chain_validate(&d, 48_000) == EARQ_ERR_INVALID)
     }

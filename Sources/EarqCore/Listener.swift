@@ -8,25 +8,27 @@ import Foundation
 
 public struct Trial: Codable, Equatable, Sendable {
     public var runId: String
-    public var date: String               // ISO 8601
+    public var date: String  // ISO 8601
     public var headphone: String?
     public var profile: String?
     public var signal: String
     public var pulse: Bool
-    public var ops: Double                // sweep speed, octaves per second
-    public var kind: String               // peak | dip | none (catch trial)
+    public var ops: Double  // sweep speed, octaves per second
+    public var kind: String  // peak | dip | none (catch trial)
     public var gainDb: Double
     public var q: Double
-    public var fcHz: Double?              // nil for catch trials
+    public var fcHz: Double?  // nil for catch trials
     public var fromHz: Double, toHz: Double
-    public var detected: Bool             // the user pressed stop
-    public var stopHz: Double?            // raw rendered frequency at the stop
-    public var reactionMs: Double?        // time from passing fc to the stop (hits only)
-    public var answer: String?            // what the user said it was: peak | dip | none
+    public var detected: Bool  // the user pressed stop
+    public var stopHz: Double?  // raw rendered frequency at the stop
+    public var reactionMs: Double?  // time from passing fc to the stop (hits only)
+    public var answer: String?  // what the user said it was: peak | dip | none
 
-    public init(runId: String, date: String, headphone: String?, profile: String?, signal: String, pulse: Bool,
-                ops: Double, kind: String, gainDb: Double, q: Double, fcHz: Double?, fromHz: Double, toHz: Double,
-                detected: Bool, stopHz: Double?, reactionMs: Double?, answer: String? = nil) {
+    public init(
+        runId: String, date: String, headphone: String?, profile: String?, signal: String, pulse: Bool,
+        ops: Double, kind: String, gainDb: Double, q: Double, fcHz: Double?, fromHz: Double, toHz: Double,
+        detected: Bool, stopHz: Double?, reactionMs: Double?, answer: String? = nil
+    ) {
         self.runId = runId; self.date = date; self.headphone = headphone; self.profile = profile
         self.signal = signal; self.pulse = pulse; self.ops = ops; self.kind = kind; self.gainDb = gainDb
         self.q = q; self.fcHz = fcHz; self.fromHz = fromHz; self.toHz = toHz; self.detected = detected
@@ -35,8 +37,13 @@ public struct Trial: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case date, headphone, profile, signal, pulse, ops, kind, q, detected, answer
-        case runId = "run_id", gainDb = "gain_db", fcHz = "fc_hz", fromHz = "from_hz", toHz = "to_hz"
-        case stopHz = "stop_hz", reactionMs = "reaction_ms"
+        case runId = "run_id"
+        case gainDb = "gain_db"
+        case fcHz = "fc_hz"
+        case fromHz = "from_hz"
+        case toHz = "to_hz"
+        case stopHz = "stop_hz"
+        case reactionMs = "reaction_ms"
     }
 
     /// A trial whose fault was found (stop after the fault, before the next one could be).
@@ -46,8 +53,10 @@ public struct Trial: Codable, Equatable, Sendable {
 
     /// Grades a finished training sweep. A stop is a hit only if it lands after the fault
     /// and within `window` seconds of passing it (reaction times beyond that are guesses).
-    public static func grade(kind: String, fcHz: Double?, fromHz: Double, ops: Double, stopHz: Double?,
-                             window: Double = 4) -> (detected: Bool, reactionMs: Double?) {
+    public static func grade(
+        kind: String, fcHz: Double?, fromHz: Double, ops: Double, stopHz: Double?,
+        window: Double = 4
+    ) -> (detected: Bool, reactionMs: Double?) {
         guard let stop = stopHz else { return (false, nil) }
         guard kind != "none", let fc = fcHz, fromHz < fc else { return (true, nil) }
         let seconds = log2(stop / fc) / ops
@@ -67,8 +76,9 @@ public struct ListenerStore: Sendable {
 
     public func load() throws -> ListenerProfile {
         guard let data = try? Data(contentsOf: url) else { return ListenerProfile() }
-        do { return try JSONDecoder().decode(ListenerProfile.self, from: data) }
-        catch { throw EarqError("listener_invalid", "listener.json: \(error)") }
+        do { return try JSONDecoder().decode(ListenerProfile.self, from: data) } catch {
+            throw EarqError("listener_invalid", "listener.json: \(error)")
+        }
     }
 
     /// Read-modify-write under an flock, so the daemon (grading) and CLI (answers, reset) never race.
@@ -101,13 +111,13 @@ public enum ListenerStats {
     }
     public struct Summary: Sendable {
         public var trials: Int
-        public var reactionMs: Double?            // median over hits, needs >= 3
+        public var reactionMs: Double?  // median over hits, needs >= 3
         public var reactionSamples: Int
-        public var falseAlarmRate: Double?        // stops on catch trials
+        public var falseAlarmRate: Double?  // stops on catch trials
         public var catchTrials: Int
-        public var levels: [String: [Level]]      // kind -> per-gain hit counts (ascending |gain|)
+        public var levels: [String: [Level]]  // kind -> per-gain hit counts (ascending |gain|)
         public var thresholdDb: [String: Double]  // kind -> smallest |gain| reliably heard
-        public var identification: Double?        // share of answered hits named correctly
+        public var identification: Double?  // share of answered hits named correctly
         public var stimuli: [Stimulus]
         public var best: Stimulus?
     }
@@ -138,7 +148,8 @@ public enum ListenerStats {
         }
 
         let answered = faults.filter { $0.hit && $0.answer != nil }
-        let ident = answered.isEmpty ? nil : Double(answered.filter { $0.answer == $0.kind }.count) / Double(answered.count)
+        let ident =
+            answered.isEmpty ? nil : Double(answered.filter { $0.answer == $0.kind }.count) / Double(answered.count)
 
         // Localization error after the user's own reaction correction.
         let r = (reaction ?? defaultReactionMs) / 1000
@@ -148,22 +159,27 @@ public enum ListenerStats {
                 return abs(log2(s / fc) - t.ops * r)
             }
             let g = group[0]
-            return Stimulus(key: key, signal: g.signal, pulse: g.pulse, ops: g.ops, trials: group.count,
-                            hits: group.filter(\.hit).count, meanErrorOct: errs.isEmpty ? nil : errs.reduce(0, +) / Double(errs.count))
+            return Stimulus(
+                key: key, signal: g.signal, pulse: g.pulse, ops: g.ops, trials: group.count,
+                hits: group.filter(\.hit).count,
+                meanErrorOct: errs.isEmpty ? nil : errs.reduce(0, +) / Double(errs.count))
         }.sorted { $0.key < $1.key }
         let best = stimuli.filter { $0.trials >= 3 }.max { a, b in
             a.hitRate != b.hitRate ? a.hitRate < b.hitRate : (a.meanErrorOct ?? 9) > (b.meanErrorOct ?? 9)
         }
-        return Summary(trials: ts.count, reactionMs: reaction, reactionSamples: reactions.count,
-                       falseAlarmRate: catches.isEmpty ? nil : Double(catches.filter(\.detected).count) / Double(catches.count),
-                       catchTrials: catches.count, levels: levels, thresholdDb: thresholds, identification: ident,
-                       stimuli: stimuli, best: best)
+        return Summary(
+            trials: ts.count, reactionMs: reaction, reactionSamples: reactions.count,
+            falseAlarmRate: catches.isEmpty ? nil : Double(catches.filter(\.detected).count) / Double(catches.count),
+            catchTrials: catches.count, levels: levels, thresholdDb: thresholds, identification: ident,
+            stimuli: stimuli, best: best)
     }
 
     /// Next training trial: a 1-up/2-down staircase per fault kind (3 dB steps, 2..12 dB),
     /// peaks before dips, a catch trial every 5th, and a rotating stimulus until each has 3 trials.
-    public static func next(_ p: ListenerProfile, stimuli: [(signal: String, pulse: Bool)],
-                            ops: Double) -> (kind: String, gainDb: Double, q: Double, signal: String, pulse: Bool) {
+    public static func next(
+        _ p: ListenerProfile, stimuli: [(signal: String, pulse: Bool)],
+        ops: Double
+    ) -> (kind: String, gainDb: Double, q: Double, signal: String, pulse: Bool) {
         let faults = p.trials.filter { $0.kind != "none" }
         let n = p.trials.count
         let stim: (signal: String, pulse: Bool) = {
@@ -184,8 +200,11 @@ public enum ListenerStats {
         if let last = mine.last {
             level = abs(last.gainDb)
             let lastTwo = mine.suffix(2)
-            if !last.hit { level += 3 }
-            else if lastTwo.count == 2 && lastTwo.allSatisfy(\.hit) && abs(lastTwo.first!.gainDb) == level { level -= 3 }
+            if !last.hit {
+                level += 3
+            } else if lastTwo.count == 2 && lastTwo.allSatisfy(\.hit) && abs(lastTwo.first!.gainDb) == level {
+                level -= 3
+            }
         }
         level = min(12, max(2, level))
         return (kind, kind == "dip" ? -level : level, 4, stim.signal, stim.pulse)
@@ -199,22 +218,36 @@ public enum ListenerStats {
             "pulse": s.best.map { .bool($0.pulse) } ?? .null,
             "octaves_per_second": s.best.map { .number($0.ops) } ?? .null,
             "hunt_peaks_from_db": o(s.thresholdDb["peak"]),
-            "hunt_dips_from_db": o(s.thresholdDb["dip"]),
+            "hunt_dips_from_db": o(s.thresholdDb["dip"])
         ])
         return .object([
             "trials": .number(Double(s.trials)),
             "reaction_ms": o(s.reactionMs), "reaction_samples": .number(Double(s.reactionSamples)),
             "false_alarm_rate": o(s.falseAlarmRate), "catch_trials": .number(Double(s.catchTrials)),
             "threshold_db": .object(s.thresholdDb.mapValues { .number($0) }),
-            "levels": .object(s.levels.mapValues { .array($0.map { .object([
-                "gain_db": .number($0.gainDb), "trials": .number(Double($0.trials)), "hits": .number(Double($0.hits))]) }) }),
+            "levels": .object(
+                s.levels.mapValues {
+                    .array(
+                        $0.map {
+                            .object([
+                                "gain_db": .number($0.gainDb), "trials": .number(Double($0.trials)),
+                                "hits": .number(Double($0.hits))
+                            ])
+                        })
+                }),
             "identification": o(s.identification),
-            "stimuli": .array(s.stimuli.map { .object([
-                "key": .string($0.key), "signal": .string($0.signal), "pulse": .bool($0.pulse), "ops": .number($0.ops),
-                "trials": .number(Double($0.trials)), "hits": .number(Double($0.hits)), "hit_rate": .number($0.hitRate),
-                "mean_error_oct": o($0.meanErrorOct)]) }),
+            "stimuli": .array(
+                s.stimuli.map {
+                    .object([
+                        "key": .string($0.key), "signal": .string($0.signal), "pulse": .bool($0.pulse),
+                        "ops": .number($0.ops),
+                        "trials": .number(Double($0.trials)), "hits": .number(Double($0.hits)),
+                        "hit_rate": .number($0.hitRate),
+                        "mean_error_oct": o($0.meanErrorOct)
+                    ])
+                }),
             "best_stimulus": s.best.map { .string($0.key) } ?? .null,
-            "recommendations": rec,
+            "recommendations": rec
         ])
     }
 }
@@ -241,7 +274,9 @@ extension AutoEq {
             // Where a training fault can land (2 s lead, 3 s tail at the default speed), widened by 1/4 octave:
             // no real local fault of 2 dB or more may sit there.
             let zoneLo = lo * pow(2, 0.12 * 2 - 0.25), zoneHi = hi / pow(2, 0.12 * 3 - 0.25)
-            guard !local.contains(where: { abs($0.gainDb) >= 2 && $0.fcHz > zoneLo && $0.fcHz < zoneHi }) else { continue }
+            guard !local.contains(where: { abs($0.gainDb) >= 2 && $0.fcHz > zoneLo && $0.fcHz < zoneHi }) else {
+                continue
+            }
             let fs = EQMath.logGrid(from: lo, to: hi, points: 60)
             let xs = fs.map { log2($0) }
             let ys = fs.map { f in local.reduce(0.0) { $0 + EQMath.bandDb($1, at: f) } }

@@ -84,18 +84,24 @@ protocol AudioBackend: AnyObject {
 // MARK: - Core Audio helpers
 
 enum CA {
-    static func addr(_ sel: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
-                     _ el: AudioObjectPropertyElement = kAudioObjectPropertyElementMain) -> AudioObjectPropertyAddress {
+    static func addr(
+        _ sel: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
+        _ el: AudioObjectPropertyElement = kAudioObjectPropertyElementMain
+    ) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: el)
     }
-    static func scalar<T>(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector, _ initial: T,
-                          scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> T? {
+    static func scalar<T>(
+        _ obj: AudioObjectID, _ sel: AudioObjectPropertySelector, _ initial: T,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) -> T? {
         var a = addr(sel, scope); var v = initial; var size = UInt32(MemoryLayout<T>.size)
         let st = withUnsafeMutablePointer(to: &v) { AudioObjectGetPropertyData(obj, &a, 0, nil, &size, $0) }
         return st == noErr ? v : nil
     }
-    static func ids(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector,
-                    scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID] {
+    static func ids(
+        _ obj: AudioObjectID, _ sel: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) -> [AudioObjectID] {
         var a = addr(sel, scope); var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(obj, &a, 0, nil, &size) == noErr, size > 0 else { return [] }
         var out = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
@@ -117,7 +123,8 @@ enum CA {
         let abl = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
         return abl.map { Int($0.mNumberChannels) }
     }
-    static func streamFormats(_ dev: AudioObjectID, _ scope: AudioObjectPropertyScope) -> [AudioStreamBasicDescription] {
+    static func streamFormats(_ dev: AudioObjectID, _ scope: AudioObjectPropertyScope) -> [AudioStreamBasicDescription]
+    {
         ids(dev, kAudioDevicePropertyStreams, scope: scope).compactMap {
             scalar($0, kAudioStreamPropertyVirtualFormat, AudioStreamBasicDescription())
         }
@@ -134,15 +141,18 @@ enum CA {
 /// object. If Core Audio cannot resolve it, refuse to tap (fail closed) rather than tap everything.
 func systemTapExclusion(selfObject: AudioObjectID?) throws -> [AudioObjectID] {
     guard let o = selfObject, o != AudioObjectID(kAudioObjectUnknown) else {
-        throw EarqError("self_exclusion_failed",
-                        "cannot resolve earqd's own Core Audio process object; refusing a system-wide tap (feedback guard)")
+        throw EarqError(
+            "self_exclusion_failed",
+            "cannot resolve earqd's own Core Audio process object; refusing a system-wide tap (feedback guard)")
     }
     return [o]
 }
 
 func validatePCM(_ f: AudioStreamBasicDescription) -> String? {
     if f.mFormatID != kAudioFormatLinearPCM { return "stream format is not linear PCM" }
-    if f.mFormatFlags & kAudioFormatFlagIsFloat == 0 || f.mBitsPerChannel != 32 { return "stream format is not float32" }
+    if f.mFormatFlags & kAudioFormatFlagIsFloat == 0 || f.mBitsPerChannel != 32 {
+        return "stream format is not float32"
+    }
     if f.mChannelsPerFrame == 0 { return "stream has no channels" }
     return nil
 }
@@ -196,10 +206,12 @@ final class CoreAudioBackend: AudioBackend {
     func outputDevices() -> [OutputDevice] {
         CA.ids(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices).compactMap { id in
             guard id != aggregateID,
-                  !CA.ids(id, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput).isEmpty,
-                  let uid = CA.string(id, kAudioDevicePropertyDeviceUID), !uid.hasPrefix("com.earq.earqd.") else { return nil }
-            return OutputDevice(uid: uid, name: CA.string(id, kAudioObjectPropertyName) ?? uid,
-                                rate: CA.scalar(id, kAudioDevicePropertyNominalSampleRate, Float64(0)) ?? 0)
+                !CA.ids(id, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput).isEmpty,
+                let uid = CA.string(id, kAudioDevicePropertyDeviceUID), !uid.hasPrefix("com.earq.earqd.")
+            else { return nil }
+            return OutputDevice(
+                uid: uid, name: CA.string(id, kAudioObjectPropertyName) ?? uid,
+                rate: CA.scalar(id, kAudioDevicePropertyNominalSampleRate, Float64(0)) ?? 0)
         }
     }
 
@@ -213,17 +225,20 @@ final class CoreAudioBackend: AudioBackend {
 
     private func processes() -> [ProcessInfo_] {
         CA.ids(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList).map { id in
-            ProcessInfo_(id: id, pid: CA.scalar(id, kAudioProcessPropertyPID, pid_t(-1)) ?? -1,
-                         bundleID: CA.string(id, kAudioProcessPropertyBundleID) ?? "",
-                         running: (CA.scalar(id, kAudioProcessPropertyIsRunningOutput, UInt32(0)) ?? 0) != 0)
+            ProcessInfo_(
+                id: id, pid: CA.scalar(id, kAudioProcessPropertyPID, pid_t(-1)) ?? -1,
+                bundleID: CA.string(id, kAudioProcessPropertyBundleID) ?? "",
+                running: (CA.scalar(id, kAudioProcessPropertyIsRunningOutput, UInt32(0)) ?? 0) != 0)
         }
     }
 
     private var selfProcessObject: AudioObjectID? {
         var a = CA.addr(kAudioHardwarePropertyTranslatePIDToProcessObject)
-        var pid = getpid(); var out = AudioObjectID(kAudioObjectUnknown); var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        let s = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a,
-                                           UInt32(MemoryLayout<pid_t>.size), &pid, &size, &out)
+        var pid = getpid(); var out = AudioObjectID(kAudioObjectUnknown);
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let s = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &a,
+            UInt32(MemoryLayout<pid_t>.size), &pid, &size, &out)
         return s == noErr && out != kAudioObjectUnknown ? out : nil
     }
 
@@ -259,7 +274,9 @@ final class CoreAudioBackend: AudioBackend {
     }
 
     private func updateRunningOutput() {
-        guard let src = snapshot.tapSource else { snapshot.sourcePresent = false; snapshot.sourceRunningOutput = false; return }
+        guard let src = snapshot.tapSource else {
+            snapshot.sourcePresent = false; snapshot.sourceRunningOutput = false; return
+        }
         let m = matching(src, processes())
         snapshot.sourcePresent = src == "system" || !m.isEmpty
         snapshot.sourceRunningOutput = m.contains { $0.running }
@@ -273,8 +290,9 @@ final class CoreAudioBackend: AudioBackend {
         snapshot.outputPresent = dev != nil
         snapshot.outputName = dev.flatMap { CA.string($0, kAudioObjectPropertyName) }
 
-        let aggregateStale = aggregateID != kAudioObjectUnknown &&
-            (dev == nil || snapshot.aggregateError != nil || outputUID != aggregateOutputUID)
+        let aggregateStale =
+            aggregateID != kAudioObjectUnknown
+            && (dev == nil || snapshot.aggregateError != nil || outputUID != aggregateOutputUID)
         if aggregateStale { destroyAggregate() }
         if aggregateID == kAudioObjectUnknown, let uid = outputUID, dev != nil { createAggregate(outputUID: uid) }
 
@@ -289,12 +307,12 @@ final class CoreAudioBackend: AudioBackend {
         var desc: [String: Any] = [
             kAudioAggregateDeviceNameKey: "earqd",
             kAudioAggregateDeviceUIDKey: aggregateUID,
-            kAudioAggregateDeviceIsPrivateKey: 1,          // dies with the process (crash safety)
+            kAudioAggregateDeviceIsPrivateKey: 1,  // dies with the process (crash safety)
             kAudioAggregateDeviceIsStackedKey: 0,
-            kAudioAggregateDeviceMainSubDeviceKey: outputUID, // explicit clock master
+            kAudioAggregateDeviceMainSubDeviceKey: outputUID,  // explicit clock master
             kAudioAggregateDeviceClockDeviceKey: outputUID,
             kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID]],
-            kAudioAggregateDeviceTapAutoStartKey: 0,
+            kAudioAggregateDeviceTapAutoStartKey: 0
         ]
         // A tap that outlived the previous aggregate (route change) goes straight into the composition.
         if let uid = tapUUID {
@@ -314,17 +332,21 @@ final class CoreAudioBackend: AudioBackend {
         procID = proc
         snapshot.aggregateReady = true; snapshot.aggregateError = nil
         snapshot.tapAttached = tapUUID != nil
-        for (sel, scope) in [(kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),
-                             (kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput),
-                             (kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput),
-                             (kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal)] {
+        for (sel, scope) in [
+            (kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),
+            (kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput),
+            (kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput),
+            (kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal)
+        ] {
             var a = CA.addr(sel, scope)
             let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
                 guard let self else { return }
-                earq_io_set_gate(self.io, false)   // atomic: silence now; daemon quiesces + revalidates
+                earq_io_set_gate(self.io, false)  // atomic: silence now; daemon quiesces + revalidates
                 self.delegate?.backendFormatChanged()
             }
-            if AudioObjectAddPropertyListenerBlock(id, &a, queue, block) == noErr { aggregateListeners.append((a, block)) }
+            if AudioObjectAddPropertyListenerBlock(id, &a, queue, block) == noErr {
+                aggregateListeners.append((a, block))
+            }
         }
         validateFormat()
     }
@@ -355,10 +377,16 @@ final class CoreAudioBackend: AudioBackend {
             do { wantIDs = try systemTapExclusion(selfObject: selfProcessObject) } catch {
                 destroyTap(); snapshot.tapError = (error as? EarqError)?.message ?? "\(error)"; return
             }
-        } else { wantIDs = m.map(\.id).sorted() }
-        if tapID != kAudioObjectUnknown && tapProcesses == wantIDs && tapSourceActual == source && snapshot.tapAttached { return }
+        } else {
+            wantIDs = m.map(\.id).sorted()
+        }
+        if tapID != kAudioObjectUnknown && tapProcesses == wantIDs && tapSourceActual == source && snapshot.tapAttached
+        {
+            return
+        }
         destroyTap()
-        let desc = source == "system"
+        let desc =
+            source == "system"
             ? CATapDescription(stereoGlobalTapButExcludeProcesses: wantIDs)
             : CATapDescription(stereoMixdownOfProcesses: wantIDs)
         desc.name = "earqd tap"
@@ -368,7 +396,9 @@ final class CoreAudioBackend: AudioBackend {
         var id = AudioObjectID(kAudioObjectUnknown)
         let s = AudioHardwareCreateProcessTap(desc, &id)
         guard s == noErr, id != kAudioObjectUnknown else {
-            snapshot.tapError = "AudioHardwareCreateProcessTap failed: \(CA.err(s)) (system audio recording permission?)"; return
+            snapshot.tapError =
+                "AudioHardwareCreateProcessTap failed: \(CA.err(s)) (system audio recording permission?)";
+            return
         }
         tapID = id; tapUUID = uuid.uuidString; tapProcesses = wantIDs; tapSourceActual = source
         snapshot.tapPIDs = source == "system" ? [] : m.map(\.pid)
@@ -381,7 +411,9 @@ final class CoreAudioBackend: AudioBackend {
         setIO(false)
         var a = CA.addr(kAudioAggregateDevicePropertyTapList)
         var list = [uid] as CFArray
-        let s = withUnsafePointer(to: &list) { AudioObjectSetPropertyData(aggregateID, &a, 0, nil, UInt32(MemoryLayout<CFArray>.size), $0) }
+        let s = withUnsafePointer(to: &list) {
+            AudioObjectSetPropertyData(aggregateID, &a, 0, nil, UInt32(MemoryLayout<CFArray>.size), $0)
+        }
         guard s == noErr else { snapshot.tapError = "attaching tap failed: \(CA.err(s))"; return }
         // equivalent of kAudioSubTapDriftCompensationKey = 1 in a static composition
         for sub in CA.ids(aggregateID, kAudioAggregateDevicePropertySubTapList) {
@@ -397,7 +429,9 @@ final class CoreAudioBackend: AudioBackend {
         setIO(false)
         var a = CA.addr(kAudioAggregateDevicePropertyTapList)
         var list = [] as CFArray
-        _ = withUnsafePointer(to: &list) { AudioObjectSetPropertyData(aggregateID, &a, 0, nil, UInt32(MemoryLayout<CFArray>.size), $0) }
+        _ = withUnsafePointer(to: &list) {
+            AudioObjectSetPropertyData(aggregateID, &a, 0, nil, UInt32(MemoryLayout<CFArray>.size), $0)
+        }
         snapshot.tapAttached = false
         validateFormat()
     }
@@ -413,7 +447,7 @@ final class CoreAudioBackend: AudioBackend {
 
     private func clearMaps() {
         earq_io_set_gate(io, false)
-        publishLayout(io, input: [], output: [])   // IO is stopped by every caller
+        publishLayout(io, input: [], output: [])  // IO is stopped by every caller
     }
 
     /// Requires IO stopped. Validates ASBDs and the channel mapping, publishes new maps.
@@ -425,7 +459,9 @@ final class CoreAudioBackend: AudioBackend {
         snapshot.formatGeneration += 1
         guard aggregateID != kAudioObjectUnknown else { return false }
         let rate = CA.scalar(aggregateID, kAudioDevicePropertyNominalSampleRate, Float64(0)) ?? 0
-        guard rate >= 1000, rate <= 768_000 else { snapshot.formatError = "invalid nominal sample rate \(rate)"; return false }
+        guard rate >= 1000, rate <= 768_000 else {
+            snapshot.formatError = "invalid nominal sample rate \(rate)"; return false
+        }
         let outFormats = CA.streamFormats(aggregateID, kAudioObjectPropertyScopeOutput)
         guard let of = outFormats.first else { snapshot.formatError = "aggregate has no output stream"; return false }
         if let e = validatePCM(of) { snapshot.formatError = "output: \(e)"; return false }
@@ -461,11 +497,14 @@ final class CoreAudioBackend: AudioBackend {
         if on && !snapshot.ioRunning && formatValid {
             let s = AudioDeviceStart(aggregateID, p)
             snapshot.ioRunning = s == noErr
-            if s == noErr { earq_io_set_gate(io, true) }
-            else { snapshot.formatError = "AudioDeviceStart failed: \(CA.err(s))" }
+            if s == noErr {
+                earq_io_set_gate(io, true)
+            } else {
+                snapshot.formatError = "AudioDeviceStart failed: \(CA.err(s))"
+            }
         } else if !on && snapshot.ioRunning {
             earq_io_set_gate(io, false)
-            AudioDeviceStop(aggregateID, p) // returns once the IOProc is no longer running
+            AudioDeviceStop(aggregateID, p)  // returns once the IOProc is no longer running
             snapshot.ioRunning = false
         }
     }
@@ -474,7 +513,8 @@ final class CoreAudioBackend: AudioBackend {
         destroyTap()
         destroyAggregate()
         for (id, block) in processListeners {
-            var a = CA.addr(kAudioProcessPropertyIsRunningOutput); AudioObjectRemovePropertyListenerBlock(id, &a, queue, block)
+            var a = CA.addr(kAudioProcessPropertyIsRunningOutput);
+            AudioObjectRemovePropertyListenerBlock(id, &a, queue, block)
         }
         processListeners.removeAll()
         for (a, block) in systemListeners {

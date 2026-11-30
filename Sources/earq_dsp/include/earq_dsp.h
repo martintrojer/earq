@@ -17,17 +17,9 @@ extern "C" {
  * <= 64 effective bands on each of L and R. */
 #define EARQ_MAX_BANDS 128
 
-typedef enum {
-    EARQ_BAND_PEAK = 0,
-    EARQ_BAND_LOWSHELF = 1,
-    EARQ_BAND_HIGHSHELF = 2
-} earq_band_type;
+typedef enum { EARQ_BAND_PEAK = 0, EARQ_BAND_LOWSHELF = 1, EARQ_BAND_HIGHSHELF = 2 } earq_band_type;
 
-typedef enum {
-    EARQ_CH_BOTH = 0,
-    EARQ_CH_LEFT = 1,
-    EARQ_CH_RIGHT = 2
-} earq_channel;
+typedef enum { EARQ_CH_BOTH = 0, EARQ_CH_LEFT = 1, EARQ_CH_RIGHT = 2 } earq_channel;
 
 typedef struct {
     earq_band_type type;
@@ -50,12 +42,7 @@ typedef struct {
 typedef struct earq_chain earq_chain;   /* immutable filter chain */
 typedef struct earq_engine earq_engine; /* owns slots, tone generator, meters */
 
-typedef enum {
-    EARQ_OK = 0,
-    EARQ_ERR_INVALID = 1,
-    EARQ_ERR_NOT_IMPLEMENTED = 2,
-    EARQ_ERR_BUSY = 3
-} earq_status;
+typedef enum { EARQ_OK = 0, EARQ_ERR_INVALID = 1, EARQ_ERR_NOT_IMPLEMENTED = 2, EARQ_ERR_BUSY = 3 } earq_status;
 
 /* Validate all descriptors, including disabled bands. Rates: 1–768 kHz;
  * fc >= 1e-8 * sample_rate and strictly below Nyquist; Q: [0.01, 50];
@@ -90,9 +77,8 @@ uint32_t earq_engine_reclaim(earq_engine *engine);
 
 /* Real-time render of up to max_frames planar float32 frames. NULL input
  * means silence, NULL output discards that channel, in-place use allowed. */
-void earq_engine_render(earq_engine *engine,
-                        const float *in_l, const float *in_r,
-                        float *out_l, float *out_r, uint32_t frames);
+void earq_engine_render(earq_engine *engine, const float *in_l, const float *in_r, float *out_l, float *out_r,
+                        uint32_t frames);
 
 /* Tone/sweep/audition control is sample-counted. Music is inaudible during
  * the run, and resumes after the final sample unless hold_silence is set.
@@ -105,8 +91,8 @@ typedef enum {
     EARQ_SIG_PINK_THIRD = 1,
     EARQ_SIG_PINK_OCT = 2,
     EARQ_SIG_PINK = 3,
-    EARQ_SIG_WARBLE = 4,      /* sine, +/-5% FM at 8 Hz (audiometric warble) */
-    EARQ_SIG_PINK_SIXTH = 5   /* 1/6-octave pink band */
+    EARQ_SIG_WARBLE = 4,    /* sine, +/-5% FM at 8 Hz (audiometric warble) */
+    EARQ_SIG_PINK_SIXTH = 5 /* 1/6-octave pink band */
 } earq_signal;
 
 /* Pin a base at start, independently of playback. CURRENT (zero/default)
@@ -128,9 +114,9 @@ typedef struct {
     double level_dbfs;
     bool hold_silence;
     earq_tone_base base;
-    bool pulsed;                  /* 2 Hz on/off gating with soft ramps */
-    uint32_t loops;               /* repeat the sweep 1..8 times (0 = 1) with 1 s silence between */
-    bool has_inject;              /* training: hidden fault band added to this sweep only (never music) */
+    bool pulsed;     /* 2 Hz on/off gating with soft ramps */
+    uint32_t loops;  /* repeat the sweep 1..8 times (0 = 1) with 1 s silence between */
+    bool has_inject; /* training: hidden fault band added to this sweep only (never music) */
     earq_band inject;
 } earq_sweep_params;
 
@@ -153,11 +139,7 @@ earq_status earq_tone_mark(earq_engine *engine, bool is_peak, double *out_raw_hz
 
 /* Audition burst: OFF-vs-ON (candidate band_a), or bracket A-vs-B (band_a vs band_b),
  * or locate-only (has_band_a = false). Finite; auto-stops to silence. */
-typedef enum {
-    EARQ_ORDER_AB = 0,
-    EARQ_ORDER_BA = 1,
-    EARQ_ORDER_ABAB = 2
-} earq_audition_order;
+typedef enum { EARQ_ORDER_AB = 0, EARQ_ORDER_BA = 1, EARQ_ORDER_ABAB = 2 } earq_audition_order;
 
 typedef enum {
     EARQ_AUD_CH_BOTH = 0,
@@ -167,23 +149,22 @@ typedef enum {
 } earq_audition_channel;
 
 typedef struct {
-    double at_hz;                 /* center frequency (--at) */
-    bool has_band_a;              /* candidate overlay A (else locate burst) */
+    double at_hz;    /* center frequency (--at) */
+    bool has_band_a; /* candidate overlay A (else locate burst) */
     earq_band band_a;
-    bool has_band_b;              /* --vs: bracket comparison against band_b */
+    bool has_band_b; /* --vs: bracket comparison against band_b */
     earq_band band_b;
     earq_audition_order order;
     earq_audition_channel channel;
-    earq_signal signal;           /* any signal except broadband PINK */
-    double width_octaves;         /* --width; 0 = fixed tone */
-    double level_dbfs;            /* clamped to the compiled post-DSP ceiling */
+    earq_signal signal;   /* any signal except broadband PINK */
+    double width_octaves; /* --width; 0 = fixed tone */
+    double level_dbfs;    /* clamped to the compiled post-DSP ceiling */
     bool hold_silence;
     earq_tone_base base;
-    bool pulsed;                  /* 2 Hz on/off gating with soft ramps */
+    bool pulsed; /* 2 Hz on/off gating with soft ramps */
 } earq_audition_params;
 
-earq_status earq_tone_start_audition(earq_engine *engine, const earq_audition_params *p,
-                                     uint64_t run_id);
+earq_status earq_tone_start_audition(earq_engine *engine, const earq_audition_params *p, uint64_t run_id);
 
 /* Post-EQ, pre-ceiling peak (linear, reset-on-read). Clip is sticky until a
  * rate change and includes hits on the compiled tone ceiling. */
@@ -191,15 +172,13 @@ double earq_engine_read_peak(earq_engine *engine);
 bool earq_engine_clipped(const earq_engine *engine);
 
 /* Curve evaluations include preamp. BOTH means the larger of L and R. */
-double earq_curve_db(const earq_chain_desc *desc, earq_channel channel,
-                     double freq_hz, double sample_rate);
+double earq_curve_db(const earq_chain_desc *desc, earq_channel channel, double freq_hz, double sample_rate);
 /* Max |H| across a log grid, dB (steady-state peak boost). */
 double earq_curve_peak_db(const earq_chain_desc *desc, earq_channel channel, double sample_rate);
 /* Evaluate both channels at each frequency (DC and Nyquist allowed). Peak
  * is optional and is taken across both channels, not only the listed points. */
-earq_status earq_dsp_eval_curve(const earq_chain_desc *desc, double sample_rate,
-                               const double *frequencies, size_t count,
-                               double *left_db, double *right_db, double *peak_boost_db);
+earq_status earq_dsp_eval_curve(const earq_chain_desc *desc, double sample_rate, const double *frequencies,
+                                size_t count, double *left_db, double *right_db, double *peak_boost_db);
 
 const char *earq_dsp_version(void);
 

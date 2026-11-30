@@ -8,7 +8,7 @@ import ServiceManagement
 
 struct HotKeySpec: Equatable {
     var keyCode: UInt32
-    var modifiers: UInt32   // Carbon modifier mask
+    var modifiers: UInt32  // Carbon modifier mask
     var display: String
 
     private static let keys: [String: Int] = [
@@ -18,7 +18,7 @@ struct HotKeySpec: Equatable {
         "s": kVK_ANSI_S, "t": kVK_ANSI_T, "u": kVK_ANSI_U, "v": kVK_ANSI_V, "w": kVK_ANSI_W, "x": kVK_ANSI_X,
         "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "0": kVK_ANSI_0, "1": kVK_ANSI_1, "2": kVK_ANSI_2, "3": kVK_ANSI_3,
         "4": kVK_ANSI_4, "5": kVK_ANSI_5, "6": kVK_ANSI_6, "7": kVK_ANSI_7, "8": kVK_ANSI_8, "9": kVK_ANSI_9,
-        "space": kVK_Space, "escape": kVK_Escape, "esc": kVK_Escape,
+        "space": kVK_Space, "escape": kVK_Escape, "esc": kVK_Escape
     ]
 
     init?(_ s: String) {
@@ -47,7 +47,7 @@ final class HotKeyCenter {
     enum Action: UInt32 { case stop = 3 }
     private var refs: [EventHotKeyRef] = []
     private var handler: EventHandlerRef?
-    private let signature: OSType = 0x6561_7271 // 'earq'
+    private let signature: OSType = 0x6561_7271  // 'earq'
     var onPress: ((Action) -> Void)?
     var isRegistered: Bool { !refs.isEmpty }
 
@@ -57,14 +57,16 @@ final class HotKeyCenter {
         let cb: EventHandlerUPP = { _, event, user in
             guard let event, let user else { return OSStatus(eventNotHandledErr) }
             var id = EventHotKeyID()
-            let s = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                                      nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            let s = GetEventParameter(
+                event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
             guard s == noErr else { return s }
             let me = Unmanaged<HotKeyCenter>.fromOpaque(user).takeUnretainedValue()
             if id.signature == me.signature, let a = Action(rawValue: id.id) { me.onPress?(a) }
             return noErr
         }
-        InstallEventHandler(GetApplicationEventTarget(), cb, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        InstallEventHandler(
+            GetApplicationEventTarget(), cb, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
     }
 
     func register(_ keys: [(Action, HotKeySpec)]) {
@@ -72,10 +74,15 @@ final class HotKeyCenter {
         installHandler()
         for (a, k) in keys {
             var ref: EventHotKeyRef?
-            let s = RegisterEventHotKey(k.keyCode, k.modifiers, EventHotKeyID(signature: signature, id: a.rawValue),
-                                        GetApplicationEventTarget(), 0, &ref)
-            if s == noErr, let ref { refs.append(ref) }
-            else { FileHandle.standardError.write(Data("earqd [warn] hotkey \(k.display) unavailable (\(s)); use the menubar\n".utf8)) }
+            let s = RegisterEventHotKey(
+                k.keyCode, k.modifiers, EventHotKeyID(signature: signature, id: a.rawValue),
+                GetApplicationEventTarget(), 0, &ref)
+            if s == noErr, let ref {
+                refs.append(ref)
+            } else {
+                FileHandle.standardError.write(
+                    Data("earqd [warn] hotkey \(k.display) unavailable (\(s)); use the menubar\n".utf8))
+            }
         }
     }
 
@@ -273,8 +280,10 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: building
 
-    private func add(_ m: NSMenu, _ title: String, _ action: Selector? = nil, rep: Any? = nil, on: Bool = false,
-                     enabled: Bool = true, tip: String? = nil, key: String = "") -> NSMenuItem {
+    private func add(
+        _ m: NSMenu, _ title: String, _ action: Selector? = nil, rep: Any? = nil, on: Bool = false,
+        enabled: Bool = true, tip: String? = nil, key: String = ""
+    ) -> NSMenuItem {
         let i = NSMenuItem(title: title, action: action, keyEquivalent: key)
         i.target = action == nil ? nil : self
         i.representedObject = rep
@@ -295,12 +304,14 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let sub = NSMenu(title: title)
         sub.autoenablesItems = false
         i.submenu = sub
-        i.isEnabled = true            // parents stay enabled so ghosted children can be inspected
+        i.isEnabled = true  // parents stay enabled so ghosted children can be inspected
         parent.addItem(i)
         return sub
     }
 
-    private static func hz(_ f: Double) -> String { f >= 1000 ? "\(fmt((f / 100).rounded() / 10)) kHz" : "\(Int(f.rounded())) Hz" }
+    private static func hz(_ f: Double) -> String {
+        f >= 1000 ? "\(fmt((f / 100).rounded() / 10)) kHz" : "\(Int(f.rounded())) Hz"
+    }
 
     private func sweepTitle() -> String {
         let sig = ["pink-third": "pink-1/3", "pink-oct": "pink-1/1"][model.toneSignal ?? ""] ?? (model.toneSignal ?? "")
@@ -318,11 +329,15 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let h = m.headphone, n.hasPrefix("\(h)/") { return String(n.dropFirst(h.count + 1)) }
             return n
         }
-        _ = add(menu, "Preset A: \(disp(m.slotNames[0]))" + (m.desired == .a ? note : ""), #selector(useState(_:)),
-                rep: "a", on: m.desired == .a, enabled: m.slotNames[0] != nil)
-        _ = add(menu, "Preset B: \(disp(m.slotNames[1]))" + (m.desired == .b ? note : ""), #selector(useState(_:)),
-                rep: "b", on: m.desired == .b, enabled: m.slotNames[1] != nil)
-        _ = add(menu, "Off (bypass)" + (m.desired == .off ? note : ""), #selector(useState(_:)), rep: "off", on: m.desired == .off)
+        _ = add(
+            menu, "Preset A: \(disp(m.slotNames[0]))" + (m.desired == .a ? note : ""), #selector(useState(_:)),
+            rep: "a", on: m.desired == .a, enabled: m.slotNames[0] != nil)
+        _ = add(
+            menu, "Preset B: \(disp(m.slotNames[1]))" + (m.desired == .b ? note : ""), #selector(useState(_:)),
+            rep: "b", on: m.desired == .b, enabled: m.slotNames[1] != nil)
+        _ = add(
+            menu, "Off (bypass)" + (m.desired == .off ? note : ""), #selector(useState(_:)), rep: "off",
+            on: m.desired == .off)
         menu.addItem(.separator())
 
         let hpMenu = submenu(menu, "Headphone: \(m.headphone ?? "none")")
@@ -345,23 +360,29 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let out = submenu(menu, "Output: \(m.outputName ?? m.outputUID ?? "not set")")
         for d in m.outputs {
-            _ = add(out, "\(d.name) (\(Self.hz(d.rate)))", #selector(selectOutput(_:)), rep: d.uid, on: d.uid == m.outputUID,
-                    tip: d.uid)
+            _ = add(
+                out, "\(d.name) (\(Self.hz(d.rate)))", #selector(selectOutput(_:)), rep: d.uid,
+                on: d.uid == m.outputUID,
+                tip: d.uid)
         }
         if let uid = m.outputUID, !m.outputs.contains(where: { $0.uid == uid }) {
             _ = add(out, "\(uid) (not connected)", enabled: false)
         }
         let routeName = m.outputName ?? m.route ?? "output"
-        _ = add(menu, m.route == nil ? "Allow Test Tones (no output connected)" : "Allow Test Tones on \(routeName)",
-                #selector(toggleArming(_:)), on: m.armed, enabled: m.route != nil,
-                tip: "Local arming: agent tone/sweep commands are refused until you allow them for this output route")
+        _ = add(
+            menu, m.route == nil ? "Allow Test Tones (no output connected)" : "Allow Test Tones on \(routeName)",
+            #selector(toggleArming(_:)), on: m.armed, enabled: m.route != nil,
+            tip: "Local arming: agent tone/sweep commands are refused until you allow them for this output route")
         menu.addItem(.separator())
 
         if m.toneRunning {
             sweepItem = add(menu, sweepTitle(), enabled: false)
-            _ = add(menu, "Stop (\(HotKeySpec(c.sweep.stopHotkey)?.display ?? c.sweep.stopHotkey))", #selector(stopTone))
+            _ = add(
+                menu, "Stop (\(HotKeySpec(c.sweep.stopHotkey)?.display ?? c.sweep.stopHotkey))", #selector(stopTone))
             menu.addItem(.separator())
-        } else { sweepItem = nil }
+        } else {
+            sweepItem = nil
+        }
 
         ghost(menu, "Input: \(c.input.source == "com.apple.Music" ? "Music" : c.input.source)", "input.source")
         ghost(menu, "Sample rate: \(Self.hz(m.sampleRate))", "(read-only: set the DAC rate in Audio MIDI Setup)")
@@ -370,7 +391,10 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ghost(menu, "Profiles: \(c.profiles.dir)", "profiles.dir")
         let aeq = submenu(menu, "AutoEq")
         ghost(aeq, "Source: \(c.autoeq.source)", "autoeq.source")
-        ghost(aeq, "Measurers: \(c.autoeq.measurers.isEmpty ? "no preference" : c.autoeq.measurers.joined(separator: ", "))", "autoeq.measurers")
+        ghost(
+            aeq,
+            "Measurers: \(c.autoeq.measurers.isEmpty ? "no preference" : c.autoeq.measurers.joined(separator: ", "))",
+            "autoeq.measurers")
         ghost(aeq, "Form factor: \(c.autoeq.formFactor ?? "any")", "autoeq.form_factor")
         ghost(aeq, "Cache: \(c.autoeq.cacheDir)", "autoeq.cache_dir")
         let sw = submenu(menu, "Sweep")
@@ -384,7 +408,8 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ghost(menu, "Log level: \(c.log.level)", "log.level")
         _ = add(menu, "Status: \(m.statusLine)", enabled: false, tip: "earq status")
         menu.addItem(.separator())
-        _ = add(menu, "Detach audio tap (global off)", #selector(useState(_:)), rep: "detached", on: m.desired == .detached)
+        _ = add(
+            menu, "Detach audio tap (global off)", #selector(useState(_:)), rep: "detached", on: m.desired == .detached)
         _ = add(menu, "Open Config Folder", #selector(openConfigFolder))
         _ = add(menu, "earq \(EarqVersion.current)", enabled: false, tip: "earq version")
         _ = add(menu, "Quit", #selector(quit), key: "q")
@@ -415,7 +440,8 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let shown = model.outputName ?? token.route
         let a = NSAlert()
         a.messageText = "Allow test tones on \(shown)?"
-        a.informativeText = "The agent can then play sweeps and audition bursts on \(shown) (\(token.route)); ceiling −20 dBFS, Music's volume does not apply. Changing the output, unplugging it, sleep or restarting earqd disarms."
+        a.informativeText =
+            "The agent can then play sweeps and audition bursts on \(shown) (\(token.route)); ceiling −20 dBFS, Music's volume does not apply. Changing the output, unplugging it, sleep or restarting earqd disarms."
         a.addButton(withTitle: "Allow"); a.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
         guard a.runModal() == .alertFirstButtonReturn else { return }
@@ -423,7 +449,8 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func stopTone() { daemon.perform("tone.stop") }
     @objc private func openConfigFolder() {
-        NSWorkspace.shared.open(URL(fileURLWithPath: model.supportDir.isEmpty ? daemon.paths.supportDir.path : model.supportDir))
+        NSWorkspace.shared.open(
+            URL(fileURLWithPath: model.supportDir.isEmpty ? daemon.paths.supportDir.path : model.supportDir))
     }
     @objc private func quit() { NSApp.terminate(nil) }
 

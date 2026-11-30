@@ -15,15 +15,18 @@ public struct Band: Codable, Equatable, Sendable {
     public var channel: BandChannel
     public var enabled: Bool
 
-    public init(id: String, type: BandType, fcHz: Double, gainDb: Double, q: Double,
-                channel: BandChannel = .both, enabled: Bool = true) {
+    public init(
+        id: String, type: BandType, fcHz: Double, gainDb: Double, q: Double,
+        channel: BandChannel = .both, enabled: Bool = true
+    ) {
         self.id = id; self.type = type; self.fcHz = fcHz; self.gainDb = gainDb
         self.q = q; self.channel = channel; self.enabled = enabled
     }
 
     enum CodingKeys: String, CodingKey {
         case id, type, q, channel, enabled
-        case fcHz = "fc_hz", gainDb = "gain_db"
+        case fcHz = "fc_hz"
+        case gainDb = "gain_db"
     }
 }
 
@@ -31,7 +34,10 @@ public struct Tilt: Codable, Equatable, Sendable {
     public var db: Double
     public var excludeMid: Bool
     public init(db: Double = 0, excludeMid: Bool = false) { self.db = db; self.excludeMid = excludeMid }
-    enum CodingKeys: String, CodingKey { case db, excludeMid = "exclude_mid" }
+    enum CodingKeys: String, CodingKey {
+        case db
+        case excludeMid = "exclude_mid"
+    }
 }
 
 public struct Profile: Codable, Equatable, Sendable {
@@ -45,8 +51,10 @@ public struct Profile: Codable, Equatable, Sendable {
     /// Filters from the full measurement that `--up-to` left out. Never applied; used by `earq profile hints`.
     public var hints: [Band]?
 
-    public init(name: String, preampDb: Double = 0, locked: Bool = false, rev: String = "0",
-                tilt: Tilt = Tilt(), bands: [Band] = [], source: String? = nil, hints: [Band]? = nil) {
+    public init(
+        name: String, preampDb: Double = 0, locked: Bool = false, rev: String = "0",
+        tilt: Tilt = Tilt(), bands: [Band] = [], source: String? = nil, hints: [Band]? = nil
+    ) {
         self.name = name; self.preampDb = preampDb; self.locked = locked; self.rev = rev
         self.tilt = tilt; self.bands = bands; self.source = source; self.hints = hints
     }
@@ -137,15 +145,18 @@ public struct Config: Codable, Equatable, Sendable {
         public var measurers: [String]
         public var formFactor: String?
         public var cacheDir: String
-        public init(source: String = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results",
-                    measurers: [String] = [], formFactor: String? = nil,
-                    cacheDir: String = "~/Library/Application Support/earq/autoeq-cache") {
+        public init(
+            source: String = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results",
+            measurers: [String] = [], formFactor: String? = nil,
+            cacheDir: String = "~/Library/Application Support/earq/autoeq-cache"
+        ) {
             self.source = source; self.measurers = measurers
             self.formFactor = formFactor; self.cacheDir = cacheDir
         }
         enum CodingKeys: String, CodingKey {
             case source, measurers
-            case formFactor = "form_factor", cacheDir = "cache_dir"
+            case formFactor = "form_factor"
+            case cacheDir = "cache_dir"
         }
 
         /// Omitted keys fall back to documented defaults.
@@ -166,18 +177,23 @@ public struct Config: Codable, Equatable, Sendable {
         public var levelDbfs: Double
         public var stopHotkey: String
         public var pulse: Bool
-        public init(signal: String = "pink-third", octavesPerSecond: Double = 0.12,
-                    reactionMs: Double = 1500, auditionWidthOctaves: Double = 0.67,
-                    levelDbfs: Double = -45, stopHotkey: String = "escape", pulse: Bool = false) {
+        public init(
+            signal: String = "pink-third", octavesPerSecond: Double = 0.12,
+            reactionMs: Double = 1500, auditionWidthOctaves: Double = 0.67,
+            levelDbfs: Double = -45, stopHotkey: String = "escape", pulse: Bool = false
+        ) {
             self.signal = signal; self.octavesPerSecond = octavesPerSecond
             self.reactionMs = reactionMs; self.auditionWidthOctaves = auditionWidthOctaves
             self.levelDbfs = levelDbfs; self.stopHotkey = stopHotkey; self.pulse = pulse
         }
         enum CodingKeys: String, CodingKey {
             case signal
-            case octavesPerSecond = "octaves_per_second", reactionMs = "reaction_ms"
-            case auditionWidthOctaves = "audition_width_octaves", levelDbfs = "level_dbfs"
-            case stopHotkey = "stop_hotkey", pulse
+            case octavesPerSecond = "octaves_per_second"
+            case reactionMs = "reaction_ms"
+            case auditionWidthOctaves = "audition_width_octaves"
+            case levelDbfs = "level_dbfs"
+            case stopHotkey = "stop_hotkey"
+            case pulse
         }
 
         /// Omitted keys fall back to documented defaults.
@@ -185,9 +201,13 @@ public struct Config: Codable, Equatable, Sendable {
             let d = Self()
             let c = try decoder.container(keyedBy: CodingKeys.self)
             signal = c.contains(.signal) ? try c.decode(String.self, forKey: .signal) : d.signal
-            octavesPerSecond = c.contains(.octavesPerSecond) ? try c.decode(Double.self, forKey: .octavesPerSecond) : d.octavesPerSecond
+            octavesPerSecond =
+                c.contains(.octavesPerSecond)
+                ? try c.decode(Double.self, forKey: .octavesPerSecond) : d.octavesPerSecond
             reactionMs = c.contains(.reactionMs) ? try c.decode(Double.self, forKey: .reactionMs) : d.reactionMs
-            auditionWidthOctaves = c.contains(.auditionWidthOctaves) ? try c.decode(Double.self, forKey: .auditionWidthOctaves) : d.auditionWidthOctaves
+            auditionWidthOctaves =
+                c.contains(.auditionWidthOctaves)
+                ? try c.decode(Double.self, forKey: .auditionWidthOctaves) : d.auditionWidthOctaves
             levelDbfs = c.contains(.levelDbfs) ? try c.decode(Double.self, forKey: .levelDbfs) : d.levelDbfs
             stopHotkey = c.contains(.stopHotkey) ? try c.decode(String.self, forKey: .stopHotkey) : d.stopHotkey
             pulse = c.contains(.pulse) ? try c.decode(Bool.self, forKey: .pulse) : d.pulse
@@ -219,11 +239,13 @@ public struct Config: Codable, Equatable, Sendable {
     public var log: Log
     public var launchAtLogin: Bool
 
-    public init(state: EarqState = .detached, headphone: String? = nil, headphones: [String: Slots] = [:],
-                slots: Slots = .init(), output: Output = .init(),
-                input: Input = .init(), switch sw: Switch = .init(), headroom: Headroom = .init(),
-                profiles: Profiles = .init(), autoeq: AutoEq = .init(), sweep: Sweep = .init(),
-                log: Log = .init(), launchAtLogin: Bool = true) {
+    public init(
+        state: EarqState = .detached, headphone: String? = nil, headphones: [String: Slots] = [:],
+        slots: Slots = .init(), output: Output = .init(),
+        input: Input = .init(), switch sw: Switch = .init(), headroom: Headroom = .init(),
+        profiles: Profiles = .init(), autoeq: AutoEq = .init(), sweep: Sweep = .init(),
+        log: Log = .init(), launchAtLogin: Bool = true
+    ) {
         self.state = state; self.headphone = headphone; self.headphones = headphones
         self.slots = slots; self.output = output; self.input = input
         self.switch = sw; self.headroom = headroom; self.profiles = profiles
@@ -239,19 +261,19 @@ public struct Config: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let d = Config()
         let c = try decoder.container(keyedBy: CodingKeys.self)
-            state = c.contains(.state) ? try c.decode(EarqState.self, forKey: .state) : d.state
-            headphone = try c.decodeIfPresent(String.self, forKey: .headphone)
-            headphones = c.contains(.headphones) ? try c.decode([String: Slots].self, forKey: .headphones) : d.headphones
-            slots = c.contains(.slots) ? try c.decode(Slots.self, forKey: .slots) : d.slots
-            output = c.contains(.output) ? try c.decode(Output.self, forKey: .output) : d.output
-            input = c.contains(.input) ? try c.decode(Input.self, forKey: .input) : d.input
+        state = c.contains(.state) ? try c.decode(EarqState.self, forKey: .state) : d.state
+        headphone = try c.decodeIfPresent(String.self, forKey: .headphone)
+        headphones = c.contains(.headphones) ? try c.decode([String: Slots].self, forKey: .headphones) : d.headphones
+        slots = c.contains(.slots) ? try c.decode(Slots.self, forKey: .slots) : d.slots
+        output = c.contains(.output) ? try c.decode(Output.self, forKey: .output) : d.output
+        input = c.contains(.input) ? try c.decode(Input.self, forKey: .input) : d.input
         `switch` = c.contains(.switch) ? try c.decode(Switch.self, forKey: .switch) : d.switch
-            headroom = c.contains(.headroom) ? try c.decode(Headroom.self, forKey: .headroom) : d.headroom
-            profiles = c.contains(.profiles) ? try c.decode(Profiles.self, forKey: .profiles) : d.profiles
-            autoeq = c.contains(.autoeq) ? try c.decode(AutoEq.self, forKey: .autoeq) : d.autoeq
-            sweep = c.contains(.sweep) ? try c.decode(Sweep.self, forKey: .sweep) : d.sweep
-            log = c.contains(.log) ? try c.decode(Log.self, forKey: .log) : d.log
-            launchAtLogin = c.contains(.launchAtLogin) ? try c.decode(Bool.self, forKey: .launchAtLogin) : d.launchAtLogin
+        headroom = c.contains(.headroom) ? try c.decode(Headroom.self, forKey: .headroom) : d.headroom
+        profiles = c.contains(.profiles) ? try c.decode(Profiles.self, forKey: .profiles) : d.profiles
+        autoeq = c.contains(.autoeq) ? try c.decode(AutoEq.self, forKey: .autoeq) : d.autoeq
+        sweep = c.contains(.sweep) ? try c.decode(Sweep.self, forKey: .sweep) : d.sweep
+        log = c.contains(.log) ? try c.decode(Log.self, forKey: .log) : d.log
+        launchAtLogin = c.contains(.launchAtLogin) ? try c.decode(Bool.self, forKey: .launchAtLogin) : d.launchAtLogin
     }
 }
 
@@ -270,24 +292,31 @@ public struct Mark: Codable, Equatable, Sendable {
     }
     enum CodingKeys: String, CodingKey {
         case kind
-        case runId = "run_id", rawHz = "raw_hz", adjustedHz = "adjusted_hz", timestampMs = "timestamp_ms"
+        case runId = "run_id"
+        case rawHz = "raw_hz"
+        case adjustedHz = "adjusted_hz"
+        case timestampMs = "timestamp_ms"
     }
 }
 
 public struct ToneStatus: Codable, Equatable, Sendable {
     public var runId: String?
-    public var status: String   // idle | running | armed_required
+    public var status: String  // idle | running | armed_required
     public var currentHz: Double?
     public var holdSilence: Bool
     public var marks: [Mark]
-    public init(runId: String? = nil, status: String = "idle", currentHz: Double? = nil,
-                holdSilence: Bool = false, marks: [Mark] = []) {
+    public init(
+        runId: String? = nil, status: String = "idle", currentHz: Double? = nil,
+        holdSilence: Bool = false, marks: [Mark] = []
+    ) {
         self.runId = runId; self.status = status; self.currentHz = currentHz
         self.holdSilence = holdSilence; self.marks = marks
     }
     enum CodingKeys: String, CodingKey {
         case status, marks
-        case runId = "run_id", currentHz = "current_hz", holdSilence = "hold_silence"
+        case runId = "run_id"
+        case currentHz = "current_hz"
+        case holdSilence = "hold_silence"
     }
 }
 
@@ -295,17 +324,28 @@ public struct ToneStatus: Codable, Equatable, Sendable {
 
 /// Minimal JSON value for free-form IPC params/results.
 public enum JSONValue: Codable, Equatable, Sendable {
-    case null, bool(Bool), number(Double), string(String)
-    case array([JSONValue]), object([String: JSONValue])
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
-        if c.decodeNil() { self = .null }
-        else if let v = try? c.decode(Bool.self) { self = .bool(v) }
-        else if let v = try? c.decode(Double.self) { self = .number(v) }
-        else if let v = try? c.decode(String.self) { self = .string(v) }
-        else if let v = try? c.decode([JSONValue].self) { self = .array(v) }
-        else { self = .object(try c.decode([String: JSONValue].self)) }
+        if c.decodeNil() {
+            self = .null
+        } else if let v = try? c.decode(Bool.self) {
+            self = .bool(v)
+        } else if let v = try? c.decode(Double.self) {
+            self = .number(v)
+        } else if let v = try? c.decode(String.self) {
+            self = .string(v)
+        } else if let v = try? c.decode([JSONValue].self) {
+            self = .array(v)
+        } else {
+            self = .object(try c.decode([String: JSONValue].self))
+        }
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
@@ -322,7 +362,7 @@ public enum JSONValue: Codable, Equatable, Sendable {
 
 public struct IPCRequest: Codable, Equatable, Sendable {
     public var id: String
-    public var method: String            // e.g. "use", "slots", "config", "tone.sweep", "status"
+    public var method: String  // e.g. "use", "slots", "config", "tone.sweep", "status"
     public var params: [String: JSONValue]
     public init(id: String = UUID().uuidString, method: String, params: [String: JSONValue] = [:]) {
         self.id = id; self.method = method; self.params = params
@@ -330,7 +370,7 @@ public struct IPCRequest: Codable, Equatable, Sendable {
 }
 
 public struct IPCError: Codable, Equatable, Sendable {
-    public var code: String              // e.g. "daemon_not_running", "locked", "rev_mismatch"
+    public var code: String  // e.g. "daemon_not_running", "locked", "rev_mismatch"
     public var message: String
     public init(code: String, message: String) { self.code = code; self.message = message }
 }

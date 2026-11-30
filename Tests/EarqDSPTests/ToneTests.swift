@@ -2,21 +2,27 @@ import Darwin
 import Testing
 import earq_dsp
 
-private func sweep(_ signal: earq_signal = EARQ_SIG_SINE, from: Double = 1000,
-                   to: Double = 1000, level: Double = -45,
-                   base: earq_tone_base = EARQ_TONE_BASE_OFF) -> earq_sweep_params {
-    earq_sweep_params(signal: signal, channel: EARQ_CH_BOTH, from_hz: from,
-                      to_hz: to, octaves_per_second: 1, level_dbfs: level,
-                      hold_silence: false, base: base, pulsed: false, loops: 1, has_inject: false, inject: earq_band())
+private func sweep(
+    _ signal: earq_signal = EARQ_SIG_SINE, from: Double = 1000,
+    to: Double = 1000, level: Double = -45,
+    base: earq_tone_base = EARQ_TONE_BASE_OFF
+) -> earq_sweep_params {
+    earq_sweep_params(
+        signal: signal, channel: EARQ_CH_BOTH, from_hz: from,
+        to_hz: to, octaves_per_second: 1, level_dbfs: level,
+        hold_silence: false, base: base, pulsed: false, loops: 1, has_inject: false, inject: earq_band())
 }
 
-private func audition(_ candidate: earq_band? = nil, vs: earq_band? = nil,
-                      order: earq_audition_order = EARQ_ORDER_AB, signal: earq_signal = EARQ_SIG_SINE,
-                      channel: earq_audition_channel = EARQ_AUD_CH_BOTH) -> earq_audition_params {
-    earq_audition_params(at_hz: 1000, has_band_a: candidate != nil, band_a: candidate ?? band(),
-                         has_band_b: vs != nil, band_b: vs ?? band(), order: order, channel: channel,
-                         signal: signal, width_octaves: 0, level_dbfs: -45, hold_silence: false,
-                         base: EARQ_TONE_BASE_OFF, pulsed: false)
+private func audition(
+    _ candidate: earq_band? = nil, vs: earq_band? = nil,
+    order: earq_audition_order = EARQ_ORDER_AB, signal: earq_signal = EARQ_SIG_SINE,
+    channel: earq_audition_channel = EARQ_AUD_CH_BOTH
+) -> earq_audition_params {
+    earq_audition_params(
+        at_hz: 1000, has_band_a: candidate != nil, band_a: candidate ?? band(),
+        has_band_b: vs != nil, band_b: vs ?? band(), order: order, channel: channel,
+        signal: signal, width_octaves: 0, level_dbfs: -45, hold_silence: false,
+        base: EARQ_TONE_BASE_OFF, pulsed: false)
 }
 
 private func rms(_ data: ArraySlice<Float>) -> Double {
@@ -55,8 +61,9 @@ func sweepSamplesAndMarksFollowRenderedClock(_ downward: Bool) throws {
 @Test func auditionReplaysIdenticalNoiseAcrossCandidatesRunsAndBlocks() throws {
     let dsp = try DSP(8000)
     defer { earq_engine_destroy(dsp.e) }
-    var p = audition(band(EARQ_BAND_PEAK, 1000, 0), order: EARQ_ORDER_ABAB,
-                     signal: EARQ_SIG_PINK_THIRD)
+    var p = audition(
+        band(EARQ_BAND_PEAK, 1000, 0), order: EARQ_ORDER_ABAB,
+        signal: EARQ_SIG_PINK_THIRD)
     p.width_octaves = 0.67
     try #require(earq_tone_start_audition(dsp.e, &p, 1) == EARQ_OK)
     let burst = 20_000, gap = 3200, total = 4 * burst + 3 * gap
@@ -76,8 +83,9 @@ func sweepSamplesAndMarksFollowRenderedClock(_ downward: Bool) throws {
 @Test func bracketBAComparesCandidatesWithoutChangingBaselineGain() throws {
     let dsp = try DSP(8000)
     defer { earq_engine_destroy(dsp.e) }
-    var p = audition(band(EARQ_BAND_PEAK, 1000, -6), vs: band(EARQ_BAND_PEAK, 1000, 6),
-                     order: EARQ_ORDER_BA)
+    var p = audition(
+        band(EARQ_BAND_PEAK, 1000, -6), vs: band(EARQ_BAND_PEAK, 1000, 6),
+        order: EARQ_ORDER_BA)
     try #require(earq_tone_start_audition(dsp.e, &p, 3) == EARQ_OK)
     let data = dsp.render(43_200).0
     let first = rms(data[4000..<16_000]), second = rms(data[27_200..<39_200])
@@ -85,7 +93,7 @@ func sweepSamplesAndMarksFollowRenderedClock(_ downward: Bool) throws {
     p.has_band_b = false
     try #require(earq_tone_start_audition(dsp.e, &p, 4) == EARQ_OK)
     let offVsOn = dsp.render(43_200).0
-    #expect(offVsOn[0..<20_000] == data[23_200..<43_200]) // BA = cut, then flat
+    #expect(offVsOn[0..<20_000] == data[23_200..<43_200])  // BA = cut, then flat
     #expect(abs(20 * log10(rms(offVsOn[27_200..<39_200])) + 45) < 1e-5)
 }
 
@@ -129,7 +137,7 @@ func sweepSamplesAndMarksFollowRenderedClock(_ downward: Bool) throws {
     var old = sweep(level: -20)
     for engine in [dsp, reference] {
         try #require(earq_tone_start_sweep(engine.e, &old, 1) == EARQ_OK)
-        _ = engine.render(403) // next sample remains near the positive ceiling
+        _ = engine.render(403)  // next sample remains near the positive ceiling
     }
     var new = sweep(from: 700, to: 700)
     try #require(earq_tone_start_sweep(dsp.e, &new, 2) == EARQ_OK)
@@ -153,7 +161,7 @@ func sweepSamplesAndMarksFollowRenderedClock(_ downward: Bool) throws {
     #expect(mark.run_id == 3 && mark.raw_hz == 600 && mark.timestamp_ms == 28.625)
 
     try #require(earq_tone_start_sweep(dsp.e, &old, 4) == EARQ_OK)
-    _ = dsp.render(10) // begin another handoff, then emergency-stop both runs
+    _ = dsp.render(10)  // begin another handoff, then emergency-stop both runs
     try #require(earq_tone_stop(dsp.e) == EARQ_OK)
     #expect(dsp.render(512).0.allSatisfy { $0 == 0 })
     #expect(!earq_tone_active(dsp.e))
@@ -281,7 +289,7 @@ func pinkRMSAndSpectrumAtDifferentSampleRates(_ rate: Double) throws {
         return Array(dsp.render(count + skip).0[skip...])
     }
     let third = try render(EARQ_SIG_PINK_THIRD), sixth = try render(EARQ_SIG_PINK_SIXTH)
-    #expect(abs(20 * log10(rms(sixth[...])) + 45) < 1.0)          // same RMS normalization
+    #expect(abs(20 * log10(rms(sixth[...])) + 45) < 1.0)  // same RMS normalization
     // 1100-1180 Hz lies inside the 1/3-oct band (edge ~1122 Hz) but outside the 1/6-oct band (edge ~1059 Hz)
     func ratio(_ x: [Float]) -> Double {
         10 * log10(measuredPower(x, rate: rate, range: 985...1015) / measuredPower(x, rate: rate, range: 1100...1180))
@@ -301,7 +309,7 @@ func pinkRMSAndSpectrumAtDifferentSampleRates(_ rate: Double) throws {
     }
     let sine = try render(EARQ_SIG_SINE), warble = try render(EARQ_SIG_WARBLE)
     #expect(abs(20 * log10(rms(warble[...])) + 45) < 0.5)
-    #expect(warble.allSatisfy { abs($0) <= 0.1 })                    // still under the tone ceiling
+    #expect(warble.allSatisfy { abs($0) <= 0.1 })  // still under the tone ceiling
     // +/-5% FM puts energy at 1030-1048 Hz where a pure 1 kHz sine has (almost) none
     let side = { (x: [Float]) in measuredPower(x, rate: rate, range: 1030...1048) }
     #expect(10 * log10(side(warble) / side(sine)) > 15)
@@ -314,7 +322,7 @@ func pinkRMSAndSpectrumAtDifferentSampleRates(_ rate: Double) throws {
     var p = sweep(EARQ_SIG_SINE)
     p.pulsed = true
     try #require(earq_tone_start_sweep(dsp.e, &p, 1) == EARQ_OK)
-    let x = dsp.render(Int(rate)).0                                  // two 0.5 s periods
+    let x = dsp.render(Int(rate)).0  // two 0.5 s periods
     let on = x[Int(0.10 * rate)..<Int(0.20 * rate)], off = x[Int(0.30 * rate)..<Int(0.45 * rate)]
     #expect(abs(20 * log10(rms(on)) + 45) < 0.5)
     #expect(off.allSatisfy { $0 == 0 })
@@ -328,18 +336,18 @@ func pinkRMSAndSpectrumAtDifferentSampleRates(_ rate: Double) throws {
     let rate = 8000.0
     let dsp = try DSP(rate)
     defer { earq_engine_destroy(dsp.e) }
-    var p = sweep(from: 500, to: 1000)          // 1 octave at 1 oct/s = 1 s per loop
+    var p = sweep(from: 500, to: 1000)  // 1 octave at 1 oct/s = 1 s per loop
     p.loops = 3
     try #require(earq_tone_start_sweep(dsp.e, &p, 7) == EARQ_OK)
-    _ = dsp.render(Int(1.5 * rate))              // inside the first 1 s gap
+    _ = dsp.render(Int(1.5 * rate))  // inside the first 1 s gap
     #expect(earq_tone_active(dsp.e))
     var m = earq_mark()
     try #require(earq_tone_mark_at(dsp.e, false, &m) == EARQ_OK)
-    #expect(abs(m.raw_hz - 1000) < 1e-6)         // gap reports the end of the loop just played
-    _ = dsp.render(Int(0.75 * rate))             // 0.25 s into loop 2
+    #expect(abs(m.raw_hz - 1000) < 1e-6)  // gap reports the end of the loop just played
+    _ = dsp.render(Int(0.75 * rate))  // 0.25 s into loop 2
     try #require(earq_tone_mark_at(dsp.e, false, &m) == EARQ_OK)
     #expect(abs(m.raw_hz - 500 * exp2(0.25)) < 1)
-    _ = dsp.render(Int(2.8 * rate))              // total 3 * 1 s + 2 * 1 s = 5 s; now at 5.05 s
+    _ = dsp.render(Int(2.8 * rate))  // total 3 * 1 s + 2 * 1 s = 5 s; now at 5.05 s
     #expect(!earq_tone_active(dsp.e))
     p.loops = 9
     #expect(earq_tone_start_sweep(dsp.e, &p, 8) == EARQ_ERR_INVALID)
@@ -350,7 +358,7 @@ func pinkRMSAndSpectrumAtDifferentSampleRates(_ rate: Double) throws {
     func render(_ inject: earq_band?) throws -> [Float] {
         let dsp = try DSP(rate)
         defer { earq_engine_destroy(dsp.e) }
-        try dsp.publish(chain([]))                       // music path: flat
+        try dsp.publish(chain([]))  // music path: flat
         var p = sweep(EARQ_SIG_SINE, from: 1000, to: 1000)
         if let inject { p.has_inject = true; p.inject = inject }
         try #require(earq_tone_start_sweep(dsp.e, &p, 1) == EARQ_OK)
@@ -360,7 +368,7 @@ func pinkRMSAndSpectrumAtDifferentSampleRates(_ rate: Double) throws {
     let plain = try render(nil)
     let boosted = try render(band(EARQ_BAND_PEAK, 1000, 9, 4))
     let elsewhere = try render(band(EARQ_BAND_PEAK, 4000, 9, 4))
-    #expect(abs(20 * log10(rms(boosted[...]) / rms(plain[...])) - 9) < 0.3)   // fault audible at its fc
-    #expect(abs(20 * log10(rms(elsewhere[...]) / rms(plain[...]))) < 0.3)     // inaudible 2 octaves away
-    #expect(boosted.allSatisfy { abs($0) <= 0.1 })                            // still under the tone ceiling
+    #expect(abs(20 * log10(rms(boosted[...]) / rms(plain[...])) - 9) < 0.3)  // fault audible at its fc
+    #expect(abs(20 * log10(rms(elsewhere[...]) / rms(plain[...]))) < 0.3)  // inaudible 2 octaves away
+    #expect(boosted.allSatisfy { abs($0) <= 0.1 })  // still under the tone ceiling
 }

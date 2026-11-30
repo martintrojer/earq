@@ -2,6 +2,7 @@ import CoreAudio
 import Darwin
 import Foundation
 import Testing
+
 @testable import EarqCore
 
 // Regression tests for the review_daemon_audio findings (one section per finding task).
@@ -18,9 +19,9 @@ struct StaleRouteArmingTests {
     @Test func confirmationForAnotherRouteIsRejected() throws {
         let d = try Daemon()
         try d.call("config", ["key": .string("output.device"), "value": .string("sim-dac")])
-        let shown = try token(d)                       // dialog opened for the DAC…
+        let shown = try token(d)  // dialog opened for the DAC…
         try d.call("config", ["key": .string("output.device"), "value": .string("sim-speakers")])
-        #expect(d.error("debug.arm", shown) == "route_changed")   // …Allow clicked after the switch
+        #expect(d.error("debug.arm", shown) == "route_changed")  // …Allow clicked after the switch
         let t = try d.call("tone.status")
         #expect(t["armed"].bool == false && t["route"].string == "sim-speakers")
         #expect(d.error("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000)]) == "not_armed")
@@ -32,8 +33,8 @@ struct StaleRouteArmingTests {
         let shown = try token(d)
         try d.call("debug.device", ["uid": .string("sim-dac"), "present": .bool(false)])
         try d.call("debug.device", ["uid": .string("sim-dac"), "present": .bool(true)])
-        #expect(try d.call("tone.status")["route"].string == "sim-dac")   // same UID is back…
-        #expect(d.error("debug.arm", shown) == "route_changed")           // …but a new route instance
+        #expect(try d.call("tone.status")["route"].string == "sim-dac")  // same UID is back…
+        #expect(d.error("debug.arm", shown) == "route_changed")  // …but a new route instance
         #expect(try d.call("tone.status")["armed"].bool == false)
         let fresh = try token(d)
         #expect(fresh["generation"] != shown["generation"])
@@ -63,7 +64,7 @@ final class IOFixture {
     }
     deinit {
         earq_io_destroy(io); earq_engine_destroy(engine)
-        allocations.forEach { $0.deallocate() }
+        for a in allocations { a.deallocate() }
     }
     /// A buffer of `capacity` floats, of which only `declared` are covered by mDataByteSize.
     func buffer(_ values: [Float], declared: Int, channels: UInt32) -> AudioBuffer {
@@ -83,9 +84,11 @@ final class IOFixture {
     }
     var stats: earq_io_stats { var s = earq_io_stats(); earq_io_read_stats(io, &s); return s }
     func layout(_ input: [UInt32], _ output: [UInt32]) -> earq_status {
-        input.withUnsafeBufferPointer { i in output.withUnsafeBufferPointer { o in
-            earq_io_set_layout(io, i.baseAddress, UInt32(input.count), o.baseAddress, UInt32(output.count))
-        } }
+        input.withUnsafeBufferPointer { i in
+            output.withUnsafeBufferPointer { o in
+                earq_io_set_layout(io, i.baseAddress, UInt32(input.count), o.baseAddress, UInt32(output.count))
+            }
+        }
     }
 }
 
@@ -103,7 +106,7 @@ struct IOBoundaryTests {
         earq_io_render(f.io, UnsafePointer(f.list([left, rightNull]).unsafePointer), out.unsafeMutablePointer)
         let o = f.floats(out[0], 8)
         #expect(!o.contains(99))
-        #expect(o.allSatisfy { $0 == 0 })              // mismatched input → rendered as silence
+        #expect(o.allSatisfy { $0 == 0 })  // mismatched input → rendered as silence
         #expect(f.stats.invalid_buffer_cycles == 1)
         #expect(f.stats.live_input_cycles == 0 && f.stats.zero_input_cycles == 0)
     }
@@ -171,7 +174,7 @@ struct IOBoundaryTests {
         }
         var reads = 0
         while done.wait(timeout: .now()) == .timedOut {
-            earq_io_set_gate(io, reads % 2 == 0)       // control thread toggles while rendering
+            earq_io_set_gate(io, reads % 2 == 0)  // control thread toggles while rendering
             _ = f.stats
             reads += 1
         }
@@ -195,7 +198,7 @@ struct SystemTapExclusionTests {
         let s = try d.call("debug.selfprocess", ["resolvable": .bool(false)])
         #expect(s["input"]["tap"].string == "error")
         #expect(s["input"]["error"].string?.contains("refusing") == true)
-        #expect(s["io"]["running"].bool == false)         // nothing captured, nothing re-captured
+        #expect(s["io"]["running"].bool == false)  // nothing captured, nothing re-captured
         let ok = try d.call("debug.selfprocess", ["resolvable": .bool(true)])
         #expect(ok["input"]["tap"].string == "attached")
     }
@@ -222,7 +225,7 @@ struct ConcurrentStartTests {
             let dir = URL(fileURLWithPath: String(cString: try #require(mkdtemp(&tmpl))))
             defer { try? FileManager.default.removeItem(at: dir) }
             let ps = try (0..<3).map { _ in try launch(dir) }
-            defer { ps.forEach { if $0.isRunning { $0.terminate(); $0.waitUntilExit() } } }
+            defer { for p in ps where p.isRunning { p.terminate(); p.waitUntilExit() } }
             let client = IPCClient(socketPath: dir.appendingPathComponent("earqd.sock").path, timeout: 2)
             #expect(eventually(10) { ps.filter { !$0.isRunning }.count == 2 && (try? client.call("ping")) != nil })
             let losers = ps.filter { !$0.isRunning }
@@ -259,7 +262,7 @@ struct ConfigRecoveryTests {
         let good = try Data(contentsOf: d.paths.configURL)
         try atomicReplace(d.paths.configURL, Data(#"{"state": 7}"#.utf8))
         #expect(eventually { (try? d.status())?["config_error"].string != nil })
-        try atomicReplace(d.paths.configURL, good)          // exact last-good bytes
+        try atomicReplace(d.paths.configURL, good)  // exact last-good bytes
         #expect(eventually { (try? d.status())?["config_error"].isNull == true })
         #expect(d.error("config", ["key": .string("log.level"), "value": .string("debug")]) == nil)
     }
@@ -271,14 +274,14 @@ struct ConfigRecoveryTests {
         try FileManager.default.removeItem(at: d.paths.configURL)
         #expect(eventually { (try? d.status())?["config_error"].isNull == true })
         try d.call("config", ["key": .string("log.level"), "value": .string("debug")])
-        #expect(try EarqPaths(supportDir: d.dir).loadConfig().log.level == "debug")   // file recreated
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().log.level == "debug")  // file recreated
     }
 
     @Test func inPlaceConfigEditIsApplied() throws {
         let d = try Daemon()
         var c = try EarqPaths(supportDir: d.dir).loadConfig()
         c.switch.crossfadeMs = 33
-        let h = try FileHandle(forWritingTo: d.paths.configURL)   // same inode, no rename
+        let h = try FileHandle(forWritingTo: d.paths.configURL)  // same inode, no rename
         try h.truncate(atOffset: 0)
         try h.write(contentsOf: try JSONEncoder().encode(c))
         try h.close()
@@ -294,12 +297,13 @@ struct WaitContractTests {
         let d = try Daemon()
         try d.setUpPresetA()
         try d.arm()
-        try d.fastSweeps(0.01)                                  // 200 → 3200 Hz = 400 s (> 300 s DSP cap)
+        try d.fastSweeps(0.01)  // 200 → 3200 Hz = 400 s (> 300 s DSP cap)
         let p: [String: JSONValue] = ["from_hz": .number(200), "to_hz": .number(3200), "wait": .bool(true)]
         #expect(d.error("tone.sweep", p) == "invalid_tone")
-        #expect(try d.call("tone.status")["status"].string == "idle")   // nothing started
+        #expect(try d.call("tone.status")["status"].string == "idle")  // nothing started
         // valid 200 s sweep (within 300 s DSP cap and 310 s --wait budget) starts cleanly
-        #expect(try d.call("tone.sweep", ["from_hz": .number(500), "to_hz": .number(2000)])["status"].string == "running")
+        #expect(
+            try d.call("tone.sweep", ["from_hz": .number(500), "to_hz": .number(2000)])["status"].string == "running")
         _ = try d.call("tone.stop")
     }
 
@@ -309,7 +313,8 @@ struct WaitContractTests {
         try d.arm()
         try d.fastSweeps(1)
         let t0 = Date()
-        let r = try d.client.call("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "wait": .bool(true)], timeout: 30)
+        let r = try d.client.call(
+            "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "wait": .bool(true)], timeout: 30)
         #expect(r["status"].string == "completed")
         #expect(Date().timeIntervalSince(t0) >= 0.95)
         #expect(try d.call("tone.status")["status"].string != "running")

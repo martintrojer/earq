@@ -5,7 +5,9 @@ import Foundation
 // earqd: menubar daemon (or `--headless` for tests/smoke runs; `--simulate` swaps Core Audio for a simulator).
 let argv = Array(CommandLine.arguments.dropFirst())
 if argv.contains("--help") || argv.contains("-h") { print(DaemonOptions.usage); exit(0) }
-if argv.contains("--version") { print("earqd \(EarqdDaemon.version) (dsp \(String(cString: earq_dsp_version())))"); exit(0) }
+if argv.contains("--version") {
+    print("earqd \(EarqdDaemon.version) (dsp \(String(cString: earq_dsp_version())))"); exit(0)
+}
 
 let options: DaemonOptions
 do { options = try DaemonOptions.parse(argv) } catch let e as EarqError {
@@ -40,13 +42,15 @@ var signalSources: [DispatchSourceSignal] = []
 for sig in [SIGTERM, SIGINT, SIGHUP] {
     signal(sig, SIG_IGN)
     let s = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-    s.setEventHandler { daemon.shutdown(); exit(0) }
+    s.setEventHandler {
+        daemon.shutdown(); exit(0)
+    }
     s.resume()
     signalSources.append(s)
 }
 
 if options.headless {
-    RunLoop.main.run()   // services the main queue and NSWorkspace sleep/wake notifications
+    RunLoop.main.run()  // services the main queue and NSWorkspace sleep/wake notifications
 } else {
     MainActor.assumeIsolated {
         let app = MenubarApp(daemon: daemon)

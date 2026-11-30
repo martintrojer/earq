@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import EarqCore
 
 @Suite("earqd state machine")
@@ -31,7 +32,7 @@ struct StateMachineTests {
     @Test func idleGatingFollowsRunningOutputAndTones() throws {
         let d = try Daemon()
         try d.setUpPresetA()
-        #expect(try d.status()["io"]["running"].bool == false)       // Music idle: no IOProc, Mac may sleep
+        #expect(try d.status()["io"]["running"].bool == false)  // Music idle: no IOProc, Mac may sleep
         try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true)])
         #expect(try d.status()["io"]["running"].bool == true)
         #expect(try d.status()["input"]["running_output"].bool == true)
@@ -75,13 +76,13 @@ struct StateMachineTests {
         try d.call("debug.device", ["uid": .string("sim-dac"), "present": .bool(false)])
         var s = try d.status()
         #expect(s["effective_state"].string == "detached")
-        #expect(s["input"]["tap"].string == "detached")         // tap released so Music is not silenced
+        #expect(s["input"]["tap"].string == "detached")  // tap released so Music is not silenced
         #expect(s["io"]["running"].bool == false)
         #expect(s["tone"]["run"]["outcome"].string == "aborted: route_change")
         try d.call("debug.device", ["uid": .string("sim-dac"), "present": .bool(true)])
         s = try d.status()
-        #expect(s["effective_state"].string == "a")              // reattached
-        #expect(s["tone"]["status"].string == "armed_required")   // never resumed, must re-arm
+        #expect(s["effective_state"].string == "a")  // reattached
+        #expect(s["tone"]["status"].string == "armed_required")  // never resumed, must re-arm
         #expect(s["tone"]["run"]["outcome"].string == "aborted: route_change")
     }
 
@@ -95,7 +96,7 @@ struct StateMachineTests {
         #expect(s["sleeping"].bool == true && s["effective_state"].string == "detached")
         #expect(s["tone"]["run"]["outcome"].string == "aborted: sleep")
         #expect(s["tone"]["hold_silence"].bool == false)
-        #expect(s["output"]["aggregate"].string == "absent")      // torn down for sleep
+        #expect(s["output"]["aggregate"].string == "absent")  // torn down for sleep
         s = try d.call("debug.wake")
         #expect(s["effective_state"].string == "a" && s["output"]["aggregate"].string == "ready")
         #expect(s["tone"]["armed"].bool == false && s["tone"]["status"].string == "armed_required")
@@ -139,10 +140,12 @@ struct StateMachineTests {
         #expect(s["io"]["sample_rate"].number == 96000)
         #expect(try #require(s["io"]["format_generation"].number) > gen)
         #expect(s["tone"]["run"]["outcome"].string == "aborted: format_change")
-        #expect(s["slots"]["a"]["loaded"].bool == true)           // chain rebuilt at the new rate
+        #expect(s["slots"]["a"]["loaded"].bool == true)  // chain rebuilt at the new rate
         #expect(s["effective_state"].string == "a")
         // band near the old Nyquist is now playable
-        #expect(try d.call("tone.sweep", ["from_hz": .number(20000), "to_hz": .number(30000)])["status"].string == "running")
+        #expect(
+            try d.call("tone.sweep", ["from_hz": .number(20000), "to_hz": .number(30000)])["status"].string == "running"
+        )
     }
 
     @Test func restartForgetsArming() throws {

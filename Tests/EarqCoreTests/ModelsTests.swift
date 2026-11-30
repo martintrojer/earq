@@ -1,5 +1,6 @@
-import Testing
 import Foundation
+import Testing
+
 @testable import EarqCore
 
 @Test func configDefaults() throws {
@@ -15,8 +16,9 @@ import Foundation
 }
 
 @Test func profileRoundTripSnakeCase() throws {
-    let p = Profile(name: "t", preampDb: -3, tilt: Tilt(db: 1, excludeMid: true),
-                    bands: [Band(id: "b1", type: .lowshelf, fcHz: 105, gainDb: 5.5, q: 0.7)])
+    let p = Profile(
+        name: "t", preampDb: -3, tilt: Tilt(db: 1, excludeMid: true),
+        bands: [Band(id: "b1", type: .lowshelf, fcHz: 105, gainDb: 5.5, q: 0.7)])
     let data = try JSONEncoder().encode(p)
     let s = String(decoding: data, as: UTF8.self)
     #expect(s.contains("preamp_db") && s.contains("fc_hz") && s.contains("exclude_mid"))
@@ -41,7 +43,10 @@ import Foundation
 }
 
 @Test func partialNestedConfigUsesDefaults() throws {
-    let c = try JSONDecoder().decode(Config.self, from: Data(#"{"sweep":{"level_dbfs":-50},"autoeq":{"form_factor":"over-ear"},"switch":{},"slots":{"a":"arya"}}"#.utf8))
+    let c = try JSONDecoder().decode(
+        Config.self,
+        from: Data(
+            #"{"sweep":{"level_dbfs":-50},"autoeq":{"form_factor":"over-ear"},"switch":{},"slots":{"a":"arya"}}"#.utf8))
     #expect(c.sweep.levelDbfs == -50)
     #expect(c.sweep.signal == "pink-third")
     #expect(c.sweep.octavesPerSecond == 0.12)

@@ -1,6 +1,7 @@
 import Foundation
+
 #if canImport(Darwin)
-import Darwin
+    import Darwin
 #endif
 
 /// Newline-delimited JSON over the earqd Unix socket: one `IPCRequest` line, one `IPCResponse` line.
@@ -30,7 +31,9 @@ public struct IPCClient {
             p[bytes.count] = 0
         }
         let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
         }
         guard rc == 0 else { throw notRunning() }
 
@@ -57,12 +60,15 @@ public struct IPCClient {
         }
         if let nl = data.firstIndex(of: 0x0A) { data = data.prefix(upTo: nl) }
         guard !data.isEmpty else { throw EarqError("ipc_error", "empty response from earqd") }
-        do { return try JSONDecoder().decode(IPCResponse.self, from: data) }
-        catch { throw EarqError("ipc_error", "malformed response from earqd: \(error)") }
+        do { return try JSONDecoder().decode(IPCResponse.self, from: data) } catch {
+            throw EarqError("ipc_error", "malformed response from earqd: \(error)")
+        }
     }
 
     /// Sends and unwraps: daemon-side errors become `EarqError(code, message)`.
-    public func call(_ method: String, _ params: [String: JSONValue] = [:], timeout: TimeInterval? = nil) throws -> JSONValue {
+    public func call(_ method: String, _ params: [String: JSONValue] = [:], timeout: TimeInterval? = nil) throws
+        -> JSONValue
+    {
         let r = try send(IPCRequest(method: method, params: params), timeout: timeout)
         if r.ok { return r.result ?? .null }
         throw EarqError(r.error?.code ?? "daemon_error", r.error?.message ?? "unknown daemon error")
