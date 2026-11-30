@@ -377,3 +377,26 @@ struct IOFailureTests {
         #expect(after["io"]["error"].isNull && after["effective_state"].string == "a")
     }
 }
+
+@Suite("config headphone")
+struct ConfigHeadphoneTests {
+    @Test func configHeadphoneSwitchesSlotsLikeTheHeadphoneCommand() throws {
+        let d = try Daemon()
+        try d.profile("arya/main")
+        try d.profile("arya/warm")
+        try d.profile("hd600/main")
+        try d.call("headphone", ["name": .string("arya")])
+        try d.call("slots", ["a": .string("main"), "b": .string("warm")])
+        let r = try d.call("config", ["key": .string("headphone"), "value": .string("hd600")])
+        #expect(r["value"].string == "hd600" && r["saved"].bool == true)
+        var c = try EarqPaths(supportDir: d.dir).loadConfig()
+        #expect(c.slots.a == "hd600/main" && c.slots.b == nil)
+        #expect(c.headphones["arya"]?.a == "arya/main" && c.headphones["arya"]?.b == "arya/warm")
+        try d.call("config", ["key": .string("headphone"), "value": .string("arya")])
+        c = try EarqPaths(supportDir: d.dir).loadConfig()
+        #expect(c.slots.a == "arya/main" && c.slots.b == "arya/warm")
+        try d.call("config", ["key": .string("headphone"), "value": .null])
+        #expect(try EarqPaths(supportDir: d.dir).loadConfig().headphone == nil)
+        #expect(d.error("config", ["key": .string("headphone"), "value": .string("../x")]) == "invalid_name")
+    }
+}

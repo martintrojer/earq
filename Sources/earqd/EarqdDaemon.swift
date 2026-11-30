@@ -1644,6 +1644,11 @@ final class EarqdDaemon: AudioBackendDelegate {
             if method == "config.set" { throw EarqError("usage", "config.set requires a value") }
             return .object(["key": .string(key), "value": configValue(key)])
         }
+        if key == "headphone" {
+            // Same per-headphone slot save/restore as `earq headphone`.
+            _ = try headphoneCmd(["name": Self.coerce(value, like: .string(""))])
+            return .object(["key": .string(key), "value": configValue(key), "saved": .bool(true)])
+        }
         let new = try setting(key, to: value)
         if key == "state" {
             if new.state == .a && new.slots.a == nil || new.state == .b && new.slots.b == nil {
