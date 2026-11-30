@@ -1075,7 +1075,8 @@ final class EarqdDaemon: AudioBackendDelegate {
     /// fits `--wait`: its deadline (duration + 5 s) is inside the CLI's 330 s socket timeout.
     static let maxRunSeconds = 300.0
 
-    private func startSweep(_ p: [String: JSONValue]) throws -> JSONValue {
+    /// `dryRun` runs every check without starting (or replacing) a run.
+    private func startSweep(_ p: [String: JSONValue], dryRun: Bool = false) throws -> JSONValue {
         try requireArmed()
         guard let from = num(p["from_hz"]), let to = num(p["to_hz"]), from.isFinite, to.isFinite, from > 0, to > 0
         else {
@@ -1129,6 +1130,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "invalid_tone",
                 "\(signal.rawValue) band edge above \(fmt(max(from, to))) Hz reaches Nyquist at \(fmt(engineRate)) Hz")
         }
+        if dryRun { return .null }
         var sp = earq_sweep_params(
             signal: signal.dsp, channel: channel.dsp ?? EARQ_CH_BOTH, from_hz: from, to_hz: to, octaves_per_second: ops,
             level_dbfs: lvl, hold_silence: hold, base: base, pulsed: pulse,
@@ -1191,7 +1193,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         return Self.cBand(type, channel, fc: fc, gain: gain, q: q, enabled: bool(o["enabled"]) ?? true)
     }
 
-    private func startAudition(_ p: [String: JSONValue]) throws -> JSONValue {
+    private func startAudition(_ p: [String: JSONValue], dryRun: Bool = false) throws -> JSONValue {
         try requireArmed()
         let at = num(p["at_hz"])
         if let at { guard at.isFinite, at > 0 else { throw EarqError("usage", "at_hz must be positive") } }
@@ -1223,6 +1225,8 @@ final class EarqdDaemon: AudioBackendDelegate {
             throw EarqError("usage", "burst_seconds must be 0.5…6")
         }
         let dur = segs * (burst > 0 ? burst : alt ? 1.5 : 2.5) + (segs - 1) * (alt ? 0.3 : 0.4)
+        let base = try toneBase(p)
+        if dryRun { return .null }
         var ap = earq_audition_params()
         ap.at_hz = center
         if let a { ap.has_band_a = true; ap.band_a = a }
@@ -1232,7 +1236,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         ap.pulsed = bool(p["pulse"]) ?? config.sweep.pulse
         ap.burst_seconds = burst
         ap.width_octaves = width; ap.level_dbfs = lvl; ap.hold_silence = hold
-        ap.base = try toneBase(p)
+        ap.base = base
         let (id, runId) = try newRunID()
         let st = earq_tone_start_audition(engine, &ap, id)
         guard st == EARQ_OK else {
@@ -1504,6 +1508,11 @@ final class EarqdDaemon: AudioBackendDelegate {
             let waiting =
                 (req.method == "tone.sweep" || req.method == "tone.audition") && bool(req.params["wait"]) == true
             if waiting {
+                // A usage error is reported as such even when another --wait holds the slot.
+                try queue.sync {
+                    _ = try req.method == "tone.sweep"
+                        ? startSweep(req.params, dryRun: true) : startAudition(req.params, dryRun: true)
+                }
                 guard ctx.admitWait() else {
                     throw EarqError("ipc_busy", "another tone --wait is already in progress")
                 }

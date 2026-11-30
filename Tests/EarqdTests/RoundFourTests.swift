@@ -160,4 +160,23 @@ struct IPCAdmissionTests {
         let r = try JSONDecoder().decode(IPCResponse.self, from: data.prefix { $0 != 0x0A })
         #expect(r.ok && r.result?["status"].string == "completed")
     }
+
+    @Test func usageErrorsAreReportedBeforeWaitAdmission() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let w = BackgroundWait(d, "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "octaves_per_second": .number(0.01)])
+        #expect(running(d))
+        let id = try d.call("tone.status")["run_id"]
+        #expect(d.cli(["tone", "audition", "--at", "1000", "--burst", "0.1", "--wait"], exit: 2)["error"].string == "usage")
+        #expect(
+            d.error("tone.sweep", ["from_hz": .number(-1), "to_hz": .number(2000), "wait": .bool(true)]) == "usage")
+        // a valid second wait is still refused, and nothing replaced the first run
+        #expect(
+            d.error("tone.audition", ["at_hz": .number(1000), "burst_seconds": .number(0.5), "wait": .bool(true)])
+                == "ipc_busy")
+        #expect(try d.call("tone.status")["run_id"] == id)
+        try d.call("tone.stop")
+        #expect(try w.result()["status"].string == "stopped")
+    }
 }
