@@ -142,6 +142,10 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
             _ = try Args(Array(rest), opts: s.optionNames, flags: s.flagNames, maxPos: s.maxPositional)
             return Commands.json(s)
         }
+        for count in stride(from: words.count, through: 1, by: -1) {
+            let path = Array(words.prefix(count))
+            if Commands.all.contains(where: { $0.path.starts(with: path) }) { return try Commands.help(path) }
+        }
         return try Commands.help(Array(words.prefix(1)))
     }
     if cmd == "help" { return try Commands.help(try Commands.args(["help"], Array(argv.dropFirst())).pos) }
@@ -608,8 +612,11 @@ private func huntPlacement(_ p: Profile, _ a: Args, signal: Signal, q: Double, o
     return (w, place)
 }
 
-private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
+private func trainCmd(
+    _ argv: [String], _ env: CLIEnv, _ client: IPCClient, tournamentProfile: Profile? = nil
+) throws -> JSONValue {
     guard let sub = argv.first else { throw EarqError("usage", "train needs a subcommand; run `earq help train`") }
+    if sub == "tournament" { return try tournamentCmd(Array(argv.dropFirst()), env, client) }
     let a = try Commands.args(["train", sub], Array(argv.dropFirst()))
     let (st, cfg) = try store(env)
     let listener = ListenerStore(url: env.paths.listenerURL)
@@ -692,7 +699,13 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
                     + "earq train answer \(runId) peak|dip once the round has ended (do not reveal the answer first)"),
         ])
     case "trial":
-        let p = try trainingProfile(a, st, cfg)
+        if let token = a.opts["tournament-round"] {
+            guard a.opts.count == 1, a.pos.isEmpty, a.flags == ["wait"] else {
+                throw EarqError("usage", "--tournament-round must be used with --wait and no other arguments")
+            }
+            return try tournamentRound(token, env, client)
+        }
+        let p = try tournamentProfile ?? trainingProfile(a, st, cfg)
         let kind = try a.pick("kind", FaultKind.allCases) ?? .peak
         let (ops, mag, q) = try huntSettings(a, cfg)
         // Grading needs a stop frequency, so never fall back to broadband pink.
@@ -750,6 +763,129 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
     case "result":
         return reveal(try findTrial(env, a.pos[0]))
     default: throw EarqError("usage", "unknown train subcommand \(sub)")
+    }
+}
+
+private func tournamentCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
+    guard let sub = argv.first else {
+        throw EarqError("usage", "train tournament needs a subcommand; run `earq help train tournament`")
+    }
+    let a = try Commands.args(["train", "tournament", sub], Array(argv.dropFirst()))
+    let tournament = TournamentStore(dir: env.paths.supportDir)
+    switch sub {
+    case "start":
+        let (st, cfg) = try store(env)
+        let p = try trainingProfile(a, st, cfg)
+        let names = (a.opts["signals"] ?? "").components(separatedBy: ",").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        let signals = names.compactMap(Signal.init(rawValue:)).filter(\.hasFrequency)
+        guard signals.count == names.count, Set(signals).count == signals.count else {
+            throw EarqError(
+                "usage",
+                "--signals needs a comma-separated list of distinct signals: "
+                    + Signal.auditionCases.map(\.rawValue).joined(separator: ","))
+        }
+        let trials = try a.int("trials", range: 2...64) ?? 4
+        let (speed, gain, q) = try huntSettings(a, cfg)
+        for signal in signals {
+            let (_, place) = try huntPlacement(p, a, signal: signal, q: q, ops: speed)
+            guard log2(place.toHz / place.fromHz) / speed <= 300 else {
+                throw EarqError("usage", "\(signal.rawValue) sweep would exceed 300 seconds; raise --speed")
+            }
+        }
+        return try tournament.locked {
+            guard try tournament.load()?.next == nil else {
+                throw EarqError("tournament_in_progress", "finish or abort the existing plan before starting a new one")
+            }
+            var rng = SystemRandomNumberGenerator()
+            let plan = TournamentPlan(
+                id: UUID().uuidString, profile: p.name, profileRev: p.rev,
+                signals: signals, gain: gain, q: q,
+                speed: speed, rounds: TournamentPlan.schedule(signals: signals, trials: trials, rng: &rng))
+            try tournament.save(plan)
+            return .object(plan.progress)
+        }
+    case "next":
+        let plan = try tournament.requirePlan()
+        var report = plan.progress
+        report["command"] =
+            plan.next.map { .string("earq train trial --tournament-round \(plan.token($0)) --wait") }
+            ?? .null
+        return .object(report)
+    case "status", "result":
+        func report() throws -> JSONValue {
+            let plan = try tournament.requirePlan()
+            let history = try ListenerStore(url: env.paths.listenerURL).load()
+            let scores = plan.scores(history)
+            let scored = scores.reduce(0) { $0 + $1.trials }
+            var report = plan.progress
+            report["signals"] = jsonValue(scores)
+            report["scored"] = .number(Double(scored))
+            if sub == "result" {
+                let signal = TournamentPlan.recommend(scores)
+                report["recommended_signal"] = signal.map { .string($0.rawValue) } ?? .null
+                var applied: [String: JSONValue] = [:]
+                if a.flags.contains("apply") {
+                    guard plan.next == nil, scored == plan.rounds.count, let signal else {
+                        throw EarqError(
+                            "tournament_incomplete",
+                            "finish all rounds, answer every stopped round, and keep their listener history before applying"
+                        )
+                    }
+                    let value = JSONValue.string(signal.rawValue)
+                    _ = try client.call("config", ["key": .string("sweep.signal"), "value": value])
+                    applied["sweep.signal"] = value
+                }
+                report["applied"] = .object(applied)
+            }
+            return .object(report)
+        }
+        return try a.flags.contains("apply") ? tournament.locked(report) : report()
+    case "abort":
+        return try tournament.locked { .object(["aborted": .bool(try tournament.abort())]) }
+    default: throw EarqError("usage", "unknown tournament subcommand \(sub)")
+    }
+}
+
+private func tournamentRound(_ token: String, _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
+    let tournament = TournamentStore(dir: env.paths.supportDir)
+    return try tournament.locked {
+        var plan = try tournament.requirePlan()
+        guard let index = plan.next, token == plan.token(index) else {
+            throw EarqError("stale_tournament_round", "get the current command with earq train tournament next")
+        }
+        let (st, _) = try store(env)
+        var profile = try st.load(plan.profile)
+        guard profile.rev == plan.profileRev else {
+            throw EarqError("rev_mismatch", "the profile changed during the tournament; abort and start a new plan")
+        }
+        profile.name = plan.profile
+        let round = plan.rounds[index]
+        let result = try trainCmd(
+            [
+                "trial", "--wait", "--kind", round.kind.rawValue,
+                "--signal", round.signal.rawValue, "--gain", String(plan.gain),
+                "--q", String(plan.q), "--speed", String(plan.speed),
+            ], env, client, tournamentProfile: profile)
+        guard case .object(var report) = result, case .string(let runId)? = report["run_id"] else {
+            throw EarqError("internal", "tournament trial returned no run_id")
+        }
+        if report["status"] == .string("completed") || report["status"] == .string("stopped") {
+            _ = try findTrial(env, runId)
+            plan.rounds[index].runId = runId
+            try tournament.save(plan)
+        }
+        // Normal train answer/result can reveal this round after the user has responded.
+        for key in ["kind", "gain_db", "q"] { report.removeValue(forKey: key) }
+        if report["status"] == .string("stopped") {
+            report["note"] = .string(
+                "blind round: record the user's answer with earq train answer \(runId) peak|dip|none")
+        } else if report["status"] == .string("completed") {
+            report["note"] = .string("blind round finished without a stop; no answer is needed")
+        }
+        report["plan_id"] = .string(plan.id)
+        return .object(report)
     }
 }
 
