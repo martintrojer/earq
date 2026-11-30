@@ -801,7 +801,9 @@ private func trial(
     ops: Double = 0.12, reaction: Double = 700, answer: String? = nil, id: Int = 0
 ) -> Trial {
     let fc = 1500.0
-    let stop = hit ? fc * pow(2, ops * reaction / 1000) : nil
+    // stop `reaction` ms after the fault becomes audible (its onset), as the grader measures it
+    let onset = fc / pow(2, Trial.spreadOctaves(signal: signal, q: 4))
+    let stop = hit ? onset * pow(2, ops * reaction / 1000) : nil
     return Trial(
         runId: "run-\(id)", date: "2026-11-30T00:00:00Z", headphone: "h", profile: "h/main", signal: signal,
         pulse: pulse, ops: ops, kind: kind, gainDb: gain, q: 4, fcHz: kind == "none" ? nil : fc,
@@ -809,17 +811,33 @@ private func trial(
         reactionMs: kind == "none" || !hit ? nil : reaction, answer: answer)
 }
 
-@Test func trialGradingUsesTheFaultPositionAndReactionWindow() {
-    // stop 0.6 s after passing 1500 Hz at 0.12 oct/s
-    let g = Trial.grade(kind: "peak", fcHz: 1500, fromHz: 1000, ops: 0.12, stopHz: 1500 * pow(2, 0.072))
-    #expect(g.detected && abs(g.reactionMs! - 600) < 1e-6)
-    // before the fault
-    #expect(Trial.grade(kind: "peak", fcHz: 1500, fromHz: 1000, ops: 0.12, stopHz: 1400).reactionMs == nil)
-    #expect(
-        Trial.grade(kind: "peak", fcHz: 1500, fromHz: 1000, ops: 0.12, stopHz: 1500 * pow(2, 0.12 * 5)).reactionMs
-            == nil)  // too late
-    #expect(Trial.grade(kind: "peak", fcHz: 1500, fromHz: 1000, ops: 0.12, stopHz: nil).detected == false)
-    #expect(Trial.grade(kind: "none", fcHz: nil, fromHz: 1000, ops: 0.12, stopHz: 1700) == (true, nil))
+@Test func trialGradingUsesTheAudibleOnsetAndReactionWindow() {
+    func g(_ fc: Double, _ stop: Double?, signal: String = "sine", q: Double = 4, from: Double = 1000) -> String {
+        Trial.grade(kind: "peak", fcHz: fc, fromHz: from, ops: 0.12, stopHz: stop, signal: signal, q: q).outcome
+    }
+    // narrow fault in a sine: audible ~0.09 oct before fc; stop 0.6 s after fc -> reaction 0.6 + 0.75 s
+    let spread = Trial.spreadOctaves(signal: "sine", q: 4)
+    #expect(abs(spread - 0.09) < 0.01)
+    let h = Trial.grade(kind: "peak", fcHz: 1500, fromHz: 1000, ops: 0.12, stopHz: 1500 * pow(2, 0.072))
+    #expect(h.outcome == "hit" && abs(h.reactionMs! - (600 + spread / 0.12 * 1000)) < 1e-6)
+    #expect(g(1500, 1400) == "too_early")  // before the audible onset
+    #expect(g(1500, 1500 * pow(2, 0.12 * 5)) == "too_late")
+    #expect(g(1500, nil) == "miss")
+    #expect(g(1500, 1010) == "too_early")  // first 1.5 s: reacting to the start
+    #expect(Trial.grade(kind: "none", fcHz: nil, fromHz: 1000, ops: 0.12, stopHz: 1700).outcome == "false_alarm")
+    #expect(Trial.grade(kind: "none", fcHz: nil, fromHz: 1000, ops: 0.12, stopHz: nil).outcome == "correct_rejection")
+
+    // Dogfood session 2 (window from 831 Hz, wide Q 2 faults in pink-oct): stops shortly before fc were real detections.
+    #expect(g(1143, 1083, signal: "pink-oct", q: 2, from: 831) == "hit")  // run-20
+    #expect(g(1378, 1268, signal: "pink-oct", q: 2, from: 831) == "hit")  // run-21
+    #expect(g(1225, 1143, signal: "pink-oct", q: 2, from: 831) == "hit")  // run-19
+    #expect(g(1225, 923, signal: "pink-oct", q: 2, from: 831) == "too_early")  // run-18: 1.3 s into the sweep
+    // the same 0.08-octave-early stop with a narrow fault in a sine is still too early
+    #expect(g(1143, 1083, signal: "sine", q: 8, from: 831) == "too_early")
+    // wide/broad trials grade generously but do not feed reaction time
+    var t = trial("peak", gain: 12, hit: true, signal: "pink-oct")
+    t.q = 2
+    #expect(!t.isPrecise && trial("peak", gain: 9, hit: true).isPrecise)
 }
 
 @Test func listenerSummaryLearnsReactionThresholdsAndBestStimulus() {
@@ -834,7 +852,7 @@ private func trial(
     }
     add(trial("none", gain: 0, hit: false)); add(trial("none", gain: 0, hit: true))
     let s = ListenerStats.summarize(p)
-    #expect(s.reactionMs == 800)  // median of 600,600,800,800,900,900
+    #expect(abs((s.reactionMs ?? 0) - 800) < 1e-6)  // median of 600,600,800,800,900,900
     #expect(s.thresholdDb["peak"] == 6 && s.thresholdDb["dip"] == 9)
     #expect(s.falseAlarmRate == 0.5 && s.catchTrials == 2)
     #expect(s.identification == 1)
@@ -850,20 +868,44 @@ private func trial(
     }
 }
 
-@Test func staircaseStartsBigStepsDownAfterTwoHitsUpAfterAMiss() {
-    let stim: [(signal: String, pulse: Bool)] = [("pink-third", false), ("warble", false)]
-    var p = ListenerProfile()
-    #expect(ListenerStats.next(p, stimuli: stim, ops: 0.12) == ("peak", 9, 4, "pink-third", false))
-    p.trials = [trial("peak", gain: 9, hit: true, id: 1), trial("peak", gain: 9, hit: true, id: 2)]
-    #expect(ListenerStats.next(p, stimuli: stim, ops: 0.12).gainDb == 6)
-    p.trials.append(trial("peak", gain: 6, hit: false, id: 3))
-    let n = ListenerStats.next(p, stimuli: stim, ops: 0.12)
-    // peaks have a threshold (9 dB heard 2/2), so odd trials interleave dips; pink-third has 3 trials: rotate stimulus
-    #expect(n.kind == "dip" && n.gainDb == -9 && n.signal == "warble")
-    var q = p; q.trials.removeLast(); q.trials.append(trial("peak", gain: 9, hit: true, id: 5))
-    q.trials.insert(trial("dip", gain: -9, hit: true, id: 6), at: 0)
-    #expect(ListenerStats.next(q, stimuli: stim, ops: 0.12).kind == "none")  // 4 trials so far -> 5th is a catch
+private func quiz(_ kind: String, gain: Double, correct: Bool, id: Int) -> Trial {
+    Trial(
+        runId: "quiz-\(id)", date: "2026-11-30T00:00:00Z", headphone: "h", profile: "h/main", signal: "pink-oct",
+        pulse: false, ops: 0, kind: kind, gainDb: kind == "dip" ? -gain : gain, q: 2, fcHz: 1260, fromHz: 1260,
+        toHz: 1260, detected: false, stopHz: nil, reactionMs: nil,
+        answer: correct ? kind : (kind == "peak" ? "dip" : "peak"), mode: "quiz")
+}
 
+@Test func trainingStartsWithAQuizLadderThenBlindSweeps() {
+    let stim: [(signal: String, pulse: Bool)] = [("pink-oct", false), ("pink-third", false)]
+    var p = ListenerProfile()
+    // a novice starts with an obvious, wide, steady forced-choice round
+    let first = ListenerStats.next(p, stimuli: stim, ops: 0.12)
+    #expect(first.mode == "quiz" && abs(first.gainDb) == 12 && first.q == 2 && first.signal == "pink-oct")
+    // two right at 12 dB -> 8 dB for that kind; a wrong answer goes back up a rung
+    p.trials = [quiz("peak", gain: 12, correct: true, id: 1), quiz("peak", gain: 12, correct: true, id: 2)]
+    #expect(ListenerStats.rung(p.trials, success: \.correct) == 8)
+    p.trials.append(quiz("peak", gain: 8, correct: false, id: 3))
+    #expect(ListenerStats.rung(p.trials, success: \.correct) == 12)
+    // kinds look random, not alternating
+    let kinds = (0..<8).map { ListenerStats.kind(for: $0) }
+    #expect(Set(kinds).count == 2 && kinds != ["peak", "dip", "peak", "dip", "peak", "dip", "peak", "dip"])
+    // unanswered quiz rounds do not count
+    p.trials.append(
+        Trial(
+            runId: "quiz-x", date: "", headphone: nil, profile: nil, signal: "pink-oct", pulse: false, ops: 0,
+            kind: "dip", gainDb: -12, q: 2, fcHz: 1260, fromHz: 1260, toHz: 1260, detected: false, stopHz: nil,
+            reactionMs: nil, mode: "quiz"))
+    #expect(ListenerStats.summarize(p).quizTrials == 3)
+
+    // once both kinds are named at 8 dB or below, training moves on to blind sweeps
+    p.trials = [8.0, 8.0, 5.0].flatMap { g in ["peak", "dip"].map { quiz($0, gain: g, correct: true, id: Int(g)) } }
+    let s = ListenerStats.summarize(p)
+    #expect(s.quizThresholdDb["peak"] == 8 && s.quizThresholdDb["dip"] == 8)
+    let hunt = ListenerStats.next(p, stimuli: stim, ops: 0.12)
+    #expect(hunt.mode == "hunt" && hunt.kind == "peak" && hunt.gainDb == 12 && hunt.q == 2 && hunt.signal == "pink-oct")
+    // quiz rounds never count as hunt trials
+    #expect(s.trials == 0 && s.levels.isEmpty)
 }
 
 @Test func trainingWindowsAvoidMeasuredFaultsAndEarGain() throws {
@@ -909,4 +951,30 @@ private func trial(
     #expect(try store.load().trials.isEmpty)
     let r = cli(["train", "result", "run-7"], dir)
     #expect(r.exit == 1 && r.obj["error"] as? String == "trial_not_found")
+}
+
+@Test func profilesRepoIgnoresTheLockFile() throws {
+    let st = ProfileStore(dir: tmpDir())
+    _ = try st.apply(name: "h/main", json: Data(#"{"bands":[]}"#.utf8))
+    let ignore = try String(contentsOf: st.dir.appendingPathComponent(".gitignore"), encoding: .utf8)
+    #expect(ignore.contains(".lock"))
+}
+
+@Test func oldDefaultStopChordMigratesToTheCurrentDefault() throws {
+    let c = try JSONDecoder().decode(Config.self, from: Data(#"{"sweep":{"stop_hotkey":"ctrl+opt+cmd+x"}}"#.utf8))
+    #expect(c.sweep.stopHotkey == Config.Sweep().stopHotkey)
+    let custom = try JSONDecoder().decode(Config.self, from: Data(#"{"sweep":{"stop_hotkey":"cmd+;"}}"#.utf8))
+    #expect(custom.sweep.stopHotkey == "cmd+;")
+    #expect(hotkeyDisplay("cmd+'") == "⌘'" && hotkeyDisplay("ctrl+opt+space") == "⌃⌥Space")
+}
+
+@Test func oldHistoryIsRegradedByCurrentRules() {
+    // session 2 run-20 as recorded under the old rules: stopped 0.08 oct before fc, so no reaction time
+    let old = Trial(
+        runId: "run-20", date: "", headphone: "h", profile: "h/main", signal: "pink-oct", pulse: false, ops: 0.12,
+        kind: "dip", gainDb: -12, q: 2, fcHz: 1143, fromHz: 831, toHz: 1909, detected: true, stopHz: 1083,
+        reactionMs: nil, answer: "dip")
+    #expect(!old.hit && old.regraded().hit && old.regraded().outcome == "hit")
+    let s = ListenerStats.summarize(ListenerProfile(trials: [old]))
+    #expect(s.levels["dip"]?.first?.hits == 1)
 }

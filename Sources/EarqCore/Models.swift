@@ -210,6 +210,8 @@ public struct Config: Codable, Equatable, Sendable {
                 ? try c.decode(Double.self, forKey: .auditionWidthOctaves) : d.auditionWidthOctaves
             levelDbfs = c.contains(.levelDbfs) ? try c.decode(Double.self, forKey: .levelDbfs) : d.levelDbfs
             stopHotkey = c.contains(.stopHotkey) ? try c.decode(String.self, forKey: .stopHotkey) : d.stopHotkey
+            // 0.2.0 wrote its default chord into every config; treat it as "use the current default".
+            if stopHotkey == "ctrl+opt+cmd+x" { stopHotkey = d.stopHotkey }
             pulse = c.contains(.pulse) ? try c.decode(Bool.self, forKey: .pulse) : d.pulse
         }
     }

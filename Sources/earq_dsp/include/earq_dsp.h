@@ -161,7 +161,8 @@ typedef struct {
     double level_dbfs;    /* clamped to the compiled post-DSP ceiling */
     bool hold_silence;
     earq_tone_base base;
-    bool pulsed; /* 2 Hz on/off gating with soft ramps */
+    bool pulsed;          /* 2 Hz on/off gating with soft ramps */
+    double burst_seconds; /* each half: 0 = default (2.5 s; 1.5 s for alt-lr), else 0.5..6 */
 } earq_audition_params;
 
 earq_status earq_tone_start_audition(earq_engine *engine, const earq_audition_params *p, uint64_t run_id);

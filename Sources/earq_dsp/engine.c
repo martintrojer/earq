@@ -473,7 +473,8 @@ earq_status earq_tone_start_audition(earq_engine *e, const earq_audition_params 
     if (!e || !p || !valid_base(p->base) || p->signal < EARQ_SIG_SINE || p->signal > EARQ_SIG_PINK_SIXTH ||
         p->signal == EARQ_SIG_PINK || p->channel < EARQ_AUD_CH_BOTH || p->channel > EARQ_AUD_CH_ALT_LR ||
         p->order < EARQ_ORDER_AB || p->order > EARQ_ORDER_ABAB || !(p->width_octaves >= 0 && p->width_octaves <= 64) ||
-        (p->has_band_b && !p->has_band_a))
+        (p->has_band_b && !p->has_band_a) ||
+        !(p->burst_seconds == 0 || (p->burst_seconds >= 0.5 && p->burst_seconds <= 6)))
         return EARQ_ERR_INVALID;
     bool alt = p->channel == EARQ_AUD_CH_ALT_LR;
     double center = p->at_hz == 0 && p->has_band_a ? p->band_a.fc_hz : p->at_hz;
@@ -481,7 +482,9 @@ earq_status earq_tone_start_audition(earq_engine *e, const earq_audition_params 
     tone_program t = {.from_hz = center / ratio,
                       .to_hz = center * ratio,
                       .run_id = id,
-                      .burst = (uint32_t)round(e->sr * (alt ? 1.5 : 2.5)),
+                      .burst = (uint32_t)round(e->sr * (p->burst_seconds > 0 ? p->burst_seconds
+                                                        : alt                ? 1.5
+                                                                             : 2.5)),
                       .gap = (uint32_t)round(e->sr * (alt ? 0.3 : 0.4)),
                       .signal = p->signal,
                       .hold_silence = p->hold_silence};

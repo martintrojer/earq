@@ -63,7 +63,7 @@ The agent drives the CLI while you listen and answer short questions:
 
 ### EQ school (optional)
 
-Before the first real scan, the agent can offer a few minutes of training. It hides artificial peaks and dips of known size in short sweeps through a smooth region of your headphone's measurement; you press **⌘'** when you hear one, and the agent tells you afterwards what was there. Some sweeps have nothing hidden, to check for guessing.
+Before the first real scan, the agent can offer a few minutes of training. It starts with obvious examples and a quiz: you hear a normal burst of sound, then the same sound changed, and say whether the change was a peak (brighter) or a dip (duller). Once you can tell them apart, it hides peaks and dips of known size in short sweeps through a smooth region of your headphone's measurement; you press **⌘'** when you hear one, and the agent tells you afterwards what was there. Some sweeps have nothing hidden, to check for guessing. The agent always explains first and waits for you to say "go" before playing anything.
 
 Everything is stored in your **listener profile** (`~/Library/Application Support/earq/listener.json`): your reaction time, the smallest peaks and dips you reliably hear, and which test sound and speed work best for you. It carries over to every headphone and future session, and the agent uses it to tune the real scans (for example your own reaction delay instead of a guess, and your easiest signal). Ask the agent "what have you learned about my hearing?" to see it, or "reset my listener profile" to start over.
 

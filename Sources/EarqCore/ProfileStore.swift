@@ -231,6 +231,11 @@ public struct ProfileStore {
     /// Serialises check-then-write across processes/threads with an flock on `<dir>/.lock`.
     func locked<T>(_ body: () throws -> T) throws -> T {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // The profiles dir is the user's git repo: keep the runtime lock file out of commits.
+        let ignore = dir.appendingPathComponent(".gitignore")
+        if !FileManager.default.fileExists(atPath: ignore.path) {
+            try? Data(".lock\n".utf8).write(to: ignore, options: .atomic)
+        }
         let fd = open(dir.appendingPathComponent(".lock").path, O_CREAT | O_RDWR, 0o644)
         guard fd >= 0 else {
             throw EarqError("lock_failed", "cannot open profile lock: \(String(cString: strerror(errno)))")

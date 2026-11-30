@@ -833,12 +833,14 @@ final class EarqdDaemon: AudioBackendDelegate {
     private func recordTrial(_ t: ToneRun, _ spec: TrialSpec, stopped: Bool) {
         let stop = stopped ? marks.last(where: { $0.runId == t.runId && $0.kind == .stop })?.rawHz : nil
         let fc = spec.band.map(\.fc_hz)
-        let g = Trial.grade(kind: spec.kind, fcHz: fc, fromHz: t.fromHz, ops: t.ops, stopHz: stop)
+        let g = Trial.grade(
+            kind: spec.kind, fcHz: fc, fromHz: t.fromHz, ops: t.ops, stopHz: stop, signal: t.signal,
+            q: spec.band?.q ?? 0)
         let trial = Trial(
             runId: t.runId, date: ISO8601DateFormatter().string(from: Date()), headphone: spec.headphone,
             profile: spec.profile, signal: t.signal, pulse: spec.pulse, ops: t.ops, kind: spec.kind,
             gainDb: spec.band?.gain_db ?? 0, q: spec.band?.q ?? 0, fcHz: fc, fromHz: t.fromHz, toHz: t.toHz,
-            detected: g.detected, stopHz: stop, reactionMs: g.reactionMs)
+            detected: g.detected, stopHz: stop, reactionMs: g.reactionMs, mode: "hunt", outcome: g.outcome)
         do { try ListenerStore(url: paths.listenerURL).update { $0.trials.append(trial) } } catch {
             log("warn", "could not record training trial \(t.runId): \(error)")
         }
@@ -1080,7 +1082,11 @@ final class EarqdDaemon: AudioBackendDelegate {
         let alt = chName == "alt-lr"
         let comparisons = a == nil ? 1 : orderName == "abab" ? 4 : 2
         let segs = Double(comparisons * (alt ? 2 : 1))
-        let dur = segs * (alt ? 1.5 : 2.5) + (segs - 1) * (alt ? 0.3 : 0.4)
+        let burst = num(p["burst_seconds"]) ?? 0
+        guard burst == 0 || (burst >= 0.5 && burst <= 6) else {
+            throw EarqError("usage", "burst_seconds must be 0.5…6")
+        }
+        let dur = segs * (burst > 0 ? burst : alt ? 1.5 : 2.5) + (segs - 1) * (alt ? 0.3 : 0.4)
         try checkWait(p, duration: dur)
         var ap = earq_audition_params()
         ap.at_hz = center
@@ -1089,6 +1095,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         ap.order = order; ap.channel = ch
         ap.signal = audSig
         ap.pulsed = bool(p["pulse"]) ?? config.sweep.pulse
+        ap.burst_seconds = burst
         ap.width_octaves = width; ap.level_dbfs = lvl; ap.hold_silence = hold
         ap.base = try toneBase(p)
         let (id, runId) = newRunID()

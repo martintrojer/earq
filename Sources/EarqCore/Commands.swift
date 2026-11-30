@@ -207,6 +207,9 @@ public enum Commands {
                 OptSpec(
                     name: "width", kind: .number, help: "sweep width in octaves (0 = fixed tone)",
                     defaultValue: "sweep.audition_width_octaves"),
+                OptSpec(
+                    name: "burst", kind: .number, help: "seconds per half, 0.5-6 (longer = easier)", defaultValue: "2.5"
+                ),
                 level, pulse, hold, wait,
             ], daemon: true),
         CommandSpec(
@@ -219,8 +222,23 @@ public enum Commands {
             path: ["train", "windows"], summary: "Flat regions of a headphone's measurement used for EQ school.",
             args: [profileArg(required: false)]),
         CommandSpec(
+            path: ["train", "quiz"],
+            summary: "Forced-choice round: normal, then the same sound with a peak or dip; the user names it.",
+            args: [profileArg("profile (default: slot A)", required: false)],
+            options: [
+                OptSpec(
+                    name: "kind", kind: .choice, help: "fault kind", choices: ["peak", "dip"], defaultValue: "peak"),
+                OptSpec(name: "gain", kind: .number, help: "fault size in dB (0.5-12)", defaultValue: "12"),
+                OptSpec(name: "q", kind: .number, help: "fault Q (0.5-20)", defaultValue: "2"),
+                OptSpec(
+                    name: "signal", kind: .choice, help: "test signal", choices: auditionSignals,
+                    defaultValue: "pink-oct"),
+                OptSpec(name: "burst", kind: .number, help: "seconds per half, 0.5-6", defaultValue: "2.5"),
+                pulse, wait,
+            ], daemon: true),
+        CommandSpec(
             path: ["train", "next"],
-            summary: "Next adaptive training trial (staircase, catch trials, stimulus rotation).",
+            summary: "Next training step: quiz rounds first, then blind sweeps (adaptive).",
             args: [profileArg(required: false)]),
         CommandSpec(
             path: ["train", "trial"], summary: "Blind training sweep with a hidden fault; graded when it ends.",

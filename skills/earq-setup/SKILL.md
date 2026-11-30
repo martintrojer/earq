@@ -11,6 +11,7 @@ You run the `earq` CLI (JSON-first). The user never types commands; they listen 
 
 - Never assume state. Start with `earq doctor` and `earq status`.
 - Keep messages short. Ask **one question at a time**; the user is listening.
+- **Explain, stop, wait for "go".** The user cannot read while a tone plays. For **every** tone (rehearsal, demo, quiz round, training sweep, real sweep, audition): send the brief, **end your turn**, and play only after the user says "go" (or similar). Never announce and play in the same turn. Keep each brief short and in this order: what you will hear, what to ignore, what to do, how it ends. Afterwards ask for a one-word answer.
 - Never raise the tone level unless asked. Tone starts at `-45 dBFS` (`sweep.level_dbfs`). Music's volume slider does **not** attenuate the tone generator; adjust the hardware amp or `sweep.level_dbfs` instead. The `-20 dBFS` post-DSP ceiling is local-only and not agent-writable.
 - Fatigue hygiene: short chunks, silence between bursts, music resets between chunks, stop once the top 2-4 anomalies are fixed.
 - After every step, commit the profiles repo, decoding and expanding the JSON path from `earq config profiles.dir` (fail if empty), scoping **both** git commands to it, and quoting the path (it contains spaces): `P="$(earq config profiles.dir | python3 -c 'import os,sys,json; v=json.load(sys.stdin); print(os.path.expanduser(v.get("value", v) if isinstance(v,dict) else v))')" && [ -n "$P" ] && git -C "$P" add -A && git -C "$P" commit -m "<msg>"` (defaults to `~/Library/Application Support/earq/profiles`) so the user can revert to any stage.
@@ -50,7 +51,7 @@ Explain before starting: hearing has a broad ear-canal/pinna rise around 2.5-3.5
 
 There is exactly **one** hotkey: **⌘'** (Command + apostrophe), set by `sweep.stop_hotkey`, stops the sweep. It only exists while a sweep plays, and the menubar also has **Stop**. The user does not label anything with keys: they press ⌘' the moment something sticks out, then **tell you** what they heard. `earq tone stop` / `earq tone status` returns `stopped_at.adjusted_hz` (the frequency corrected for reaction time).
 
-Before the first real scan, **rehearse**: tell the user they will hear a short tone, ask them to press **⌘'** as soon as it starts (they can keep the terminal in front; the key reaches earq anyway), and play `earq tone sweep --from 1000 --to 1000`. Do not continue until they have stopped a tone with the key.
+Before the first real scan, **rehearse**: tell the user they will hear a steady tone for about 12 seconds and should press **⌘'** as soon as it starts (they can keep the terminal in front; the key reaches earq anyway). Wait for "go", then play `earq tone sweep --from 1000 --to 1000 --loops 4`. A single 2.5 s tone is too short for a first try. Do not continue until they have stopped a tone with the key (`earq tone status` shows `outcome: stopped`). The key name is in `earq tone status` (`stop_hotkey`); use it if the user changed it.
 - While the tone plays, check `earq tone status`: `hotkey` should be `registered`. If it says `failed: ...`, or the rehearsal tone did not stop, tell the user to use **Stop** in the earq menubar instead for this session.
 - If the key does nothing while `hotkey` is `registered`, the terminal may have **Secure Keyboard Entry** on (Terminal or iTerm2 menu), which blocks global hotkeys; ask the user to turn it off, or use the menubar Stop.
 - The user should not type to you while a sweep plays: listen, press ⌘', then talk.
@@ -62,7 +63,9 @@ If a tone command fails with `not_armed`, the user has not allowed test tones ye
 Right before starting **each** sweep, tell the user in plain words (short, one message):
 - **What they will hear:** a soft hiss (pink noise), like gentle rain or a detuned radio, slowly gliding from low to high pitch over about N seconds (compute N from the range and `sweep.octaves_per_second`). It should sound fairly even.
 - **A peak:** for a moment the hiss turns **harsher, brighter or "whistly"** - a ringing, tonal or piercing edge that pokes out, like an "sss" or a metallic tint, then fades again as the sweep moves on.
-- **A dip:** for a moment the hiss **thins out, sounds hollow, distant or dull**, as if part of it drops away, then comes back.
+- **A dip:** for a moment the hiss **thins out, sounds hollow, distant or dull** ("less high noise"), as if part of it drops away, then comes back.
+- **The end of a dip can sound like a peak:** when the hiss comes back to normal it can seem brighter. Ask yourself: did it get brighter than normal, or just come back to normal?
+- **The first seconds:** the start of a sweep can sound odd; that is not a fault (in training, the first 4 s never hold one).
 - **What to ignore:** a gradual, broad change in loudness across the whole sweep (the ear naturally hears around 3 kHz louder, and the top end gently fades). Only sudden, local changes that last about a second or two count.
 - **What to do:** press **⌘'** the moment something sticks out, then say "peak" or "dip" (and anything else they noticed, e.g. "left ear only", "very sharp"). If nothing sticks out, let it finish - that is a fine result.
 - Keep the volume comfortable; the tone starts quiet on purpose.
@@ -129,13 +132,14 @@ Offer it before the first real scan if `earq listener` shows no trials, or whene
 How it works: each trial is a short (~10 s) sweep through a **flat** region of this headphone's measurement (`earq train windows`), so real faults of the headphone don't get in the way. A fault of known size is hidden at a random spot; the user presses **⌘'** when they hear it. Some trials have **no fault** (catch trials) to check for guessing. earq grades every trial and stores it in the listener profile.
 
 1. `earq train windows <headphone>/main`. If it fails with `no_training_window`, skip school for this headphone.
-2. **Demo first:** let the user hear what they will hunt. Play an obvious example in the window centre, OFF then ON: `earq tone audition --at <center_hz> --band '{"fc_hz":<center_hz>,"gain_db":9,"q":4}' --order ab`. Say: "the second half has the kind of peak I'll hide: hear how it turns brighter and edgier?" Before the first dip trial, demo a dip the same way (`"gain_db":-9`) and describe it as the sound going thinner or hollow.
-3. **Each trial:**
-   - `earq train next` suggests the next trial (it adapts: bigger faults after a miss, smaller after two hits, dips once peaks are learned, a catch trial every 5th, and it rotates test signals to find the user's easiest one). Run its `command` with `--wait`.
-   - Before it plays, give a one-line brief: "Short sweep, about N s. Press ⌘' when part of it sticks out; there may be nothing this time."
-   - Never reveal the fault position or whether there is one before the trial ends.
-   - If the user stopped, ask "peak or dip?" and record it: `earq train answer <run_id> peak|dip`. If they didn't stop, record nothing.
-   - Show `earq train result <run_id>` as **feedback** in plain words: "Yes, a +6 dB peak at 1.4 kHz; you stopped 0.7 s after it" / "That one had no fault" / "There was a -6 dB dip at 5.8 kHz; dips are much harder, that's normal". Feedback is how they learn.
+2. **Demo first, big and steady.** A novice may not hear a +9 dB, Q 4 change at all; start obvious. In the window centre, peak first, then (separately) a dip:
+   `earq tone audition --at <center_hz> --signal pink-oct --width 0 --burst 3 --order abab --band '{"type":"peak","fc_hz":<center_hz>,"gain_db":12,"q":2}'`
+   Brief before "go": "Four steady bursts of hiss with short gaps. Parts 2 and 4 are changed. Tell me which parts sounded different." Then the same with `"gain_db":-12` for a dip ("the changed parts sound duller, with less high noise"). If they hear nothing, raise `--burst` (up to 6 s) and repeat. Move on only when they hear both.
+3. **Quiz rounds (forced choice), then blind sweeps.** `earq train next` decides; its `mode` says which:
+   - `mode: quiz`: run its `command` (an `earq train quiz ...` with `--wait`). Brief: "A short burst of normal hiss, a pause, then the same hiss changed. Was the change a peak (brighter, edgier) or a dip (duller, thinner)?" Record the answer with `earq train answer <run_id> peak|dip`, then give feedback. The quiz walks down from obvious (12 dB) to subtle, randomizes peak or dip, and ends once both are named at 8 dB or below (or after 12 rounds).
+   - `mode: hunt`: a blind sweep (`earq train trial ...` with `--wait`). Brief: "A sweep of about N s. Press ⌘' if part of it sticks out, then tell me peak or dip; there may be nothing this time. The first 4 seconds never have anything." If the user stopped, ask "peak or dip?" and record it with `earq train answer`.
+   - Never reveal the fault, its position, or whether there is one, before the round ends.
+   - Feedback from `earq train result <run_id>` in plain words. Results: `hit`, `miss`, `too_early` (stopped before it could be heard, often reacting to the start), `too_late`, `false_alarm` / `correct_rejection` (no fault), `correct` / `wrong` (quiz). Use `fc_hz` and `audible_from_hz`: "Yes, a +12 dB peak at 1.4 kHz; it becomes audible from about 1.1 kHz and you stopped at 1.27 kHz." Dips are much harder than peaks for everyone; say so.
 4. Pace: after every 4 trials, a 15-30 s music break. Stop after about 12 trials, 5 minutes, or as soon as the user sounds tired.
 5. **Wrap up:** `earq listener`, summarized in two or three plain sentences (reaction time, smallest peak and dip reliably heard, easiest signal). Offer `earq listener apply`, which sets `sweep.reaction_ms`, `sweep.signal`, `sweep.pulse` and `sweep.octaves_per_second` from what was learned. The history keeps growing across sessions and headphones, so later training refines it.
 

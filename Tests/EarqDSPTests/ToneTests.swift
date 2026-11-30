@@ -22,7 +22,7 @@ private func audition(
         at_hz: 1000, has_band_a: candidate != nil, band_a: candidate ?? band(),
         has_band_b: vs != nil, band_b: vs ?? band(), order: order, channel: channel,
         signal: signal, width_octaves: 0, level_dbfs: -45, hold_silence: false,
-        base: EARQ_TONE_BASE_OFF, pulsed: false)
+        base: EARQ_TONE_BASE_OFF, pulsed: false, burst_seconds: 0)
 }
 
 private func rms(_ data: ArraySlice<Float>) -> Double {

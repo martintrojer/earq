@@ -439,7 +439,18 @@ private func skillCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
 // MARK: training ("EQ school") and the listener profile
 
 private let trainingStimuli: [(signal: String, pulse: Bool)] =
-    [("pink-third", false), ("pink-oct", false), ("warble", false), ("pink-third", true)]
+    [("pink-oct", false), ("pink-third", false), ("warble", false), ("pink-third", true)]
+
+/// "cmd+'" -> "⌘'" for messages to the user.
+func hotkeyDisplay(_ spec: String) -> String {
+    let mods = [
+        "ctrl": "⌃", "control": "⌃", "opt": "⌥", "option": "⌥", "alt": "⌥", "shift": "⇧", "cmd": "⌘", "command": "⌘",
+    ]
+    let parts = spec.split(separator: "+").map(String.init)
+    guard let key = parts.last else { return spec }
+    let names = ["escape": "Esc", "esc": "Esc", "space": "Space", "quote": "'", "semicolon": ";"]
+    return parts.dropLast().map { mods[$0.lowercased()] ?? $0 }.joined() + (names[key.lowercased()] ?? key.uppercased())
+}
 
 private func trainingProfile(_ a: Args, _ st: ProfileStore, _ cfg: Config) throws -> Profile {
     guard let raw = a.pos.first ?? cfg.slots.a else {
@@ -448,7 +459,8 @@ private func trainingProfile(_ a: Args, _ st: ProfileStore, _ cfg: Config) throw
     return try st.load(st.resolve(raw, activeHeadphone: cfg.headphone))
 }
 
-private func reveal(_ t: Trial) -> JSONValue {
+private func reveal(_ raw: Trial) -> JSONValue {
+    let t = raw.regraded()
     var o: [String: JSONValue] = [
         "run_id": .string(t.runId), "kind": .string(t.kind), "gain_db": .number(t.gainDb), "q": .number(t.q),
         "signal": .string(t.signal), "pulse": .bool(t.pulse), "octaves_per_second": .number(t.ops),
@@ -456,10 +468,17 @@ private func reveal(_ t: Trial) -> JSONValue {
         "stop_hz": t.stopHz.map { .number($0) } ?? .null, "reaction_ms": t.reactionMs.map { .number($0) } ?? .null,
         "hit": .bool(t.hit), "answer": t.answer.map { .string($0) } ?? .null,
     ]
-    o["result"] = .string(
-        t.kind == "none"
-            ? (t.detected ? "false_alarm" : "correct_rejection")
-            : t.hit ? "hit" : t.detected ? "stopped_outside_window" : "miss")
+    o["mode"] = .string(t.isQuiz ? "quiz" : "hunt")
+    if t.isQuiz {
+        o["result"] = .string(t.answer == nil ? "awaiting_answer" : t.correct ? "correct" : "wrong")
+    } else {
+        o["result"] = .string(
+            t.outcome
+                ?? (t.kind == "none"
+                    ? (t.detected ? "false_alarm" : "correct_rejection")
+                    : t.hit ? "hit" : t.detected ? "too_early" : "miss"))
+        if let onset = t.onsetHz, t.kind != "none" { o["audible_from_hz"] = .number(onset) }
+    }
     if let ans = t.answer { o["named_correctly"] = .bool(ans == t.kind) }
     return .object(o)
 }
@@ -492,13 +511,61 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         ])
     case "next":
         let n = ListenerStats.next(try listener.load(), stimuli: trainingStimuli, ops: cfg.sweep.octavesPerSecond)
-        var argvOut = ["earq", "train", "trial", "--kind", n.kind, "--signal", n.signal]
-        if n.kind != "none" { argvOut += ["--gain", fmt(n.gainDb), "--q", fmt(n.q)] }
+        var argvOut = ["earq", "train", n.mode == "quiz" ? "quiz" : "trial", "--kind", n.kind, "--signal", n.signal]
+        if n.kind != "none" { argvOut += ["--gain", fmt(abs(n.gainDb)), "--q", fmt(n.q)] }
         if n.pulse { argvOut.append("--pulse") }
         return .object([
-            "kind": .string(n.kind), "gain_db": .number(n.gainDb), "q": .number(n.q),
+            "mode": .string(n.mode), "kind": .string(n.kind), "gain_db": .number(n.gainDb), "q": .number(n.q),
             "signal": .string(n.signal), "pulse": .bool(n.pulse),
             "command": .string(argvOut.joined(separator: " ")),
+            "explain": .string(
+                n.mode == "quiz"
+                    ? "forced choice: a short normal burst, a pause, then the same sound changed; ask peak or dip"
+                    : "blind sweep: the user presses \(hotkeyDisplay(cfg.sweep.stopHotkey)) if part of it sticks out"),
+        ])
+    case "quiz":
+        let p = try trainingProfile(a, st, cfg)
+        guard let w = AutoEq.trainingWindows(p).first else {
+            throw EarqError(
+                "no_training_window", "\(p.name) has no flat enough region for training (try another profile)")
+        }
+        let kind = try a.choice("kind", ["peak", "dip"]) ?? "peak"
+        let mag = abs(try a.num("gain") ?? 12)
+        guard mag >= 0.5, mag <= 12 else { throw EarqError("usage", "--gain must be within 0.5…12 dB") }
+        let gain = kind == "dip" ? -mag : mag
+        let q = try a.num("q") ?? 2
+        guard q >= 0.5, q <= 20 else { throw EarqError("usage", "--q must be within 0.5…20") }
+        let signal = try a.choice("signal", ["pink-third", "pink-sixth", "pink-oct", "sine", "warble"]) ?? "pink-oct"
+        let burst = try a.num("burst") ?? 2.5
+        var params: [String: JSONValue] = [
+            "at_hz": .number(w.centerHz), "signal": .string(signal), "width_octaves": .number(0),
+            "order": .string("ab"), "on": .string("off"), "pulse": .bool(a.flags.contains("pulse")),
+            "burst_seconds": .number(burst),
+            "band": .object([
+                "type": .string("peak"), "fc_hz": .number(w.centerHz), "gain_db": .number(gain), "q": .number(q),
+            ]),
+        ]
+        if a.flags.contains("wait") { params["wait"] = .bool(true) }
+        let r = try client.call("tone.audition", params, timeout: a.flags.contains("wait") ? 330 : nil)
+        let ro: [String: JSONValue] = { if case .object(let o) = r { return o } else { return [:] } }()
+        guard let runId = ro["run_id"].flatMap({ if case .string(let s) = $0 { return s } else { return nil } }) else {
+            throw EarqError("internal", "tone.audition returned no run_id")
+        }
+        let (hp, _) = ProfileStore.splitName(p.name)
+        try listener.update {
+            $0.trials.append(
+                Trial(
+                    runId: runId, date: ISO8601DateFormatter().string(from: Date()), headphone: hp ?? cfg.headphone,
+                    profile: p.name, signal: signal, pulse: a.flags.contains("pulse"), ops: 0, kind: kind,
+                    gainDb: gain, q: q, fcHz: w.centerHz, fromHz: w.centerHz, toHz: w.centerHz, detected: false,
+                    stopHz: nil, reactionMs: nil, mode: "quiz"))
+        }
+        return .object([
+            "run_id": .string(runId), "status": ro["status"] ?? .null, "duration_s": ro["duration_s"] ?? .null,
+            "mode": .string("quiz"), "gain_db": .number(gain), "q": .number(q), "signal": .string(signal),
+            "note": .string(
+                "the first half is normal, the second half has the fault: ask \"peak or dip?\" and record it with "
+                    + "earq train answer \(runId) peak|dip (do not reveal the answer first)"),
         ])
     case "trial":
         let p = try trainingProfile(a, st, cfg)
@@ -514,7 +581,8 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         let ops = try a.num("speed") ?? cfg.sweep.octavesPerSecond
         guard ops > 0, ops <= 1 else { throw EarqError("usage", "--speed must be in (0, 1] octaves per second") }
         // Fault lands at least 2 s into the sweep and leaves 3 s afterwards to react.
-        let lo = w.fromHz * pow(2, ops * 2), hi = w.toHz / pow(2, ops * 3)
+        let lo = w.fromHz * pow(2, ops * TrainingTiming.leadSeconds),
+            hi = w.toHz / pow(2, ops * TrainingTiming.tailSeconds)
         guard lo < hi else { throw EarqError("usage", "window too narrow at \(fmt(ops)) oct/s; use a slower --speed") }
         var fc =
             try a.hz("fc")
@@ -554,7 +622,9 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             "kind": .string(kind), "gain_db": .number(gain), "q": .number(q), "signal": .string(signal),
             "pulse": .bool(a.flags.contains("pulse")), "octaves_per_second": .number(ops),
             "window": .object(["from_hz": .number(w.fromHz), "to_hz": .number(w.toHz)]),
-            "note": .string("blind trial: fault position hidden; the user presses Esc when they hear it"),
+            "note": .string(
+                "blind trial: fault position hidden; the user presses \(hotkeyDisplay(cfg.sweep.stopHotkey)) when they hear it. "
+                    + "The first \(fmt(TrainingTiming.leadSeconds)) s never contain the fault."),
         ])
     case "answer":
         let id = a.pos[0]
@@ -659,6 +729,7 @@ private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue 
         if p["vs"] != nil && p["band"] == nil { throw EarqError("usage", "--vs requires --band") }
         if let o = try a.choice("order", ["ab", "ba", "abab"]) { p["order"] = .string(o) }
         if let w = try a.num("width") { p["width_octaves"] = .number(w) }
+        if let b = try a.num("burst") { p["burst_seconds"] = .number(b) }
         try common(
             &p, signals: ["pink-third", "pink-sixth", "pink-oct", "sine", "warble"],
             channels: ["both", "left", "right", "alt-lr"])
