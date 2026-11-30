@@ -331,9 +331,9 @@ struct WaitedResponseTests {
     }
 }
 
-/// Quiz rounds that complete the quiz phase (both kinds named at 8 dB and below).
+/// Quiz rounds that complete the quiz phase (both kinds passed at the bottom rung).
 private func quizDone() -> [Trial] {
-    [8.0, 8.0, 5.0].enumerated().flatMap { i, g in
+    [1.0, 1.0].enumerated().flatMap { i, g in
         [FaultKind.peak, .dip].map { k in
             Trial(
                 runId: "q\(i)\(k)", date: "", headphone: nil, profile: nil, signal: .pinkOct, pulse: false, ops: 0,

@@ -960,16 +960,35 @@ private func quiz(_ kind: FaultKind, gain: Double, correct: Bool, id: Int) -> Tr
             reactionMs: nil, mode: .quiz))
     #expect(ListenerStats.summarize(p).quizTrials == 3)
 
-    // once both kinds are named at 8 dB or below, training moves on to blind sweeps
-    p.trials = [8.0, 8.0, 5.0].flatMap { g in
-        [FaultKind.peak, .dip].map { quiz($0, gain: g, correct: true, id: Int(g)) }
-    }
+    // Once both kinds are measured at the bottom of the ladder, move to blind sweeps.
+    p.trials = quizDone()
     let s = ListenerStats.summarize(p)
-    #expect(s.quizThresholdDb[.peak] == 8 && s.quizThresholdDb[.dip] == 8)
+    #expect(s.quizThresholdDb == [.peak: 1, .dip: 1])
     let hunt = ListenerStats.next(p, stimuli: stim, ops: 0.12)
     #expect(hunt.mode == .hunt && hunt.kind == .peak && hunt.gainDb == 12 && hunt.q == 2 && hunt.signal == .pinkOct)
     // quiz rounds never count as hunt trials
     #expect(s.trials == 0 && s.levels.isEmpty)
+}
+
+@Test(arguments: [1.0, 5.0]) func quizMeasuresEachKindBeforeGraduating(threshold: Double) throws {
+    var p = ListenerProfile()
+    for id in 0..<24 {
+        let n = ListenerStats.next(p, stimuli: [], ops: 0.12)
+        guard n.mode == .quiz else { break }
+        let level = abs(n.gainDb)
+        p.trials.append(quiz(n.kind, gain: level, correct: level >= threshold, id: id))
+    }
+    let next = ListenerStats.next(p, stimuli: [], ops: 0.12)
+    #expect(next.mode == .hunt)
+    #expect(next.quizThresholdDb == [.peak: threshold, .dip: threshold])
+    #expect(p.trials.contains { abs($0.gainDb) == (threshold == 1 ? 1 : 3) })
+    let dir = tmpDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try ListenerStore(url: EarqPaths(supportDir: dir).listenerURL).update { $0 = p }
+    let steps = cli(["train", "next"], dir).obj["quiz_threshold_db"] as? [String: Double]
+    let show = cli(["listener", "show"], dir).obj["quiz"] as? [String: Any]
+    #expect(steps == ["peak": threshold, "dip": threshold])
+    #expect(show?["threshold_db"] as? [String: Double] == steps)
 }
 
 @Test func trainingWindowsAvoidMeasuredFaultsAndEarGain() throws {

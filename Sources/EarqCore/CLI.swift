@@ -605,6 +605,7 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         argvOut.append("--wait")  // returns when the round ends, so the answer and result can follow
         return .object([
             "mode": .string(n.mode.rawValue), "kind": .string(n.kind.rawValue), "gain_db": .number(n.gainDb),
+            "quiz_threshold_db": .object(ListenerStats.byKind(n.quizThresholdDb.mapValues { .number($0) })),
             "q": .number(n.q), "signal": .string(n.signal.rawValue), "pulse": .bool(n.pulse),
             "profile": profile.map { .string($0) } ?? .null,
             "command": .string(argvOut.joined(separator: " ")),

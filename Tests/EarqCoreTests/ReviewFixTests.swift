@@ -63,9 +63,9 @@ private func trainingSupport(_ cfg: [String: Any] = [:]) throws -> URL {
 private let huntStimuli: [(signal: Signal, pulse: Bool)] =
     [(.pinkOct, false), (.pinkThird, false), (.warble, false), (.pinkThird, true)]
 
-/// Six correct quiz rounds at 8/8/5 dB for both kinds: the quiz phase is done.
+/// Both quiz kinds have passed at the bottom rung.
 func quizDone() -> [Trial] {
-    [8.0, 8.0, 5.0].enumerated().flatMap { i, g in
+    [1.0, 1.0].enumerated().flatMap { i, g in
         [FaultKind.peak, .dip].map { k in
             Trial(
                 runId: "q\(i)\(k)", date: "", headphone: nil, profile: nil, signal: .pinkOct, pulse: false, ops: 0,

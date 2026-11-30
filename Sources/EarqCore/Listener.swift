@@ -261,9 +261,7 @@ public enum ListenerStats {
             }
             .sorted { $0.gainDb < $1.gainDb }
             if !ls.isEmpty { quizLevels[kind] = ls }
-            if let t = ls.first(where: { $0.trials >= 2 && Double($0.hits) / Double($0.trials) >= 2.0 / 3 }) {
-                quizThresholds[kind] = t.gainDb
-            }
+            quizThresholds[kind] = quizStep(ls).threshold
         }
 
         let answered = faults.filter { $0.hit && $0.answer != nil }
@@ -308,6 +306,27 @@ public enum ListenerStats {
         public var q: Double
         public var signal: Signal
         public var pulse: Bool
+        public var quizThresholdDb: [FaultKind: Double] = [:]
+    }
+
+    private static let quizLadder: [Double] = [12, 8, 5, 3, 2, 1]
+
+    private static func quizStep(_ levels: [Level]) -> (threshold: Double?, next: Double?) {
+        let byGain = Dictionary(uniqueKeysWithValues: levels.map { ($0.gainDb, $0) })
+        func passed(_ level: Double) -> Bool {
+            guard let l = byGain[level] else { return false }
+            return l.hits >= 2 && 3 * l.hits >= 2 * l.trials
+        }
+        func failed(_ level: Double) -> Bool {
+            guard let l = byGain[level] else { return false }
+            return l.trials - l.hits >= 2 && !passed(level)
+        }
+        // Historical/manual rounds may already have passed a lower rung. Keep that evidence.
+        if let i = quizLadder.lastIndex(where: passed) {
+            if i == quizLadder.count - 1 || failed(quizLadder[i + 1]) { return (quizLadder[i], nil) }
+            return (nil, quizLadder[i + 1])
+        }
+        return (nil, quizLadder[0])
     }
 
     /// Fault sizes from obvious to subtle.
@@ -338,7 +357,7 @@ public enum ListenerStats {
 
     /// Next training step.
     /// - **Quiz** first (forced choice on an obvious, steady, wide fault: "was it a peak or a dip?"),
-    ///   down the ladder, until both kinds are named correctly at 8 dB or below, or 12 rounds ran.
+    ///   down to 1 dB, until both kinds are measured or the 24-round budget is exhausted.
     /// - Then **hunt** (blind sweeps): wide faults (Q 2) in pink-oct until a peak threshold exists,
     ///   then Q 4; stimuli rotate until each has 3 trials; every 5th hunt trial is a catch trial.
     public static func next(
@@ -346,14 +365,14 @@ public enum ListenerStats {
     ) -> Next {
         let sum = summarize(p)
         let quiz = p.trials.filter { $0.isQuiz && $0.answer != nil }
-        let quizDone =
-            quiz.count >= 12
-            || (quiz.count >= 6 && (sum.quizThresholdDb[.peak] ?? 99) <= 8 && (sum.quizThresholdDb[.dip] ?? 99) <= 8)
-        if !quizDone {
-            let k = kind(for: quiz.count)
-            let level = rung(quiz.filter { $0.kind == k }, success: \.correct)
-            return Next(
-                mode: .quiz, kind: k, gainDb: k == .dip ? -level : level, q: 2, signal: .pinkOct, pulse: false)
+        if quiz.count < 24 {
+            let first = kind(for: quiz.count)
+            for k in [first, first == .peak ? .dip : .peak] {
+                guard let level = quizStep(sum.quizLevels[k] ?? []).next else { continue }
+                return Next(
+                    mode: .quiz, kind: k, gainDb: k == .dip ? -level : level, q: 2, signal: .pinkOct, pulse: false,
+                    quizThresholdDb: sum.quizThresholdDb)
+            }
         }
 
         let hunt = p.trials.filter { !$0.isQuiz }.map { $0.regraded() }
@@ -370,14 +389,17 @@ public enum ListenerStats {
         // give catches a different start pitch and duration.
         let q = sum.thresholdDb[.peak] == nil ? 2.0 : 4.0
         if hunt.count % 5 == 4 {
-            return Next(mode: .hunt, kind: .none, gainDb: 0, q: q, signal: stim.signal, pulse: stim.pulse)
+            return Next(
+                mode: .hunt, kind: .none, gainDb: 0, q: q, signal: stim.signal, pulse: stim.pulse,
+                quizThresholdDb: sum.quizThresholdDb)
         }
         let k =
             sum.thresholdDb[.peak] != nil || faults.filter { $0.kind == .peak }.count >= 6
             ? kind(for: hunt.count) : .peak
         let level = rung(faults.filter { $0.kind == k }, success: \.hit)
         return Next(
-            mode: .hunt, kind: k, gainDb: k == .dip ? -level : level, q: q, signal: stim.signal, pulse: stim.pulse)
+            mode: .hunt, kind: k, gainDb: k == .dip ? -level : level, q: q, signal: stim.signal, pulse: stim.pulse,
+            quizThresholdDb: sum.quizThresholdDb)
     }
 
     static func byKind(_ d: [FaultKind: JSONValue]) -> [String: JSONValue] {
