@@ -320,36 +320,46 @@ func makeClone() throws -> URL {
 
 // MARK: IPC against a mock daemon
 
-/// Serves newline-JSON requests on a Unix socket; returns the support dir that holds `earqd.sock`.
-func startMock(_ handler: @escaping (IPCRequest) -> IPCResponse) -> URL {
-    let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("eq\(UUID().uuidString.prefix(6))")
-    try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let path = dir.appendingPathComponent("earqd.sock").path
-    let srv = socket(AF_UNIX, SOCK_STREAM, 0)
-    var addr = sockaddr_un(); addr.sun_family = sa_family_t(AF_UNIX)
-    withUnsafeMutableBytes(of: &addr.sun_path) { p in for (i, b) in path.utf8.enumerated() { p[i] = b }; p[path.utf8.count] = 0 }
-    _ = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(srv, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
-    listen(srv, 8)
-    DispatchQueue.global().async {
-        while true {
-            let c = accept(srv, nil, nil); if c < 0 { return }
-            var buf = [UInt8](repeating: 0, count: 8192); var data = Data()
-            while !data.contains(10) { let n = read(c, &buf, buf.count); if n <= 0 { break }; data.append(contentsOf: buf[0..<n]) }
-            if let req = try? JSONDecoder().decode(IPCRequest.self, from: data) {
-                var out = (try? JSONEncoder().encode(handler(req))) ?? Data(); out.append(10)
-                _ = out.withUnsafeBytes { write(c, $0.baseAddress, out.count) }
+/// Serves newline-JSON requests on a dedicated OS thread (never starving DispatchQueue.global).
+final class MockDaemon {
+    let dir: URL
+    private let srv: Int32
+    init(_ handler: @escaping (IPCRequest) -> IPCResponse) {
+        let dir = URL(fileURLWithPath: "/tmp").appendingPathComponent("eq\(UUID().uuidString.prefix(6))")
+        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent("earqd.sock").path
+        let srv = socket(AF_UNIX, SOCK_STREAM, 0)
+        var addr = sockaddr_un(); addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { p in for (i, b) in path.utf8.enumerated() { p[i] = b }; p[path.utf8.count] = 0 }
+        _ = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(srv, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        listen(srv, 16)
+        self.dir = dir
+        self.srv = srv
+        Thread.detachNewThread {
+            while true {
+                let c = accept(srv, nil, nil); if c < 0 { return }
+                var buf = [UInt8](repeating: 0, count: 8192); var data = Data()
+                while !data.contains(10) { let n = read(c, &buf, buf.count); if n <= 0 { break }; data.append(contentsOf: buf[0..<n]) }
+                if let req = try? JSONDecoder().decode(IPCRequest.self, from: data) {
+                    var out = (try? JSONEncoder().encode(handler(req))) ?? Data(); out.append(10)
+                    _ = out.withUnsafeBytes { write(c, $0.baseAddress, out.count) }
+                }
+                close(c)
             }
-            close(c)
         }
     }
-    return dir
+    deinit {
+        shutdown(srv, SHUT_RDWR)
+        close(srv)
+    }
 }
 
 @Test func ipcRoundTripAgainstMockDaemon() throws {
-    let dir = startMock { req in
+    let mock = MockDaemon { req in
         req.method == "use" ? .failure(id: req.id, code: "no_slot", message: "slot empty")
             : .success(id: req.id, .object(["method": .string(req.method), "params": .object(req.params)]))
     }
+    let dir = mock.dir
     let client = IPCClient(socketPath: dir.appendingPathComponent("earqd.sock").path)
     let res = try client.call("tone.sweep", ["from_hz": .number(800)])
     #expect(res == .object(["method": .string("tone.sweep"), "params": .object(["from_hz": .number(800)])]))
@@ -359,12 +369,13 @@ func startMock(_ handler: @escaping (IPCRequest) -> IPCResponse) -> URL {
     #expect(r.exit == 0 && r.obj["method"] as? String == "tone.mark")
     let r2 = cli(["use", "detach"], dir)
     #expect(r2.exit == 1 && r2.obj["error"] as? String == "no_slot")
+    _ = mock
 }
 
 // MARK: review findings
 
 @Test func reloadActiveRequiresDaemonEvidence() throws {
-    let dir = startMock { req in
+    let mock = MockDaemon { req in
         let name = { if case .string(let n)? = req.params["name"] { return n } else { return "" } }()
         switch name {
         case "live": return .success(id: req.id, .object(["active": .bool(true), "slot": .string("a")]))
@@ -372,12 +383,14 @@ func startMock(_ handler: @escaping (IPCRequest) -> IPCResponse) -> URL {
         default: return .success(id: req.id, .object(["queued": .bool(true)]))   // bare ack
         }
     }
+    let dir = mock.dir
     let body = #"{"bands":[]}"#
     #expect(cli(["profile", "apply", "live", body], dir).obj["active"] as? Bool == true)
     var r = cli(["profile", "apply", "unslotted", body], dir)
     #expect(r.obj["saved"] as? Bool == true && r.obj["active"] as? Bool == false)
     r = cli(["profile", "apply", "queued", body], dir)
     #expect(r.obj["saved"] as? Bool == true && r.obj["active"] as? Bool == false)
+    _ = mock
 }
 
 @Test func handEditedBodyInvalidatesRevToken() throws {
@@ -550,12 +563,14 @@ final class Locked<T>: @unchecked Sendable {
 
 @Test func doctorReportsRouteAndInstallDiagnostics() throws {
     func doctor(_ cfg: [String: Any], status: JSONValue, devices: JSONValue, apps: [String] = []) throws -> [String: String] {
-        let dir = startMock { req in
+        let mock = MockDaemon { req in
             req.method == "status" ? .success(id: req.id, status)
                 : req.method == "devices" ? .success(id: req.id, devices) : .failure(id: req.id, code: "x", message: "x")
         }
+        let dir = mock.dir
         try JSONSerialization.data(withJSONObject: cfg).write(to: dir.appendingPathComponent("config.json"))
         let r = runCLI(["doctor"], env: CLIEnv(paths: EarqPaths(supportDir: dir), appSearchPaths: apps))
+        _ = mock
         let o = try #require(try JSONSerialization.jsonObject(with: Data(r.stdout.utf8)) as? [String: Any])
         #expect(r.exit == 0)
         var out: [String: String] = ["ok": "\(o["ok"] as! Bool)"]
