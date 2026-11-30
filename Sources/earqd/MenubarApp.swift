@@ -355,14 +355,19 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let h = m.headphone, n.hasPrefix("\(h)/") { return String(n.dropFirst(h.count + 1)) }
             return n
         }
+        func level(_ i: Int) -> String {
+            guard let db = m.loudness[i] else { return "" }
+            return " — \(fmt(db)) dB est., \(fmt(m.trims[i])) dB trim"
+        }
         _ = add(
-            menu, "Preset A: \(disp(m.slotNames[0]))" + (m.desired == .a ? note : ""), #selector(useState(_:)),
-            rep: "a", on: m.desired == .a, enabled: m.slotNames[0] != nil)
+            menu, "Preset A: \(disp(m.slotNames[0]))" + level(0) + (m.desired == .a ? note : ""),
+            #selector(useState(_:)), rep: "a", on: m.desired == .a, enabled: m.slotNames[0] != nil)
         _ = add(
-            menu, "Preset B: \(disp(m.slotNames[1]))" + (m.desired == .b ? note : ""), #selector(useState(_:)),
-            rep: "b", on: m.desired == .b, enabled: m.slotNames[1] != nil)
+            menu, "Preset B: \(disp(m.slotNames[1]))" + level(1) + (m.desired == .b ? note : ""),
+            #selector(useState(_:)), rep: "b", on: m.desired == .b, enabled: m.slotNames[1] != nil)
         _ = add(
-            menu, "Off (bypass)" + (m.desired == .off ? note : ""), #selector(useState(_:)), rep: "off",
+            menu, "Off (bypass)" + level(2) + (m.desired == .off ? note : ""), #selector(useState(_:)),
+            rep: "off",
             on: m.desired == .off)
         menu.addItem(.separator())
 
@@ -420,6 +425,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ghost(menu, "Sample rate: \(Self.hz(m.sampleRate))", "(read-only: set the DAC rate in Audio MIDI Setup)")
         ghost(menu, "Headroom: \(c.headroom.mode == .profile ? "profile preamp" : "auto")", "headroom.mode")
         ghost(menu, "Crossfade: \(fmt(c.switch.crossfadeMs)) ms", "switch.crossfade_ms")
+        ghost(menu, "Preset level match: \(c.switch.levelMatch ? "on" : "off")", "switch.level_match")
         ghost(menu, "Profiles: \(m.profilesDir)", "profiles.dir")
         let aeq = submenu(menu, "AutoEq")
         ghost(aeq, "Source: \(c.autoeq.source)", "autoeq.source")

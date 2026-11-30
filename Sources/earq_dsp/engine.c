@@ -37,7 +37,7 @@ typedef struct request {
     struct request *next;
     uint64_t epoch;
     const earq_chain *music;
-    double flat_gain;
+    double music_gain;
     uint32_t fade;
     tone_program tone;
 } request;
@@ -57,6 +57,8 @@ struct earq_engine {
     uint64_t epoch;
     uint32_t state;
     double off_gain, fade_ms;
+    bool level_match;
+    double trims[3];
     tone_program tone;
 
     /* Render-owned; no heap pointers into any publication survive an ack. */
@@ -98,7 +100,11 @@ static void reap_requests(earq_engine *e, uint64_t ack) {
 static void publish_fade(earq_engine *e, request *p, double fade_ms) {
     p->epoch = ++e->epoch;
     p->music = selected(e);
-    p->flat_gain = e->state == 2 ? e->off_gain : 1;
+    if (p->music) {
+        p->music_gain = p->music->program.gain * (e->level_match ? e->trims[e->state] : 1);
+    } else {
+        p->music_gain = e->level_match ? e->trims[2] : e->state == 2 ? e->off_gain : 1;
+    }
     p->fade = (uint32_t)ceil(e->sr * (fade_ms / 1000));
     p->tone = e->tone;
     request *unread = atomic_exchange_explicit(&e->mailbox, p, memory_order_acq_rel);
@@ -124,6 +130,7 @@ earq_engine *earq_engine_create(double sr, uint32_t max_frames) {
     e->state = 2;
     e->fade_ms = 10;
     e->off_gain = 1;
+    e->trims[0] = e->trims[1] = e->trims[2] = 1;
     e->paths[0].program.gain = e->wanted.gain = 1;
     reset_music_ramp(e);
     atomic_init(&e->mailbox, NULL);
@@ -216,23 +223,59 @@ earq_status earq_engine_set_sample_rate(earq_engine *e, double sr) {
     return EARQ_OK;
 }
 
-earq_status earq_engine_publish(earq_engine *e, uint32_t slot, earq_chain *c) {
-    if (!e || slot > 1 || (c && (c->sample_rate != e->sr || c->retired || c == e->slots[1 - slot])))
-        return EARQ_ERR_INVALID;
+static bool valid_slot(const earq_engine *e, uint32_t slot, const earq_chain *c) {
+    return !c || (c->sample_rate == e->sr && !c->retired && c != e->slots[1 - slot]);
+}
+
+static void replace_slot(earq_engine *e, uint32_t slot, earq_chain *c) {
     earq_chain *old = e->slots[slot];
-    if (c == old) return EARQ_OK;
-    request *p = malloc(sizeof *p);
-    if (!p) return EARQ_ERR_BUSY;
+    if (c == old) return;
     e->slots[slot] = c;
-    if (e->state == slot) e->off_gain = c ? c->program.gain : 1;
-    publish(e, p);
     if (old) {
         old->retired = true;
         old->next_retired = e->retired;
         e->retired = old;
     }
+}
+
+earq_status earq_engine_publish(earq_engine *e, uint32_t slot, earq_chain *c) {
+    if (!e || slot > 1 || !valid_slot(e, slot, c)) return EARQ_ERR_INVALID;
+    if (c == e->slots[slot]) return EARQ_OK;
+    request *p = malloc(sizeof *p);
+    if (!p) return EARQ_ERR_BUSY;
+    replace_slot(e, slot, c);
+    if (e->state == slot) e->off_gain = c ? c->program.gain : 1;
+    publish(e, p);
     return EARQ_OK;
 }
+
+static bool valid_trim(double gain) { return gain >= 0 && gain <= 1; }
+
+earq_status earq_engine_publish_pair(earq_engine *e, earq_chain *a, earq_chain *b, earq_music_mix mix) {
+    if (!e || (a && a == b) || !valid_slot(e, 0, a) || !valid_slot(e, 1, b) || mix.state > 2 ||
+        !(mix.crossfade_ms >= 0 && mix.crossfade_ms <= 10000) || !valid_trim(mix.a_gain) || !valid_trim(mix.b_gain) ||
+        !valid_trim(mix.off_gain))
+        return EARQ_ERR_INVALID;
+    if (e->slots[0] == a && e->slots[1] == b && e->state == mix.state && e->fade_ms == mix.crossfade_ms &&
+        e->level_match == mix.level_match && e->trims[0] == mix.a_gain && e->trims[1] == mix.b_gain &&
+        e->trims[2] == mix.off_gain)
+        return EARQ_OK;
+    request *p = malloc(sizeof *p);
+    if (!p) return EARQ_ERR_BUSY;
+    replace_slot(e, 0, a);
+    replace_slot(e, 1, b);
+    e->state = mix.state;
+    e->fade_ms = mix.crossfade_ms;
+    e->level_match = mix.level_match;
+    e->trims[0] = mix.a_gain;
+    e->trims[1] = mix.b_gain;
+    e->trims[2] = mix.off_gain;
+    if (e->state < 2) e->off_gain = selected(e) ? selected(e)->program.gain : 1;
+    publish(e, p);
+    return EARQ_OK;
+}
+
+double earq_engine_retained_bypass_gain(const earq_engine *e) { return e ? e->off_gain : 1; }
 
 static earq_status select_state(earq_engine *e, uint32_t state, double ms, bool keep_fade) {
     if (!e || state > 2 || !(ms >= 0 && ms <= 10000)) return EARQ_ERR_INVALID;
@@ -265,8 +308,7 @@ static uint32_t common_prefix(const eq_program *a, const eq_program *b, unsigned
     return length;
 }
 
-static bool same_program(const eq_program *a, const eq_program *b) {
-    if (a->gain != b->gain) return false;
+static bool same_sections(const eq_program *a, const eq_program *b) {
     for (unsigned ch = 0; ch < 2; ++ch)
         if (a->count[ch] != b->count[ch] || common_prefix(a, b, ch) != a->count[ch]) return false;
     return true;
@@ -277,7 +319,7 @@ static void prepare_transition(earq_engine *e) {
     e->dirty = false;
     e->warm_left = 0; // a newer target can replace one still inaudibly warming
     eq_path *active = &e->paths[e->active_path], *new = &e->paths[1 - e->active_path];
-    if (same_program(&active->program, &e->wanted)) return;
+    if (active->program.gain == e->wanted.gain && same_sections(&active->program, &e->wanted)) return;
     new->program = e->wanted;
     for (unsigned ch = 0; ch < 2; ++ch) {
         uint32_t prefix = common_prefix(&active->program, &new->program, ch);
@@ -338,13 +380,16 @@ static void receive_request(earq_engine *e) {
     const request *p = atomic_exchange_explicit(&e->mailbox, NULL, memory_order_acquire);
     if (!p) return;
     if (p->music) {
-        if (!same_program(&e->wanted, &p->music->program)) {
+        if (!same_sections(&e->wanted, &p->music->program)) {
             e->wanted = p->music->program;
             e->dirty = true;
         }
-    } else if (e->wanted.count[0] || e->wanted.count[1] || e->wanted.gain != p->flat_gain) {
+    } else if (e->wanted.count[0] || e->wanted.count[1]) {
         e->wanted.count[0] = e->wanted.count[1] = 0;
-        e->wanted.gain = p->flat_gain;
+        e->dirty = true;
+    }
+    if (e->wanted.gain != p->music_gain) {
+        e->wanted.gain = p->music_gain;
         e->dirty = true;
     }
     e->wanted_fade = p->fade;

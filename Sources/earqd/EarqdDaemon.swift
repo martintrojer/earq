@@ -88,6 +88,8 @@ struct MenuModel {
     var headphones: [String] = []
     var slotNames: [String?] = [nil, nil]
     var slotErrors: [String?] = [nil, nil]
+    var loudness: [Double?] = [nil, nil, 0]
+    var trims: [Double] = [0, 0, 0]
     var profiles: [String] = []
     var outputs: [OutputDevice] = []
     var outputUID: String?
@@ -137,10 +139,16 @@ final class EarqdDaemon: AudioBackendDelegate {
         var profile: Profile?
         var error: String?
         var mtime: Date?
-        var chainLoaded = false
+        var chain: OpaquePointer?  // owned by the DSP once published
+        var chainLoaded: Bool { chain != nil }
         var preampDb: Double?  // applied preamp (auto headroom is resolved at the engine rate)
+        var loudnessDb: Double?
     }
     private var slots = [Slot(), Slot()]
+    private var trims = [0.0, 0, 0]
+    private var offLoudness: Double {
+        config.switch.levelMatch ? 0 : 20 * log10(earq_engine_retained_bypass_gain(engine))
+    }
 
     /// Lifecycle of a tone run.
     enum RunState: Equatable {
@@ -282,7 +290,6 @@ final class EarqdDaemon: AudioBackendDelegate {
             seedRunIDs()
             reloadSlots(force: true)
             // Restore the saved preset without fading in from flat; live edits keep the configured fade.
-            applyEngineState()
             earq_engine_set_state_once(engine, Self.engineIndex(config.state), 0)
             reconcile()
         }
@@ -583,7 +590,6 @@ final class EarqdDaemon: AudioBackendDelegate {
         let dirChanged = paths.profilesDir(old) != paths.profilesDir(new)
         if dirChanged { startWatchers() }
         reloadSlots(force: dirChanged || old.headroom != new.headroom)
-        if old.state != new.state || old.switch != new.switch { applyEngineState() }
         reconcile()
         if old.launchAtLogin != new.launchAtLogin { launchAtLoginChanged?(new.launchAtLogin) }
         notify()
@@ -605,43 +611,49 @@ final class EarqdDaemon: AudioBackendDelegate {
     }
 
     private func reloadSlots(force: Bool) {
-        for i in 0..<2 { loadSlot(i, force: force) }
-    }
-
-    private func loadSlot(_ i: Int, force: Bool) {
-        guard let name = slotName(i) else {
-            if slots[i].chainLoaded { earq_engine_publish(engine, UInt32(i), nil) }
-            slots[i] = Slot()
+        let next = (0..<2).map { loadSlot($0, force: force) }
+        let levels = next.map(\.loudnessDb) + [0]  // Off starts at unity for matching.
+        let quietest = levels.compactMap { $0 }.min() ?? 0
+        let newTrims = levels.map { db in config.switch.levelMatch ? (db.map { quietest - $0 } ?? 0) : 0 }
+        guard publishMusic(next, trims: newTrims) else {
+            for i in next.indices where next[i].chain != slots[i].chain {
+                if let chain = next[i].chain { earq_chain_destroy(chain) }
+            }
+            log(.error, "engine rejected the music update; keeping the previous publication")
             return
         }
+        for (i, slot) in next.enumerated() where slot.chainLoaded {
+            if slot.name != slots[i].name || slot.profile?.rev != slots[i].profile?.rev {
+                log(.info, "slot \(Self.letter(i)): \(slot.name ?? "?") rev \(slot.profile?.rev ?? "?") active")
+            }
+        }
+        slots = next; trims = newTrims
+    }
+
+    private func loadSlot(_ i: Int, force: Bool) -> Slot {
+        guard let name = slotName(i) else { return Slot() }
         let mt = mtime(name)
+        var previous = slots[i]
+        previous.mtime = mt
         do {
             let p = try store.load(name)
-            if !force, slots[i].name == name, slots[i].profile?.rev == p.rev, slots[i].chainLoaded {
-                slots[i].error = nil; slots[i].mtime = mt
-                return
+            if !force, previous.name == name, previous.profile?.rev == p.rev, previous.chainLoaded {
+                previous.error = nil
+                return previous
             }
-            let chain = try makeChain(p)
-            guard earq_engine_publish(engine, UInt32(i), chain) == EARQ_OK else {
-                earq_chain_destroy(chain)
-                throw EarqError("engine_error", "earq_engine_publish rejected the chain")
-            }
-            if slots[i].profile?.rev != p.rev || slots[i].name != name {
-                log(.info, "slot \(Self.letter(i)): \(name) rev \(p.rev) active")
-            }
-            slots[i] = Slot(
-                name: name, profile: p, error: nil, mtime: mt, chainLoaded: true, preampDb: try chainDesc(p).preamp_db)
+            let d = try chainDesc(p)
+            let chain = try makeChain(d, name: p.name)
+            return Slot(
+                name: name, profile: p, mtime: mt, chain: chain, preampDb: d.preamp_db,
+                loudnessDb: EQMath.loudnessDb(d, sampleRate: engineRate))
         } catch {
             let msg = Self.describe(error)
-            if slots[i].name == name && slots[i].chainLoaded {
-                // keep the last good chain, flag the status line
-                slots[i].error = "\(msg) (keeping last good rev \(slots[i].profile?.rev ?? "?"))"
-            } else {
-                if slots[i].chainLoaded { earq_engine_publish(engine, UInt32(i), nil) }
-                slots[i] = Slot(name: name, profile: nil, error: msg, mtime: nil, chainLoaded: false)
-            }
-            slots[i].mtime = mt
             log(.warn, "slot \(Self.letter(i)) profile \(name): \(msg)")
+            if previous.name == name && previous.chainLoaded {
+                previous.error = "\(msg) (keeping last good rev \(previous.profile?.rev ?? "?"))"
+                return previous
+            }
+            return Slot(name: name, error: msg, mtime: mt)
         }
     }
 
@@ -668,12 +680,12 @@ final class EarqdDaemon: AudioBackendDelegate {
         return d
     }
 
-    private func makeChain(_ p: Profile) throws -> OpaquePointer {
-        var d = try chainDesc(p)
+    private func makeChain(_ descriptor: earq_chain_desc, name: String) throws -> OpaquePointer {
+        var d = descriptor
         guard earq_chain_validate(&d, engineRate) == EARQ_OK else {
             throw EarqError(
                 "profile_invalid",
-                "\(p.name) is not valid at \(fmt(engineRate)) Hz (band above Nyquist, Q or gain out of range, or >64 bands per channel)"
+                "\(name) is not valid at \(fmt(engineRate)) Hz (band above Nyquist, Q or gain out of range, or >64 bands per channel)"
             )
         }
         guard let c = earq_chain_create(&d, engineRate) else {
@@ -684,8 +696,12 @@ final class EarqdDaemon: AudioBackendDelegate {
 
     private static func engineIndex(_ s: EarqState) -> UInt32 { s == .a ? 0 : s == .b ? 1 : 2 }
 
-    private func applyEngineState() {
-        earq_engine_set_state(engine, Self.engineIndex(config.state), config.switch.crossfadeMs)
+    private func publishMusic(_ newSlots: [Slot], trims: [Double]) -> Bool {
+        let mix = earq_music_mix(
+            state: Self.engineIndex(config.state), crossfade_ms: config.switch.crossfadeMs,
+            level_match: config.switch.levelMatch, a_gain: pow(10, trims[0] / 20), b_gain: pow(10, trims[1] / 20),
+            off_gain: pow(10, trims[2] / 20))
+        return earq_engine_publish_pair(engine, newSlots[0].chain, newSlots[1].chain, mix) == EARQ_OK
     }
 
     // MARK: audio reconciliation (desired → effective)
@@ -737,9 +753,11 @@ final class EarqdDaemon: AudioBackendDelegate {
     /// Coefficients follow the aggregate IOProc's nominal rate; IO is quiesced by the caller.
     private func applyRate(_ r: Double) {
         abortTone("format_change")
-        for i in 0..<2 where slots[i].chainLoaded {
-            earq_engine_publish(engine, UInt32(i), nil); slots[i].chainLoaded = false
+        guard publishMusic([Slot(), Slot()], trims: [0, 0, 0]) else {
+            rateError = "engine could not clear the previous sample rate's chains"
+            return
         }
+        for i in slots.indices { slots[i].chain = nil }
         _ = earq_engine_reclaim(engine)
         if earq_engine_set_sample_rate(engine, r) == EARQ_OK {
             clipped = false; lastClipAt = nil; lastMusicClips = 0; peakWindow = []; recentPeak = 0
@@ -924,8 +942,8 @@ final class EarqdDaemon: AudioBackendDelegate {
         if now - lastSlotPoll > 1 {
             lastSlotPoll = now
             if configError != nil || configFileStamp() != configStamp { configFileChanged() }
-            for i in 0..<2 {
-                if let n = slotName(i), mtime(n) != slots[i].mtime { loadSlot(i, force: false); notify() }
+            if slots.indices.contains(where: { i in slotName(i).map { mtime($0) != slots[i].mtime } ?? false }) {
+                reloadSlots(force: false); notify()
             }
         }
         if quiescePending || topologyPending {
@@ -1454,6 +1472,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         return .object([
             "name": opt(slotName(i)), "rev": opt(s.profile?.rev), "loaded": .bool(s.chainLoaded), "error": opt(s.error),
             "preamp_db": opt(s.chainLoaded ? s.preampDb : nil),
+            "loudness_db": opt(s.loudnessDb), "trim_db": opt(s.chainLoaded ? trims[i] : nil),
         ])
     }
 
@@ -1468,7 +1487,10 @@ final class EarqdDaemon: AudioBackendDelegate {
             "status_line": .string(statusLine(eff, reason)),
             "headphone": opt(config.headphone),
             "headphones": jsonValue(config.headphones),
-            "slots": .object(["a": slotJSON(0), "b": slotJSON(1)]),
+            "slots": .object([
+                "a": slotJSON(0), "b": slotJSON(1),
+                "off": .object(["loudness_db": .number(offLoudness), "trim_db": .number(trims[2])]),
+            ]),
             "output": .object([
                 "device": opt(s.outputUID), "present": .bool(s.outputPresent), "name": opt(s.outputName),
                 "aggregate": .string(s.aggregateReady ? "ready" : s.aggregateError != nil ? "error" : "absent"),
@@ -1510,6 +1532,8 @@ final class EarqdDaemon: AudioBackendDelegate {
             m.headphones = Array(Set(store.listHeadphones() + Array(config.headphones.keys))).sorted()
             m.slotNames = [config.slots.a, config.slots.b]
             m.slotErrors = slots.map(\.error)
+            m.loudness = slots.map(\.loudnessDb) + [offLoudness]
+            m.trims = trims
             if let h = config.headphone {
                 let scoped = ((try? store.list(headphone: h)) ?? []).map(\.name)
                 m.profiles = scoped.isEmpty ? ((try? store.list()) ?? []).map(\.name) : scoped
@@ -1686,7 +1710,7 @@ final class EarqdDaemon: AudioBackendDelegate {
 
     private func checkProfile(_ name: String) throws {
         let p = try store.load(name)
-        let chain = try makeChain(p)
+        let chain = try makeChain(chainDesc(p), name: p.name)
         earq_chain_destroy(chain)
     }
 

@@ -66,6 +66,21 @@ earq_status earq_engine_set_sample_rate(earq_engine *engine, double sample_rate)
 /* Atomic publish of a slot's chain. slot: 0 = A, 1 = B. Engine takes ownership
  * only on EARQ_OK; NULL clears a slot. Call reclaim periodically off-thread. */
 earq_status earq_engine_publish(earq_engine *engine, uint32_t slot, earq_chain *chain);
+
+/* Publish both slots, selection, and level-match trims as one RT snapshot.
+ * Passing a slot's current pointer keeps it, NULL clears it; new pointers
+ * are owned by the engine only on success. Gains must be in [0, 1].
+ * Disabled matching preserves legacy Off (last selected program's preamp).
+ * Matching affects music only, not pinned test tones. */
+typedef struct {
+    uint32_t state; /* 0 = A, 1 = B, 2 = Off */
+    double crossfade_ms;
+    bool level_match;
+    double a_gain, b_gain, off_gain;
+} earq_music_mix;
+earq_status earq_engine_publish_pair(earq_engine *engine, earq_chain *a, earq_chain *b, earq_music_mix mix);
+/* Control context only: the preamp Off uses when level matching is disabled. */
+double earq_engine_retained_bypass_gain(const earq_engine *engine);
 /* Select state: 0 = A, 1 = B, 2 = Off (flat with last selected preamp).
  * Positive crossfade_ms warms changed filter state if needed (up to 2 s),
  * then fades linearly. Zero switches immediately. Live edits use the last

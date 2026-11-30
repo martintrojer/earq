@@ -65,6 +65,27 @@ import earq_dsp
     #expect(dsp.render(1, left: ones).0 == [expected.last!])
 }
 
+@Test func matchedBypassUsesAnIndependentGainAndStillCrossfades() throws {
+    let dsp = try DSP()
+    defer { earq_engine_destroy(dsp.e) }
+    var desc = chain()
+    let a = try #require(earq_chain_create(&desc, 48_000))
+    var mix = earq_music_mix(state: 0, crossfade_ms: 0, level_match: true, a_gain: 0.5, b_gain: 1, off_gain: 0.25)
+    try #require(earq_engine_publish_pair(dsp.e, a, nil, mix) == EARQ_OK)
+    let input = [Float](repeating: 0.5, count: 600)
+    #expect(dsp.render(1, left: input).0 == [0.25])
+
+    mix.state = 2; mix.crossfade_ms = 10
+    try #require(earq_engine_publish_pair(dsp.e, a, nil, mix) == EARQ_OK)
+    let y = dsp.render(input.count, left: input).0
+    #expect(abs(y[239] - 0.1875) < 1e-7)  // midway between trimmed A and trimmed Off
+    #expect(y[479] == 0.125 && y.last == 0.125)
+
+    mix.off_gain = 1.01
+    #expect(earq_engine_publish_pair(dsp.e, a, nil, mix) == EARQ_ERR_INVALID)
+    #expect(dsp.render(1, left: input).0 == [0.125])
+}
+
 @Test(arguments: [false, true])
 func idleReclaimFreesSupersededChainsWithoutRender(_ activeSlot: Bool) throws {
     let dsp = try DSP()

@@ -52,6 +52,33 @@ public struct EarqPaths: Sendable {
 public enum EQMath {
     public static let referenceRate = 48000.0
 
+    /// Relative stereo pink-noise power gain, dB, including preamp, enabled bands and tilt.
+    /// Integrate at 512 log-frequency midpoints (equal input power per octave), 50 Hz to
+    /// min(16 kHz, Nyquist). First-order 150 Hz high-pass and 6 kHz low-pass power weights
+    /// de-emphasize the extremes; this is an estimate, not a listener calibration or LUFS.
+    /// The DSP evaluates the same digital filters it renders, including sample-rate warping.
+    public static func loudnessDb(_ descriptor: earq_chain_desc, sampleRate: Double = referenceRate) -> Double? {
+        guard sampleRate.isFinite, (1000...768_000).contains(sampleRate) else { return nil }
+        let count = 512
+        let ratio = min(16_000, sampleRate / 2) / 50
+        let hz = (0..<count).map { 50 * pow(ratio, (Double($0) + 0.5) / Double(count)) }
+        var d = descriptor
+        var left = Array(repeating: 0.0, count: count), right = left
+        guard earq_dsp_eval_curve(&d, sampleRate, hz, count, &left, &right, nil) == EARQ_OK,
+            let peak = (left + right).max(), peak.isFinite
+        else { return nil }
+        var power = 0.0, weights = 0.0
+        for i in hz.indices {
+            let f = hz[i]
+            let w = 1 / ((1 + pow(150 / f, 2)) * (1 + pow(f / 6000, 2)))
+            // Factor out the peak so even extreme valid chains cannot overflow the sum.
+            power += w * (pow(10, (left[i] - peak) / 10) + pow(10, (right[i] - peak) / 10))
+            weights += 2 * w
+        }
+        let db = peak + 10 * log10(power / weights)
+        return db.isFinite ? db : nil
+    }
+
     /// Tilt expressed as two shelves (total swing `db`, pivot 1 kHz; mid-excluded uses 200 Hz / 5 kHz).
     public static func tiltBands(_ t: Tilt) -> [Band] {
         guard t.db != 0 else { return [] }
