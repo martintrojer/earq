@@ -15,12 +15,12 @@
 
 ## Quick start
 
-Download the latest `.dmg` from [GitHub Releases](../../releases), open it, and:
+1. Download the latest `.dmg` from [GitHub Releases](../../releases), open it, and drag **`earqd.app`** to **Applications**.
+2. Clear Gatekeeper quarantine (ad-hoc signed release), link the CLI, and launch:
 
 ```bash
-cp -R /Volumes/earq*/earqd.app /Applications/
-cp /Volumes/earq*/earq /usr/local/bin/earq
-xattr -dr com.apple.quarantine /Applications/earqd.app /usr/local/bin/earq   # ad-hoc signed release
+xattr -dr com.apple.quarantine /Applications/earqd.app
+ln -sf /Applications/earqd.app/Contents/MacOS/earq /usr/local/bin/earq
 open /Applications/earqd.app
 earq doctor && earq devices
 ```

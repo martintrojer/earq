@@ -9,20 +9,15 @@ Download `earq-<version>-macos-arm64.dmg` from [GitHub Releases](../../releases)
 
 Install:
 
+1. Double-click the `.dmg` and drag **`earqd.app`** to **Applications**.
+2. Clear macOS Gatekeeper quarantine (release builds are ad-hoc signed, not notarized), symlink the bundled `earq` CLI onto your `PATH`, and launch:
+
 ```bash
-# 1. Mount the DMG (double-click it) and copy the app + CLI
-cp -R /Volumes/earq*/earqd.app /Applications/
-cp /Volumes/earq*/earq /usr/local/bin/earq
-
-# 2. Clear macOS Gatekeeper quarantine (release builds are ad-hoc signed, not notarized)
-xattr -dr com.apple.quarantine /Applications/earqd.app /usr/local/bin/earq
-
-# 3. Install the agent skill and initialize the profiles git repo
+xattr -dr com.apple.quarantine /Applications/earqd.app
+ln -sf /Applications/earqd.app/Contents/MacOS/earq /usr/local/bin/earq
 mkdir -p ~/.agents/skills/earq-setup ~/Library/Application\ Support/earq/profiles
 cp /Volumes/earq*/skill/SKILL.md ~/.agents/skills/earq-setup/SKILL.md
 git -C ~/Library/Application\ Support/earq/profiles init
-
-# 4. Launch earqd
 open /Applications/earqd.app
 ```
 

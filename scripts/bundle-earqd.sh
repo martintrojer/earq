@@ -24,6 +24,7 @@ APP="build/earqd.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN_DIR/earqd" "$APP/Contents/MacOS/earqd"
+cp "$BIN_DIR/earq" "$APP/Contents/MacOS/earq"
 cp "$BIN_DIR/earq" build/earq
 
 cat > "$APP/Contents/Info.plist" <<PLIST
