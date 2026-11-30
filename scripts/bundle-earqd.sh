@@ -11,9 +11,14 @@ SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 BUNDLE_ID="${BUNDLE_ID:-com.earq.earqd}"
 cd "$(dirname "$0")/.."
 
-swift build -c "$CONFIG" --product earqd
-swift build -c "$CONFIG" --product earq
-BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+SWIFT_FLAGS=()
+if [ "${EARQ_DISABLE_SANDBOX:-1}" = "1" ]; then
+  SWIFT_FLAGS+=(--disable-sandbox)
+fi
+
+swift build "${SWIFT_FLAGS[@]}" -c "$CONFIG" --product earqd
+swift build "${SWIFT_FLAGS[@]}" -c "$CONFIG" --product earq
+BIN_DIR="$(swift build "${SWIFT_FLAGS[@]}" -c "$CONFIG" --show-bin-path)"
 
 APP="build/earqd.app"
 rm -rf "$APP"

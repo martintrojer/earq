@@ -48,5 +48,8 @@ for sig in [SIGTERM, SIGINT, SIGHUP] {
 if options.headless {
     RunLoop.main.run()   // services the main queue and NSWorkspace sleep/wake notifications
 } else {
-    MainActor.assumeIsolated { MenubarApp(daemon: daemon).run() }
+    MainActor.assumeIsolated {
+        let app = MenubarApp(daemon: daemon)
+        withExtendedLifetime(app) { app.run() }
+    }
 }
