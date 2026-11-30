@@ -110,7 +110,7 @@ final class IPCServer {
             throw EarqError("ipc_error", "bind(\(path)): \(e)")
         }
         chmod(path, 0o600)
-        guard listen(fd, 32) == 0 else { close(fd); fd = -1; throw EarqError("ipc_error", "listen() failed") }
+        guard listen(fd, SOMAXCONN) == 0 else { close(fd); fd = -1; throw EarqError("ipc_error", "listen() failed") }
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: acceptQueue)
         let lfd = fd

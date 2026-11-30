@@ -250,22 +250,7 @@ struct IPCCapacityTests {
         let d = try Daemon()
         var clients: [Int32] = []
         defer { for fd in clients { close(fd) } }
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
-            for (i, byte) in d.paths.socketURL.path.utf8.enumerated() { buf[i] = byte }
-        }
-        for _ in 0..<128 {
-            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-            try #require(fd >= 0)
-            clients.append(fd)
-            let rc = withUnsafePointer(to: &addr) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                }
-            }
-            try #require(rc == 0)
-        }
+        for _ in 0..<128 { clients.append(try rawConnect(d)) }
         #expect(try d.client.call("ping", timeout: 2)["pong"].bool == true)
     }
 

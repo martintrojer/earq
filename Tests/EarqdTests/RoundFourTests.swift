@@ -13,16 +13,21 @@ func rawConnect(_ d: Daemon) throws -> Int32 {
     withUnsafeMutableBytes(of: &addr.sun_path) { buf in
         for (i, byte) in d.paths.socketURL.path.utf8.enumerated() { buf[i] = byte }
     }
-    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-    try #require(fd >= 0)
-    let rc = withUnsafePointer(to: &addr) {
-        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+    // A slow runner may not drain the listen backlog as fast as we connect: retry briefly.
+    let end = ProcessInfo.processInfo.systemUptime + 5
+    while true {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(fd >= 0)
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
         }
+        if rc == 0 { return fd }
+        close(fd)
+        try #require(ProcessInfo.processInfo.systemUptime < end, "connect kept failing: errno \(errno)")
+        usleep(10_000)
     }
-    if rc != 0 { close(fd) }
-    try #require(rc == 0)
-    return fd
 }
 
 /// Room for a few hundred sockets in this process even under a 256-descriptor default.
@@ -39,7 +44,7 @@ final class BackgroundCLI: @unchecked Sendable {
     private var value: (exit: Int32, stdout: String)?
     init(_ d: Daemon, _ args: [String]) {
         let env = CLIEnv(paths: d.paths, appSearchPaths: [])
-        DispatchQueue.global().async {
+        Thread.detachNewThread {  // dedicated thread, see BackgroundWait
             let r = runCLI(args, env: env)
             self.value = (r.exit, r.stdout)
             self.done.signal()

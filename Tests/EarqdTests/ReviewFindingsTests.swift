@@ -258,7 +258,7 @@ struct IOBoundaryTests {
         let done = DispatchSemaphore(value: 0)
         let io = f.io
         let inPtr = UnsafePointer(inp.unsafePointer), outPtr = out.unsafeMutablePointer
-        DispatchQueue.global(qos: .userInteractive).async {
+        Thread.detachNewThread {  // a dedicated thread: the GCD pool is tiny on CI runners
             for _ in 0..<n { earq_io_render(io, inPtr, outPtr) }
             done.signal()
         }
@@ -381,7 +381,8 @@ struct ConfigRecoveryTests {
 
 // MARK: daemon_audio_wait_returns_early
 
-/// A `--wait` call on its own connection and thread; `result()` blocks until it returns.
+/// A `--wait` call on its own connection and dedicated OS thread (not the GCD pool, which a few
+/// blocked calls can exhaust on a small CI runner); `result()` blocks until it returns.
 final class BackgroundWait: @unchecked Sendable {
     private let done = DispatchSemaphore(value: 0)
     private var value: Result<JSONValue, Error>?
@@ -389,7 +390,7 @@ final class BackgroundWait: @unchecked Sendable {
         let client = IPCClient(socketPath: d.paths.socketURL.path, timeout: 10)
         var p = params
         p["wait"] = .bool(true)
-        DispatchQueue.global().async {
+        Thread.detachNewThread {
             self.value = Result { try client.call(method, p, timeout: 330) }
             self.done.signal()
         }
