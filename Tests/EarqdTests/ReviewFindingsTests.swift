@@ -290,19 +290,17 @@ struct ConfigRecoveryTests {
 
 @Suite("--wait contract")
 struct WaitContractTests {
-    @Test func waitRefusesRunsLongerThanTheCLITimeout() throws {
+    @Test func waitSupportsFullValidSweepRangeAndRejectsOverCap() throws {
         let d = try Daemon()
         try d.setUpPresetA()
         try d.arm()
-        try d.fastSweeps(0.01)                                  // 500 → 2000 Hz = 200 s (< 300 s cap)
-        let p: [String: JSONValue] = ["from_hz": .number(500), "to_hz": .number(2000), "wait": .bool(true)]
-        #expect(d.error("tone.sweep", p) == "wait_too_long")
+        try d.fastSweeps(0.01)                                  // 200 → 3200 Hz = 400 s (> 300 s DSP cap)
+        let p: [String: JSONValue] = ["from_hz": .number(200), "to_hz": .number(3200), "wait": .bool(true)]
+        #expect(d.error("tone.sweep", p) == "invalid_tone")
         #expect(try d.call("tone.status")["status"].string == "idle")   // nothing started
-        // through the real CLI too
-        let r = runCLI(["tone", "sweep", "--from", "500", "--to", "2000", "--wait"], env: CLIEnv(paths: d.paths, appSearchPaths: []))
-        #expect(r.exit == 1 && r.stdout.contains("wait_too_long"))
-        // the same sweep without --wait is fine and keeps running
+        // valid 200 s sweep (within 300 s DSP cap and 310 s --wait budget) starts cleanly
         #expect(try d.call("tone.sweep", ["from_hz": .number(500), "to_hz": .number(2000)])["status"].string == "running")
+        _ = try d.call("tone.stop")
     }
 
     @Test func waitReturnsOnlyAfterTheRunEnds() throws {

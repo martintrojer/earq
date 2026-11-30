@@ -303,7 +303,7 @@ private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue 
         if a.flags.contains("hold-silence") { p["hold_silence"] = .bool(true) }
         if a.flags.contains("wait") { p["wait"] = .bool(true) }
     }
-    let waitT: TimeInterval? = a.flags.contains("wait") ? 120 : nil
+    let waitT: TimeInterval? = a.flags.contains("wait") ? 330 : nil
     switch sub {
     case "sweep":
         guard let f = try a.hz("from"), let t = try a.hz("to") else { throw EarqError("usage", "tone sweep --from <hz> --to <hz>") }

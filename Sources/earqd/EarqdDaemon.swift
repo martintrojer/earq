@@ -696,7 +696,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         // in-place edits do not touch the directory vnode: poll slot and config stamps too
         if now.timeIntervalSince(lastSlotPoll) > 1 {
             lastSlotPoll = now
-            if configFileStamp() != configStamp { configFileChanged() }
+            if configError != nil || configFileStamp() != configStamp { configFileChanged() }
             for i in 0..<2 { if let n = slotName(i), mtime(n) != slots[i].mtime { loadSlot(i, force: false); notify() } }
         }
         updateIO()
@@ -781,9 +781,9 @@ final class EarqdDaemon: AudioBackendDelegate {
         return min(l, -20)   // compiled post-DSP ceiling is local-only
     }
 
-    /// `--wait` must finish inside the CLI's socket timeout (120 s in EarqCore/CLI.swift) with
-    /// margin. Longer runs are refused up front instead of returning while still playing.
-    static let maxWaitSeconds = 110.0
+    /// `--wait` must finish inside the CLI's socket timeout (330 s in EarqCore/CLI.swift) with
+    /// margin, covering the full 300 s DSP sweep cap.
+    static let maxWaitSeconds = 310.0
 
     private func checkWait(_ p: [String: JSONValue], duration: Double) throws {
         guard bool(p["wait"]) == true, duration > Self.maxWaitSeconds else { return }
