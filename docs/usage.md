@@ -51,7 +51,7 @@ The agent drives the CLI while you listen and answer short questions:
    - Click **Arm tones for current output** in the menubar.
    - The agent runs three short overlapping `1/3`-octave pink-noise chunks (`800–4500`, `3200–11500`, `8500–16000 Hz`). Each stops automatically to silence.
    - Before each sweep the agent tells you what you'll hear and what a peak (a harsh, whistly or ringing edge poking out of the hiss) or a dip (the hiss briefly thinning or going hollow) sounds like.
-   - Press **Esc** the moment something sticks out, then just tell the agent "peak" or "dip". Esc is the only hotkey and exists only while a sweep plays (the menubar also has **Stop**). The agent rehearses this once with a short tone before the first scan.
+   - Press **⌘'** (Command + apostrophe) the moment something sticks out, then just tell the agent "peak" or "dip". It is the only hotkey, it works whichever app is in front, and it exists only while a sweep plays (the menubar also has **Stop**). The agent rehearses it once with a short tone before the first scan. If it doesn't work, turn off **Secure Keyboard Entry** in your terminal's menu, or use the menubar Stop.
    - The agent starts from **measurement hints** (`earq profile hints`): narrow problem areas from the AutoEq data for your headphone, scanned as short windows (optionally repeated with `--loops`). If you hear nothing, it slows down, repeats, or switches signal (`pink-oct`, `pink-sixth`, `warble`, `sine`, `--pulse`) — or skips hunting and plays an OFF-vs-ON burst at the hint.
    - Ignore broad ear-canal loudness (~3 kHz rise, >12 kHz natural roll-off)—only mark sharp local spikes/holes.
    - In silence, the agent plays short ~5.5 s **OFF-vs-ON** (or **A-vs-B** bracket) audition bursts that auto-stop to silence so you can dial in the top 2–4 anomalies without ear fatigue.
@@ -63,7 +63,7 @@ The agent drives the CLI while you listen and answer short questions:
 
 ### EQ school (optional)
 
-Before the first real scan, the agent can offer a few minutes of training. It hides artificial peaks and dips of known size in short sweeps through a smooth region of your headphone's measurement; you press **Esc** when you hear one, and the agent tells you afterwards what was there. Some sweeps have nothing hidden, to check for guessing.
+Before the first real scan, the agent can offer a few minutes of training. It hides artificial peaks and dips of known size in short sweeps through a smooth region of your headphone's measurement; you press **⌘'** when you hear one, and the agent tells you afterwards what was there. Some sweeps have nothing hidden, to check for guessing.
 
 Everything is stored in your **listener profile** (`~/Library/Application Support/earq/listener.json`): your reaction time, the smallest peaks and dips you reliably hear, and which test sound and speed work best for you. It carries over to every headphone and future session, and the agent uses it to tune the real scans (for example your own reaction delay instead of a guess, and your easiest signal). Ask the agent "what have you learned about my hearing?" to see it, or "reset my listener profile" to start over.
 

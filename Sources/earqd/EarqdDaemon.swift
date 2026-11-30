@@ -1159,6 +1159,8 @@ final class EarqdDaemon: AudioBackendDelegate {
             "status": .string(running ? "running" : arming.isArmed ? "idle" : "armed_required"),
             "run_id": opt(tone?.runId),
             "hold_silence": .bool(holdSilence),
+            "stop_hotkey": .string(config.sweep.stopHotkey),
+            "hotkey": .string(hotkeyState),
             "stops": .array(marks.map { jsonValue($0) }),
             "armed": .bool(arming.isArmed),
             "route": opt(arming.currentRoute),
@@ -1341,6 +1343,11 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
     }
     func uiDisarm() { queue.sync { disarmTones() } }
+
+    /// The menubar reports whether the stop hotkey is live ("registered", "idle", "failed: ...").
+    /// Headless daemons never register one.
+    private var hotkeyState = "unavailable: headless (no menubar)"
+    func setHotkeyState(_ s: String) { queue.async { self.hotkeyState = s } }
 
     // MARK: IPC
 

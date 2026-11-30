@@ -162,6 +162,18 @@ struct IPCTests {
         #expect(try d.call("tone.stop")["stopped_at"] == .null)
     }
 
+    @Test func stopHotkeyDefaultsToCommandQuoteAndReportsItsState() throws {
+        let d = try Daemon()
+        let st = try d.call("tone.status")
+        #expect(st["stop_hotkey"].string == "cmd+'")
+        #expect(st["hotkey"].string?.hasPrefix("unavailable: headless") == true)  // no menubar in tests
+        for ok in ["cmd+;", "cmd+\\", "cmd+/", "cmd+shift+period", "f13", "space"] {
+            #expect(d.error("config", ["key": .string("sweep.stop_hotkey"), "value": .string(ok)]) == nil, "\(ok)")
+        }
+        #expect(
+            d.error("config", ["key": .string("sweep.stop_hotkey"), "value": .string("cmd+nope")]) == "invalid_value")
+    }
+
     @Test func signalVariantsAndPulseAreAccepted() throws {
         let d = try Daemon()
         try d.setUpPresetA()

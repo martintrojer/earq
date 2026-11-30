@@ -42,7 +42,7 @@ echo "== compiler warnings (Swift -warnings-as-errors, C -Wall -Wextra -Wpedanti
 # Separate scratch path so strict flags never invalidate the normal build cache.
 swift build "${SANDBOX[@]}" --build-tests --scratch-path .build/lint \
   -Xswiftc -warnings-as-errors \
-  -Xcc -Wall -Xcc -Wextra -Xcc -Wpedantic -Xcc -Wno-nullability-extension \
+  -Xcc -Wall -Xcc -Wextra -Xcc -Wpedantic -Xcc -Wno-nullability-extension -Xcc -Wno-newline-eof \
   -Xcc -Wshadow -Xcc -Wconversion -Xcc -Wno-sign-conversion -Xcc -Werror
 
 echo "== clang static analyzer (earq_dsp)"

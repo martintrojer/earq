@@ -17,7 +17,7 @@ You don't operate it with sliders. Your AI coding agent (Claude Code, Codex, Cur
 
 - **Personal EQ per headphone.** Measurement for the bass, your ears for the treble: the agent imports the AutoEq data for your headphone, then hunts the narrow peaks and dips that are specific to your head, guided by where the measurement says to look.
 - **A tool that learns you.** A persistent **listener profile** (reaction time, the smallest peaks and dips you reliably hear, your easiest test signal and sweep speed) feeds every scan. Faults you can't hear by ear are auditioned A/B instead of hunted; your stops are corrected by your own reaction time, not a guess.
-- **Low-fatigue by design.** Short sweeps, one **Esc** key to stop, then just say "peak" or "dip". Auto-stopping OFF-vs-ON bursts let you answer in silence.
+- **Low-fatigue by design.** Short sweeps, one **⌘'** key to stop, then just say "peak" or "dip". Auto-stopping OFF-vs-ON bursts let you answer in silence.
 - **Compare instantly.** Unlimited headphones, each remembering its own **A/B** pair, with clickless switching against **Off**.
 - **Hearing safety built in.** Tones start at `-45 dBFS`, need your local OK per output, abort on sleep/unplug, and pass a hard `-20 dBFS` ceiling the agent cannot raise.
 - **Yours, in plain files.** Profiles and your listener profile are readable JSON in a git repo; AutoEq `ParametricEQ.txt` import/export.

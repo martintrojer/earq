@@ -180,7 +180,7 @@ public struct Config: Codable, Equatable, Sendable {
         public init(
             signal: String = "pink-third", octavesPerSecond: Double = 0.12,
             reactionMs: Double = 1500, auditionWidthOctaves: Double = 0.67,
-            levelDbfs: Double = -45, stopHotkey: String = "escape", pulse: Bool = false
+            levelDbfs: Double = -45, stopHotkey: String = "cmd+'", pulse: Bool = false
         ) {
             self.signal = signal; self.octavesPerSecond = octavesPerSecond
             self.reactionMs = reactionMs; self.auditionWidthOctaves = auditionWidthOctaves

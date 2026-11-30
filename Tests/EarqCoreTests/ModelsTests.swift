@@ -50,7 +50,7 @@ import Testing
     #expect(c.sweep.levelDbfs == -50)
     #expect(c.sweep.signal == "pink-third")
     #expect(c.sweep.octavesPerSecond == 0.12)
-    #expect(c.sweep.stopHotkey == "escape")
+    #expect(c.sweep.stopHotkey == "cmd+'")
     #expect(c.autoeq.formFactor == "over-ear")
     #expect(c.autoeq.cacheDir == "~/Library/Application Support/earq/autoeq-cache")
     #expect(c.switch.crossfadeMs == 10)

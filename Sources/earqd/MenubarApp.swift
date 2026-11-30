@@ -19,6 +19,16 @@ struct HotKeySpec: Equatable {
         "y": kVK_ANSI_Y, "z": kVK_ANSI_Z, "0": kVK_ANSI_0, "1": kVK_ANSI_1, "2": kVK_ANSI_2, "3": kVK_ANSI_3,
         "4": kVK_ANSI_4, "5": kVK_ANSI_5, "6": kVK_ANSI_6, "7": kVK_ANSI_7, "8": kVK_ANSI_8, "9": kVK_ANSI_9,
         "space": kVK_Space, "escape": kVK_Escape, "esc": kVK_Escape,
+        "'": kVK_ANSI_Quote, "quote": kVK_ANSI_Quote, ";": kVK_ANSI_Semicolon, "semicolon": kVK_ANSI_Semicolon,
+        "\\": kVK_ANSI_Backslash, "backslash": kVK_ANSI_Backslash, "/": kVK_ANSI_Slash, "slash": kVK_ANSI_Slash,
+        ",": kVK_ANSI_Comma, "comma": kVK_ANSI_Comma, ".": kVK_ANSI_Period, "period": kVK_ANSI_Period,
+        "[": kVK_ANSI_LeftBracket, "]": kVK_ANSI_RightBracket, "-": kVK_ANSI_Minus, "=": kVK_ANSI_Equal,
+        "f13": kVK_F13, "f14": kVK_F14, "f15": kVK_F15, "f16": kVK_F16, "f17": kVK_F17, "f18": kVK_F18, "f19": kVK_F19,
+    ]
+    private static let names: [Int: String] = [
+        kVK_Escape: "Esc", kVK_Space: "Space", kVK_ANSI_Quote: "'", kVK_ANSI_Semicolon: ";", kVK_ANSI_Backslash: "\\",
+        kVK_ANSI_Slash: "/", kVK_ANSI_Comma: ",", kVK_ANSI_Period: ".", kVK_ANSI_LeftBracket: "[",
+        kVK_ANSI_RightBracket: "]", kVK_ANSI_Minus: "-", kVK_ANSI_Equal: "=",
     ]
 
     init?(_ s: String) {
@@ -37,7 +47,7 @@ struct HotKeySpec: Equatable {
             }
         }
         keyCode = UInt32(code); modifiers = mods
-        display = disp + ([kVK_Escape: "Esc", kVK_Space: "Space"][code] ?? key.uppercased())
+        display = disp + (Self.names[code] ?? key.uppercased())
     }
 }
 
@@ -69,9 +79,12 @@ final class HotKeyCenter {
             GetApplicationEventTarget(), cb, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
     }
 
-    func register(_ keys: [(Action, HotKeySpec)]) {
+    /// Returns the keys that could not be registered, with their OSStatus.
+    @discardableResult
+    func register(_ keys: [(Action, HotKeySpec)]) -> [(HotKeySpec, OSStatus)] {
         unregister()
         installHandler()
+        var failed: [(HotKeySpec, OSStatus)] = []
         for (a, k) in keys {
             var ref: EventHotKeyRef?
             let s = RegisterEventHotKey(
@@ -80,10 +93,12 @@ final class HotKeyCenter {
             if s == noErr, let ref {
                 refs.append(ref)
             } else {
+                failed.append((k, s))
                 FileHandle.standardError.write(
                     Data("earqd [warn] hotkey \(k.display) unavailable (\(s)); use the menubar\n".utf8))
             }
         }
+        return failed
     }
 
     func unregister() {
@@ -193,6 +208,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        daemon.setHotkeyState("idle")
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         menu.delegate = self
         menu.autoenablesItems = false
@@ -240,16 +256,25 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 hotkeys.unregister(); registeredKeys = []
                 daemon.log("info", "sweep ended: global hotkeys unregistered")
             }
+            daemon.setHotkeyState("idle")
             return
         }
         let s = model.config.sweep
         let want = [s.stopHotkey]
         guard want != registeredKeys || !hotkeys.isRegistered else { return }
         var keys: [(HotKeyCenter.Action, HotKeySpec)] = []
-        if let k = HotKeySpec(s.stopHotkey) { keys.append((.stop, k)) }
-        hotkeys.register(keys)
+        guard let k = HotKeySpec(s.stopHotkey) else {
+            daemon.setHotkeyState("failed: unparseable \(s.stopHotkey)"); return
+        }
+        keys.append((.stop, k))
+        let failed = hotkeys.register(keys)
         registeredKeys = want
-        daemon.log("info", "sweep running: registered \(keys.map(\.1.display).joined(separator: " "))")
+        if let f = failed.first {
+            daemon.setHotkeyState("failed: \(f.0.display) unavailable (OSStatus \(f.1)); use the menubar Stop")
+        } else {
+            daemon.setHotkeyState("registered")
+            daemon.log("info", "sweep running: registered \(k.display)")
+        }
     }
 
     /// Tone completion is sample-counted in earq_dsp; poll so the menu (and hotkeys) follow it,
