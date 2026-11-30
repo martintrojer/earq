@@ -43,6 +43,8 @@ struct AudioSnapshot: Equatable {
     var outputPresent = false
     var outputName: String?
     var aggregateReady = false
+    /// Bumped each time an aggregate is created: tone arming is bound to one route instance.
+    var aggregateInstance = 0
     var aggregateError: String?
     var tapSource: InputSource?
     var tapAttached = false
@@ -334,6 +336,7 @@ final class CoreAudioBackend: AudioBackend {
         }
         procID = proc
         snapshot.aggregateReady = true; snapshot.aggregateError = nil
+        snapshot.aggregateInstance += 1
         snapshot.tapAttached = tapUUID != nil
         for (sel, scope) in [
             (kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),

@@ -258,6 +258,8 @@ struct RouteArming: Equatable {
 
     private(set) var armedRoute: String?
     private(set) var currentRoute: String?
+    /// Backend route instance (aggregate) behind `currentRoute`; a rebuild under the same UID is a new route.
+    private(set) var currentInstance: Int?
     private(set) var generation: UInt64 = 0
 
     var isArmed: Bool { armedRoute != nil && armedRoute == currentRoute }
@@ -272,10 +274,11 @@ struct RouteArming: Equatable {
     }
     mutating func disarm() { armedRoute = nil }
 
-    /// Returns true when the route actually changed (the caller aborts any tone).
-    mutating func update(route: String?) -> Bool {
-        guard route != currentRoute else { return false }
-        currentRoute = route
+    /// Returns true when the route (UID or backend instance) changed; the caller aborts any tone.
+    mutating func update(route: String?, instance: Int? = nil) -> Bool {
+        let inst = route == nil ? nil : instance
+        guard route != currentRoute || inst != currentInstance else { return false }
+        currentRoute = route; currentInstance = inst
         generation &+= 1
         armedRoute = nil
         return true

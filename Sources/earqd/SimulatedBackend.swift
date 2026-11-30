@@ -74,6 +74,7 @@ final class SimulatedBackend: AudioBackend {
         }
         if !snapshot.aggregateReady, let dev {
             snapshot.aggregateReady = true; aggregateUID = dev.uid
+            snapshot.aggregateInstance += 1
             snapshot.sampleRate = dev.rate
             lock.lock(); rate = dev.rate; lock.unlock()
             snapshot.formatGeneration += 1
@@ -124,9 +125,18 @@ final class SimulatedBackend: AudioBackend {
         lock.lock(); feedInput = snapshot.tapAttached && snapshot.sourceRunningOutput && !tccDenied; lock.unlock()
     }
 
+    /// Next revalidation finds the aggregate dead (like kAudioDevicePropertyDeviceIsAlive == 0).
+    private var aggregateDead = false
+    func killAggregate() { aggregateDead = true }
+
     func revalidateFormat() {
         setIO(false)
         clearMaps()
+        if aggregateDead {
+            aggregateDead = false
+            snapshot.aggregateReady = false; snapshot.tapAttached = false; aggregateUID = nil
+            return
+        }
         guard snapshot.aggregateReady, let d = devices.first(where: { $0.uid == aggregateUID && $0.present }) else {
             snapshot.aggregateReady = false; snapshot.tapAttached = false; return
         }

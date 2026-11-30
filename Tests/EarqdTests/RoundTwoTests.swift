@@ -30,3 +30,24 @@ struct IPCIntegerTests {
         #expect(try d.call("ping")["pong"].bool == true)
     }
 }
+
+@Suite("route instance arming")
+struct RouteInstanceTests {
+    @Test func rebuildingTheAggregateForTheSameUIDDisarmsAndAbortsTheTone() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.fastSweeps(0.1)
+        try d.arm()
+        let shown = try d.call("tone.status")
+        try d.call("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "hold_silence": .bool(true)])
+        let s = try d.call("debug.rebuild")
+        #expect(s["output"]["aggregate"].string == "ready" && s["tone"]["route"].string == "sim-dac")
+        #expect(s["tone"]["armed"].bool == false)
+        #expect(s["tone"]["run"]["outcome"].string == "aborted: route_change")
+        #expect(s["tone"]["hold_silence"].bool == false)
+        #expect(d.error("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000)]) == "not_armed")
+        // a confirmation shown for the old aggregate no longer arms
+        #expect(
+            d.error("debug.arm", ["route": shown["route"], "generation": shown["route_generation"]]) == "route_changed")
+    }
+}

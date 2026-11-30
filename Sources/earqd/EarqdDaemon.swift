@@ -654,7 +654,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         let s = backend.snapshot
         let route = s.outputPresent && s.aggregateReady ? config.output.device : nil
         let before = arming.currentRoute
-        if arming.update(route: route) {
+        if arming.update(route: route, instance: s.aggregateInstance) {
             abortTone("route_change")
             log(.info, "output route \(before ?? "none") → \(route ?? "none"); tones disarmed")
         }
@@ -1596,6 +1596,10 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "debug.sleep": handleSleep()
         case "debug.wake": handleWake(delay: 0)
         case "debug.stall": sim.simulateStall()
+        case "debug.rebuild":
+            // The aggregate dies and is rebuilt for the same UID and rate within one event.
+            sim.killAggregate()
+            backendFormatChanged()
         case "debug.tcc": sim.setTCC(denied: bool(p["denied"]) ?? true)
         default: throw EarqError("unknown_method", "unknown debug method \(method)")
         }
