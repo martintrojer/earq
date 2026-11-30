@@ -246,7 +246,13 @@ struct CeilingAndArmingTests {
         #expect(try d.call("tone.status")["run"].isNull)  // nothing ever played
     }
 
-    @Test func debugArmingNeedsSimulate() throws {
+    @Test(
+        .enabled(
+            if: ProcessInfo.processInfo.environment["EARQD_TEST_REAL_HAL"] == "1"
+                && ProcessInfo.processInfo.environment["CI"] == nil,
+            "requires EARQD_TEST_REAL_HAL=1 outside CI (registers Core Audio listeners)")
+    )
+    func debugArmingNeedsSimulate() throws {
         // Core Audio backend, but detached with no output.device: no aggregate, tap or IO is created.
         var tmpl = Array("/tmp/eqd-XXXXXX".utf8CString)
         let dir = URL(fileURLWithPath: String(cString: try #require(mkdtemp(&tmpl))))
