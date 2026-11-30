@@ -745,7 +745,7 @@ void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r, fl
                 y[ch] = 0;
             } else {
                 double magnitude = fabs(y[ch]);
-                if (!tone_playing && env * magnitude > peak) peak = env * magnitude;
+                if (!tone_playing && audible && magnitude > peak) peak = magnitude;
                 if (magnitude > ceiling) {
                     if (tone_playing)
                         limited = true;
