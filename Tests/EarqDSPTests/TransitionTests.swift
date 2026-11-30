@@ -177,3 +177,19 @@ func rateChangeFadesInImmediatelyEvenWithSlowBassFilter(_ interruptWithTone: Boo
     let actual = dsp.render(input.count, left: input).0.suffix(960).map { abs(Double($0)) }.max()!
     #expect(abs(actual - 0.1 * pow(10, 6.0 / 20)) < 1e-6)
 }
+
+@Test func immediateSwitchIsOneShotAndLaterEditsStillFade() throws {
+    let dsp = try DSP()
+    defer { earq_engine_destroy(dsp.e) }
+    try dsp.publish(chain(preamp: -6))
+    try #require(earq_engine_set_state(dsp.e, 0, 10) == EARQ_OK)  // configured live-edit fade
+    try #require(earq_engine_set_state_once(dsp.e, 0, 0) == EARQ_OK)  // startup: switch at once
+    let ones = [Float](repeating: 0.5, count: 1000)
+    let g6 = 0.5 * pow(10, -6.0 / 20), g26 = 0.5 * pow(10, -26.0 / 20)
+    #expect(abs(Double(dsp.render(1, left: ones).0[0]) - g6) < 1e-7)  // no fade from flat
+    try dsp.publish(chain(preamp: -26))  // a later live edit still crossfades over 10 ms
+    let edit = dsp.render(480, left: ones).0
+    #expect(abs(Double(edit[0]) - (g6 + (g26 - g6) / 480)) < 1e-6)
+    #expect(abs(Double(edit[240]) - (g6 + (g26 - g6) * 241 / 480)) < 1e-6)
+    #expect(abs(Double(edit[479]) - g26) < 1e-7)
+}

@@ -71,6 +71,9 @@ earq_status earq_engine_publish(earq_engine *engine, uint32_t slot, earq_chain *
  * then fades linearly. Zero switches immediately. Live edits use the last
  * configured fade time. Pending music transitions wait while a tone plays. */
 earq_status earq_engine_set_state(earq_engine *engine, uint32_t state, double crossfade_ms);
+/* Same selection, but transition_ms applies to this switch only: the live-edit
+ * fade configured by set_state is kept (e.g. an immediate switch at startup). */
+earq_status earq_engine_set_state_once(earq_engine *engine, uint32_t state, double transition_ms);
 /* Free retired chains not referenced by a pending or in-flight publication.
  * Can reclaim superseded chains even with IO stopped. Returns number freed. */
 uint32_t earq_engine_reclaim(earq_engine *engine);

@@ -259,7 +259,9 @@ final class EarqdDaemon: AudioBackendDelegate {
             backend.delegate = self
             backend.start(queue: queue)
             reloadSlots(force: true)
-            applyEngineState(fade: 0)
+            // Restore the saved preset without fading in from flat; live edits keep the configured fade.
+            applyEngineState()
+            earq_engine_set_state_once(engine, Self.engineIndex(config.state), 0)
             reconcile()
         }
         let srv = IPCServer(path: paths.socketURL.path) { [unowned self] in self.handle($0) }
@@ -639,8 +641,8 @@ final class EarqdDaemon: AudioBackendDelegate {
 
     private static func engineIndex(_ s: EarqState) -> UInt32 { s == .a ? 0 : s == .b ? 1 : 2 }
 
-    private func applyEngineState(fade: Double? = nil) {
-        earq_engine_set_state(engine, Self.engineIndex(config.state), fade ?? config.switch.crossfadeMs)
+    private func applyEngineState() {
+        earq_engine_set_state(engine, Self.engineIndex(config.state), config.switch.crossfadeMs)
     }
 
     // MARK: audio reconciliation (desired → effective)
@@ -676,8 +678,8 @@ final class EarqdDaemon: AudioBackendDelegate {
         } else {
             rateError = "engine rejected sample rate \(fmt(r)) Hz"
         }
+        // The engine keeps its state and fade across a rate change and fades the music back in.
         reloadSlots(force: true)
-        applyEngineState(fade: 0)
     }
 
     private var toneBusy: Bool { tone?.state == .running }

@@ -84,11 +84,11 @@ static void reap_requests(earq_engine *e, uint64_t ack) {
     }
 }
 
-static void publish(earq_engine *e, request *p) {
+static void publish_fade(earq_engine *e, request *p, double fade_ms) {
     p->epoch = ++e->epoch;
     p->music = selected(e);
     p->flat_gain = e->state == 2 ? e->off_gain : 1;
-    p->fade = (uint32_t)ceil(e->sr * (e->fade_ms / 1000));
+    p->fade = (uint32_t)ceil(e->sr * (fade_ms / 1000));
     p->tone = e->tone;
     request *unread = atomic_exchange_explicit(&e->mailbox, p, memory_order_acq_rel);
     if (unread) {
@@ -101,6 +101,8 @@ static void publish(earq_engine *e, request *p) {
     e->requests = p;
     reap_requests(e, atomic_load_explicit(&e->ack, memory_order_acquire));
 }
+
+static void publish(earq_engine *e, request *p) { publish_fade(e, p, e->fade_ms); }
 
 earq_engine *earq_engine_create(double sr, uint32_t max_frames) {
     if (!valid_rate(sr) || !max_frames) return NULL;
@@ -216,15 +218,23 @@ earq_status earq_engine_publish(earq_engine *e, uint32_t slot, earq_chain *c) {
     return EARQ_OK;
 }
 
-earq_status earq_engine_set_state(earq_engine *e, uint32_t state, double ms) {
+static earq_status select_state(earq_engine *e, uint32_t state, double ms, bool keep_fade) {
     if (!e || state > 2 || !(ms >= 0 && ms <= 10000)) return EARQ_ERR_INVALID;
     request *p = malloc(sizeof *p);
     if (!p) return EARQ_ERR_BUSY;
     e->state = state;
-    e->fade_ms = ms;
+    if (!keep_fade) e->fade_ms = ms;
     if (state < 2) e->off_gain = selected(e) ? selected(e)->program.gain : 1;
-    publish(e, p);
+    publish_fade(e, p, ms);
     return EARQ_OK;
+}
+
+earq_status earq_engine_set_state(earq_engine *e, uint32_t state, double ms) {
+    return select_state(e, state, ms, false);
+}
+
+earq_status earq_engine_set_state_once(earq_engine *e, uint32_t state, double ms) {
+    return select_state(e, state, ms, true);
 }
 
 static bool same_section(const svf *a, const svf *b) {
