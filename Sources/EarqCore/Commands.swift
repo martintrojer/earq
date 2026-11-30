@@ -241,7 +241,7 @@ public enum Commands {
         CommandSpec(
             path: ["train", "next"],
             summary: "Next training step: quiz rounds first, then blind sweeps (adaptive).",
-            args: [profileArg(required: false)]),
+            args: [profileArg("profile the recommended command trains on (default: slot A)", required: false)]),
         CommandSpec(
             path: ["train", "trial"], summary: "Blind training sweep with a hidden fault; graded when it ends.",
             args: [profileArg("profile (default: slot A)", required: false)],

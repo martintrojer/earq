@@ -370,3 +370,20 @@ private func band(fc: Double = 1000, gain: Double = 1, q: Double = 1, type: Stri
     #expect((apply.obj["applied"] as? [String: Any])?["sweep.reaction_ms"] as? Double == 10000)
     _ = mock
 }
+
+// MARK: 8. train next honours its profile argument
+
+@Test func trainNextResolvesAndForwardsItsProfile() throws {
+    let dir = try trainingSupport(["headphone": "h"])
+    let missing = cli(["train", "next", "does-not-exist"], dir)
+    #expect(missing.exit == 1 && missing.obj["error"] as? String == "profile_not_found", "\(missing.raw)")
+    let named = cli(["train", "next", "h/main"], dir)
+    #expect(named.exit == 0 && named.obj["profile"] as? String == "h/main")
+    #expect((named.obj["command"] as? String)?.hasPrefix("earq train quiz h/main --kind ") == true, "\(named.raw)")
+    // short names resolve against the active headphone
+    #expect(cli(["train", "next", "main"], dir).obj["profile"] as? String == "h/main")
+    // without one, the recommended command uses slot A, as before
+    let bare = cli(["train", "next"], dir)
+    #expect(bare.exit == 0 && bare.obj["profile"] is NSNull)
+    #expect((bare.obj["command"] as? String)?.hasPrefix("earq train quiz --kind ") == true)
+}

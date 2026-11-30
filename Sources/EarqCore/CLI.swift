@@ -527,16 +527,18 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
                 }),
         ])
     case "next":
+        // a named profile must exist, and the recommended command trains on it
+        let profile = a.pos.isEmpty ? nil : try trainingProfile(a, st, cfg).name
         let n = ListenerStats.next(try listener.load(), stimuli: trainingStimuli, ops: cfg.sweep.octavesPerSecond)
-        var argvOut = [
-            "earq", "train", n.mode == .quiz ? "quiz" : "trial", "--kind", n.kind.rawValue, "--signal",
-            n.signal.rawValue,
-        ]
+        var argvOut = ["earq", "train", n.mode == .quiz ? "quiz" : "trial"]
+        if let p = profile { argvOut.append(p) }
+        argvOut += ["--kind", n.kind.rawValue, "--signal", n.signal.rawValue]
         if n.kind != .none { argvOut += ["--gain", fmt(abs(n.gainDb)), "--q", fmt(n.q)] }
         if n.pulse { argvOut.append("--pulse") }
         return .object([
             "mode": .string(n.mode.rawValue), "kind": .string(n.kind.rawValue), "gain_db": .number(n.gainDb),
             "q": .number(n.q), "signal": .string(n.signal.rawValue), "pulse": .bool(n.pulse),
+            "profile": profile.map { .string($0) } ?? .null,
             "command": .string(argvOut.joined(separator: " ")),
             "explain": .string(
                 n.mode == .quiz
