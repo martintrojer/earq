@@ -87,9 +87,10 @@ struct RunIDTests {
             mode: .quiz)
         try ListenerStore(url: d.paths.listenerURL).update {
             $0.trials.append(old)
-            $0.trials.append(Trial(
-                runId: "legacy-id", date: old.date, headphone: nil, profile: nil, signal: .sine, pulse: false,
-                ops: 0, fault: .none, fromHz: 1000, toHz: 2000, detected: false, stopHz: nil, reactionMs: nil))
+            $0.trials.append(
+                Trial(
+                    runId: "legacy-id", date: old.date, headphone: nil, profile: nil, signal: .sine, pulse: false,
+                    ops: 0, fault: .none, fromHz: 1000, toHz: 2000, detected: false, stopHz: nil, reactionMs: nil))
         }
         try d.restart()
         try d.setUpPresetA()
@@ -170,7 +171,7 @@ struct ClippingStatusTests {
     @Test func musicClippingIsReportedAndDecays() throws {
         let d = try Daemon()
         let json = #"{"preamp_db": 46, "bands": []}"#  // the simulated 0.01 sine reaches 2.0
-        try d.store.apply(name: "hot", json: Data(json.utf8))
+        _ = try d.store.apply(name: "hot", json: Data(json.utf8))
         try d.call("config", ["key": .string("output.device"), "value": .string("sim-dac")])
         try d.call("slots", ["a": .string("hot")])
         try d.call("use", ["state": .string("a")])
@@ -186,7 +187,7 @@ struct ClippingStatusTests {
     @Test func rateChangeClearsClipping() throws {
         let d = try Daemon()
         let json = #"{"preamp_db": 46, "bands": []}"#
-        try d.store.apply(name: "hot", json: Data(json.utf8))
+        _ = try d.store.apply(name: "hot", json: Data(json.utf8))
         try d.call("config", ["key": .string("output.device"), "value": .string("sim-dac")])
         try d.call("slots", ["a": .string("hot")])
         try d.call("use", ["state": .string("a")])
@@ -279,7 +280,8 @@ struct AutoHeadroomTests {
         withUnsafeMutableBytes(of: &d.bands) { raw in
             let b = raw.bindMemory(to: earq_band.self)
             for (i, x) in bands.enumerated() {
-                b[i] = earq_band(type: EARQ_BAND_PEAK, channel: EARQ_CH_BOTH, fc_hz: x.0, gain_db: x.1, q: x.2, enabled: true)
+                b[i] = earq_band(
+                    type: EARQ_BAND_PEAK, channel: EARQ_CH_BOTH, fc_hz: x.0, gain_db: x.1, q: x.2, enabled: true)
             }
         }
         return earq_curve_peak_db(&d, EARQ_CH_BOTH, rate)
@@ -288,9 +290,10 @@ struct AutoHeadroomTests {
     @Test func autoPreampFollowsTheEngineRate() throws {
         let d = try Daemon()
         let bands: [(Double, Double, Double)] = [(16000, 12, 2), (23000, 12, 2)]
-        let json = #"{"preamp_db": 0, "bands": [{"type":"peak","fc_hz":16000,"gain_db":12,"q":2},"#
+        let json =
+            #"{"preamp_db": 0, "bands": [{"type":"peak","fc_hz":16000,"gain_db":12,"q":2},"#
             + #"{"type":"peak","fc_hz":23000,"gain_db":12,"q":2}]}"#
-        try d.store.apply(name: "air", json: Data(json.utf8))
+        _ = try d.store.apply(name: "air", json: Data(json.utf8))
         try d.call("config", ["key": .string("headroom.mode"), "value": .string("auto")])
         try d.call("config", ["key": .string("output.device"), "value": .string("sim-dac")])
         try d.call("slots", ["a": .string("air")])

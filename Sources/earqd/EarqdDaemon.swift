@@ -827,7 +827,9 @@ final class EarqdDaemon: AudioBackendDelegate {
         let nowClipped = lastClipAt.map { now.timeIntervalSince($0) < Self.clipHoldSeconds } ?? false
         if nowClipped != clipped {
             clipped = nowClipped
-            if clipped { log(.warn, "post-DSP music clipped (recent peak \(fmt(20 * log10(max(recentPeak, 1e-9)))) dBFS)") }
+            if clipped {
+                log(.warn, "post-DSP music clipped (recent peak \(fmt(20 * log10(max(recentPeak, 1e-9)))) dBFS)")
+            }
             notify()
         }
         _ = earq_engine_reclaim(engine)
@@ -861,7 +863,9 @@ final class EarqdDaemon: AudioBackendDelegate {
     private func seedRunIDs() {
         do {
             let ids = try ListenerStore(url: paths.listenerURL).load().trials.map(\.runId)
-            nextRun = ids.compactMap { $0.hasPrefix("run-") ? UInt64($0.dropFirst(4)) : nil }.filter { $0 < 1 << 53 }.max() ?? 0
+            nextRun =
+                ids.compactMap { $0.hasPrefix("run-") ? UInt64($0.dropFirst(4)) : nil }.filter { $0 < 1 << 53 }.max()
+                ?? 0
         } catch {
             log(.warn, "listener.json unreadable (\(Self.describe(error))); run IDs start from the clock")
             nextRun = UInt64(Date().timeIntervalSince1970)  // still unlikely to collide with old IDs

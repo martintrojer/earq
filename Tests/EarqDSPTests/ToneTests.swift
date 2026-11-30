@@ -402,7 +402,8 @@ private func maxStep(_ x: ArraySlice<Float>) -> Float { zip(x, x.dropFirst()).ma
     let first = dsp.render(4080, left: music, right: music).0
     var mark = earq_mark()
     try #require(earq_tone_mark_at(dsp.e, false, &mark) == EARQ_OK)
-    #expect(mark.timestamp_ms == 1000.0 * 3999 / 8000, "\(mark.timestamp_ms)")  // the mark clock starts with the first tone sample
+    // the mark clock starts with the first tone sample, not the music ramp
+    #expect(mark.timestamp_ms == 1000.0 * 3999 / 8000)
     let rest = dsp.render(16_200, left: music, right: music).0
     let all = first + rest
     #expect(all[0] == 0.5 && all[79] > 0 && all[79] < 0.01 && all[80] == 0)

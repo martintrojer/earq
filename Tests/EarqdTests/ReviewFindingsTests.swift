@@ -232,7 +232,8 @@ struct IOBoundaryTests {
         let out = f.list([f.buffer([Float](repeating: 7, count: 8), declared: 8, channels: 2)])
         var ts = AudioTimeStamp()
         #expect(
-            earq_io_proc(0, &ts, UnsafePointer(inp.unsafePointer), &ts, out.unsafeMutablePointer, &ts,
+            earq_io_proc(
+                0, &ts, UnsafePointer(inp.unsafePointer), &ts, out.unsafeMutablePointer, &ts,
                 UnsafeMutableRawPointer(f.io)) == 0)
         #expect(f.floats(out[0], 8).allSatisfy { abs($0 - 0.25) < 1e-6 })
         #expect(f.stats.heartbeat == 1)
