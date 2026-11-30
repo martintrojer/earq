@@ -57,40 +57,61 @@ typedef enum {
     EARQ_ERR_BUSY = 3
 } earq_status;
 
-/* Validate a description (finite gain, 0<q<=bounded, fc<Nyquist, band_count <= 128,
- * and <= 64 effective bands on each of L and R). */
+/* Validate all descriptors, including disabled bands. Rates: 1–768 kHz;
+ * fc >= 1e-8 * sample_rate and strictly below Nyquist; Q: [0.01, 50];
+ * band gain: ±60 dB; preamp/tilt: ±120 dB. At most 64 enabled bands per
+ * channel (the two synthesized tilt shelves have separate capacity). */
 earq_status earq_chain_validate(const earq_chain_desc *desc, double sample_rate);
 
 /* Chain lifecycle (non-realtime). */
 earq_chain *earq_chain_create(const earq_chain_desc *desc, double sample_rate);
 void earq_chain_destroy(earq_chain *chain);
 
-/* Engine lifecycle (non-realtime). */
+/* One serialized control context per engine for all calls except render and
+ * the atomic peak/clip queries. Render has exactly one consumer. Destroy and
+ * set_sample_rate require quiesced IO; a successful rate change rebuilds both
+ * slots, reinitializes render state and cancels any tone/hold. */
 earq_engine *earq_engine_create(double sample_rate, uint32_t max_frames);
 void earq_engine_destroy(earq_engine *engine);
 earq_status earq_engine_set_sample_rate(earq_engine *engine, double sample_rate);
 
-/* Atomic publish of a slot's chain. slot: 0 = A, 1 = B. Engine takes ownership;
- * retired chains are reclaimed via epoch/ack (see earq_engine_reclaim). */
+/* Atomic publish of a slot's chain. slot: 0 = A, 1 = B. Engine takes ownership
+ * only on EARQ_OK; NULL clears a slot. Call reclaim periodically off-thread. */
 earq_status earq_engine_publish(earq_engine *engine, uint32_t slot, earq_chain *chain);
-/* Select active state: 0 = A, 1 = B, 2 = Off (flat). Crossfade over crossfade_ms. */
+/* Select state: 0 = A, 1 = B, 2 = Off (flat with last selected preamp).
+ * Positive crossfade_ms warms changed filter state if needed (up to 2 s),
+ * then fades linearly. Zero switches immediately. Live edits use the last
+ * configured fade time. Pending music transitions wait while a tone plays. */
 earq_status earq_engine_set_state(earq_engine *engine, uint32_t state, double crossfade_ms);
 /* Free retired chains the IOProc has advanced past. Returns number freed. */
 uint32_t earq_engine_reclaim(earq_engine *engine);
 
-/* Real-time render. Interleaved or non-interleaved is the caller's choice:
- * this takes non-interleaved float32 channel buffers, in place allowed. */
+/* Real-time render of up to max_frames planar float32 frames. NULL input
+ * means silence, NULL output discards that channel, in-place use allowed. */
 void earq_engine_render(earq_engine *engine,
                         const float *in_l, const float *in_r,
                         float *out_l, float *out_r, uint32_t frames);
 
-/* Tone / sweep / audition control (sample-counted, auto-stopping). */
+/* Tone/sweep/audition control is sample-counted. Music is inaudible during
+ * the run, and resumes after the final sample unless hold_silence is set.
+ * Fractional-octave requests are rejected if either upper edge reaches
+ * Nyquist. Sweep duration is limited to 300 s (fixed frequency: 2.5 s). */
 typedef enum {
     EARQ_SIG_SINE = 0,
     EARQ_SIG_PINK_THIRD = 1,
     EARQ_SIG_PINK_OCT = 2,
     EARQ_SIG_PINK = 3
 } earq_signal;
+
+/* Pin a base at start, independently of playback. CURRENT (zero/default)
+ * snapshots the selected playback state, including Off's retained preamp.
+ * OFF explicitly uses unity-gain flat passthrough. */
+typedef enum {
+    EARQ_TONE_BASE_CURRENT = 0,
+    EARQ_TONE_BASE_A = 1,
+    EARQ_TONE_BASE_B = 2,
+    EARQ_TONE_BASE_OFF = 3
+} earq_tone_base;
 
 typedef struct {
     earq_signal signal;
@@ -100,13 +121,24 @@ typedef struct {
     double octaves_per_second;
     double level_dbfs;
     bool hold_silence;
+    earq_tone_base base;
 } earq_sweep_params;
 
 earq_status earq_tone_start_sweep(earq_engine *engine, const earq_sweep_params *p, uint64_t run_id);
+/* Cancels tone/hold by the next render call, without allocating. */
 earq_status earq_tone_stop(earq_engine *engine);
 bool earq_tone_active(const earq_engine *engine);
 double earq_tone_current_hz(const earq_engine *engine);
-/* Records a mark against the rendered sweep clock; returns raw_hz via out param. */
+/* Snapshot a mark at the last sample of the latest completed render buffer.
+ * Unavailable before rendering, after completion, or for broadband pink.
+ * The caller owns mark history and any reaction-delay correction. */
+typedef struct {
+    uint64_t run_id;
+    bool is_peak;
+    double raw_hz;
+    double timestamp_ms;
+} earq_mark;
+earq_status earq_tone_mark_at(const earq_engine *engine, bool is_peak, earq_mark *out);
 earq_status earq_tone_mark(earq_engine *engine, bool is_peak, double *out_raw_hz);
 
 /* Audition burst: OFF-vs-ON (candidate band_a), or bracket A-vs-B (band_a vs band_b),
@@ -136,20 +168,27 @@ typedef struct {
     double width_octaves;         /* --width; 0 = fixed tone */
     double level_dbfs;            /* clamped to the compiled post-DSP ceiling */
     bool hold_silence;
+    earq_tone_base base;
 } earq_audition_params;
 
 earq_status earq_tone_start_audition(earq_engine *engine, const earq_audition_params *p,
                                      uint64_t run_id);
 
-/* Peak metering (post-DSP). Reset-on-read. */
-double earq_engine_read_peak(earq_engine *engine); /* linear peak since last read */
+/* Post-EQ, pre-ceiling peak (linear, reset-on-read). Clip is sticky until a
+ * rate change and includes hits on the compiled tone ceiling. */
+double earq_engine_read_peak(earq_engine *engine);
 bool earq_engine_clipped(const earq_engine *engine);
 
-/* Curve evaluation (non-realtime): magnitude in dB of the combined chain at freq. */
+/* Curve evaluations include preamp. BOTH means the larger of L and R. */
 double earq_curve_db(const earq_chain_desc *desc, earq_channel channel,
                      double freq_hz, double sample_rate);
 /* Max |H| across a log grid, dB (steady-state peak boost). */
 double earq_curve_peak_db(const earq_chain_desc *desc, earq_channel channel, double sample_rate);
+/* Evaluate both channels at each frequency (DC and Nyquist allowed). Peak
+ * is optional and is taken across both channels, not only the listed points. */
+earq_status earq_dsp_eval_curve(const earq_chain_desc *desc, double sample_rate,
+                               const double *frequencies, size_t count,
+                               double *left_db, double *right_db, double *peak_boost_db);
 
 const char *earq_dsp_version(void);
 

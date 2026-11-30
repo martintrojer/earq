@@ -1,0 +1,608 @@
+#include "dsp_internal.h"
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define TONE_CEILING ((double)0x1.999998p-4f) /* largest float <= 0.1 */
+#define FIXED_SEED UINT64_C(0x731d43f618a8d791)
+
+/* Control builds a complete pinned tone; all sections except the swept
+ * bandpass are prepared off-thread. Clock and segment lengths are in frames. */
+typedef struct {
+    eq_program variants[2];
+    pink_section pink[PINK_POLES];
+    double gain[TONE_NORM_POINTS];
+    double from_hz, to_hz, step_oct, edge_ratio;
+    uint64_t run_id, start_epoch;
+    uint32_t serial, burst, gap, total, envelope;
+    unsigned segment_count;
+    unsigned variant[8];
+    earq_channel channel[8];
+    earq_signal signal;
+    bool sweep, hold_silence;
+} tone_program;
+
+typedef struct {
+    tone_program program;
+    eq_path path;
+    pink_state pink;
+    svf_state bp[TONE_BP_STAGES];
+    double phase;
+    uint32_t frame, offset;
+    unsigned segment;
+} tone_render;
+
+typedef struct request {
+    struct request *next;
+    uint64_t epoch;
+    const earq_chain *music;
+    double flat_gain;
+    uint32_t fade;
+    tone_program tone;
+} request;
+
+struct earq_engine {
+    double sr;
+    uint32_t max_frames;
+
+    /* Shared: only lock-free atomics. The mailbox's exchange transfers the
+     * unread request to either render or control, never both. */
+    _Atomic(request *) mailbox;
+    _Atomic(uint64_t) ack, clock, peak, stop_epoch;
+    _Atomic(bool) clipped;
+
+    /* Serialized control context. */
+    earq_chain *slots[2], *retired;
+    request *requests;
+    uint64_t epoch;
+    uint32_t state;
+    double off_gain, fade_ms;
+    tone_program tone;
+
+    /* Render-owned; no heap pointers into any publication survive an ack. */
+    eq_path paths[2];
+    eq_program wanted;
+    unsigned active_path;
+    uint32_t wanted_fade, warm_left, fade_left, fade_total;
+    bool dirty;
+    tone_render playing;
+};
+
+static const earq_chain *selected(const earq_engine *e) {
+    return e->state < 2 ? e->slots[e->state] : NULL;
+}
+
+static void reap_requests(earq_engine *e, uint64_t ack) {
+    request **p = &e->requests;
+    while (*p && (*p)->epoch > ack) p = &(*p)->next;
+    while (*p) {
+        request *old = *p;
+        *p = old->next;
+        free(old);
+    }
+}
+
+static void publish(earq_engine *e, request *p) {
+    p->epoch = ++e->epoch;
+    p->music = selected(e);
+    p->flat_gain = e->state == 2 ? e->off_gain : 1;
+    p->fade = (uint32_t)ceil(e->sr * (e->fade_ms / 1000));
+    p->tone = e->tone;
+    request *unread = atomic_exchange_explicit(&e->mailbox, p, memory_order_acq_rel);
+    if (unread) {
+        // The unread request, if any, is the previous head. Render never
+        // touched it, so superseding work does not accumulate in the mailbox.
+        e->requests = unread->next;
+        free(unread);
+    }
+    p->next = e->requests;
+    e->requests = p;
+    reap_requests(e, atomic_load_explicit(&e->ack, memory_order_acquire));
+}
+
+earq_engine *earq_engine_create(double sr, uint32_t max_frames) {
+    if (!valid_rate(sr) || !max_frames) return NULL;
+    earq_engine *e = calloc(1, sizeof *e);
+    if (!e) return NULL;
+    e->sr = sr;
+    e->max_frames = max_frames;
+    e->state = 2;
+    e->fade_ms = 10;
+    e->off_gain = 1;
+    e->paths[0].program.gain = e->wanted.gain = 1;
+    atomic_init(&e->mailbox, NULL);
+    atomic_init(&e->ack, 0);
+    atomic_init(&e->clock, 0);
+    atomic_init(&e->peak, 0);
+    atomic_init(&e->stop_epoch, 0);
+    atomic_init(&e->clipped, false);
+    if (!atomic_is_lock_free(&e->mailbox) || !atomic_is_lock_free(&e->ack) ||
+        !atomic_is_lock_free(&e->clock) || !atomic_is_lock_free(&e->peak) ||
+        !atomic_is_lock_free(&e->stop_epoch) || !atomic_is_lock_free(&e->clipped)) {
+        free(e);
+        return NULL;
+    }
+    return e;
+}
+
+static uint32_t reap_chains(earq_engine *e, uint64_t ack) {
+    earq_chain **p = &e->retired;
+    while (*p && (*p)->retired_at > ack) p = &(*p)->next_retired;
+    uint32_t freed = 0;
+    while (*p) {
+        earq_chain *old = *p;
+        *p = old->next_retired;
+        earq_chain_destroy(old);
+        ++freed;
+    }
+    return freed;
+}
+
+uint32_t earq_engine_reclaim(earq_engine *e) {
+    if (!e) return 0;
+    uint64_t ack = atomic_load_explicit(&e->ack, memory_order_acquire);
+    reap_requests(e, ack);
+    return reap_chains(e, ack);
+}
+
+static void discard_requests(earq_engine *e) { // IO quiesced
+    atomic_store_explicit(&e->mailbox, NULL, memory_order_relaxed);
+    reap_requests(e, UINT64_MAX);
+    reap_chains(e, UINT64_MAX);
+}
+
+void earq_engine_destroy(earq_engine *e) {
+    if (!e) return;
+    discard_requests(e);
+    earq_chain_destroy(e->slots[0]);
+    earq_chain_destroy(e->slots[1]);
+    free(e);
+}
+
+earq_status earq_engine_set_sample_rate(earq_engine *e, double sr) {
+    if (!e || !valid_rate(sr)) return EARQ_ERR_INVALID;
+    if (sr == e->sr) return EARQ_OK;
+    for (unsigned i = 0; i < 2; ++i)
+        if (e->slots[i] && earq_chain_validate(&e->slots[i]->desc, sr) != EARQ_OK)
+            return EARQ_ERR_INVALID;
+    request *p = malloc(sizeof *p);
+    if (!p) return EARQ_ERR_BUSY;
+    discard_requests(e);
+    e->sr = sr;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!e->slots[i]) continue;
+        e->slots[i]->sample_rate = sr;
+        build_program(&e->slots[i]->program, &e->slots[i]->desc, sr);
+    }
+    e->tone = (tone_program){0};
+    e->playing = (tone_render){0};
+    memset(e->paths, 0, sizeof e->paths);
+    e->wanted = (eq_program){0};
+    e->active_path = e->warm_left = e->fade_left = 0;
+    e->dirty = false;
+    atomic_store_explicit(&e->clock, 0, memory_order_relaxed);
+    atomic_store_explicit(&e->peak, 0, memory_order_relaxed);
+    atomic_store_explicit(&e->clipped, false, memory_order_relaxed);
+    publish(e, p);
+    return EARQ_OK;
+}
+
+earq_status earq_engine_publish(earq_engine *e, uint32_t slot, earq_chain *c) {
+    if (!e || slot > 1 || (c && (c->sample_rate != e->sr || c->retired_at || c == e->slots[1 - slot])))
+        return EARQ_ERR_INVALID;
+    earq_chain *old = e->slots[slot];
+    if (c == old) return EARQ_OK;
+    request *p = malloc(sizeof *p);
+    if (!p) return EARQ_ERR_BUSY;
+    e->slots[slot] = c;
+    if (e->state == slot) e->off_gain = c ? c->program.gain : 1;
+    publish(e, p);
+    if (old) {
+        old->retired_at = e->epoch;
+        old->next_retired = e->retired;
+        e->retired = old;
+    }
+    return EARQ_OK;
+}
+
+earq_status earq_engine_set_state(earq_engine *e, uint32_t state, double ms) {
+    if (!e || state > 2 || !(ms >= 0 && ms <= 10000)) return EARQ_ERR_INVALID;
+    request *p = malloc(sizeof *p);
+    if (!p) return EARQ_ERR_BUSY;
+    e->state = state;
+    e->fade_ms = ms;
+    if (state < 2) e->off_gain = selected(e) ? selected(e)->program.gain : 1;
+    publish(e, p);
+    return EARQ_OK;
+}
+
+static bool same_section(const svf *a, const svf *b) {
+    return a->g == b->g && a->k == b->k && a->m0 == b->m0 && a->m1 == b->m1 && a->m2 == b->m2;
+}
+
+static uint32_t common_prefix(const eq_program *a, const eq_program *b, unsigned ch) {
+    uint32_t length = 0;
+    while (length < a->count[ch] && length < b->count[ch] &&
+           same_section(&a->section[ch][length], &b->section[ch][length])) ++length;
+    return length;
+}
+
+static bool same_program(const eq_program *a, const eq_program *b) {
+    if (a->gain != b->gain) return false;
+    for (unsigned ch = 0; ch < 2; ++ch)
+        if (a->count[ch] != b->count[ch] || common_prefix(a, b, ch) != a->count[ch]) return false;
+    return true;
+}
+
+static void prepare_transition(earq_engine *e) {
+    if (!e->dirty || e->fade_left) return;
+    e->dirty = false;
+    e->warm_left = 0; // a newer target can replace one still inaudibly warming
+    eq_path *active = &e->paths[e->active_path], *new = &e->paths[1 - e->active_path];
+    if (same_program(&active->program, &e->wanted)) return;
+    new->program = e->wanted;
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        uint32_t prefix = common_prefix(&active->program, &new->program, ch);
+        memcpy(new->state[ch], active->state[ch], prefix * sizeof(svf_state));
+        memset(new->state[ch] + prefix, 0, (new->program.count[ch] - prefix) * sizeof(svf_state));
+        for (uint32_t i = prefix; i < new->program.count[ch]; ++i)
+            if (new->program.settle[ch][i] > e->warm_left) e->warm_left = new->program.settle[ch][i];
+    }
+    e->fade_total = e->wanted_fade;
+    if (!e->fade_total) {
+        e->active_path ^= 1;
+        e->warm_left = 0;
+    } else if (!e->warm_left) {
+        e->fade_left = e->fade_total;
+    }
+}
+
+static double burst_frequency(const tone_program *t, uint32_t offset) {
+    if (!offset) return t->from_hz;
+    if (offset == t->burst - 1) return t->to_hz;
+    double hz = t->from_hz * exp2(t->step_oct * offset);
+    if (t->from_hz < t->to_hz) return fmin(hz, t->to_hz);
+    return fmax(hz, t->to_hz);
+}
+
+static void reset_segment(tone_render *r) {
+    r->path.program = r->program.variants[r->program.variant[r->segment]];
+    memset(r->path.state, 0, sizeof r->path.state);
+    memset(r->bp, 0, sizeof r->bp);
+    r->pink = (pink_state){.rng = FIXED_SEED};
+    r->phase = 0;
+    r->offset = 0;
+}
+
+static void receive_request(earq_engine *e) {
+    const request *p = atomic_exchange_explicit(&e->mailbox, NULL, memory_order_acquire);
+    if (!p) return;
+    if (p->music) {
+        if (!same_program(&e->wanted, &p->music->program)) {
+            e->wanted = p->music->program;
+            e->dirty = true;
+        }
+    } else if (e->wanted.count[0] || e->wanted.count[1] || e->wanted.gain != p->flat_gain) {
+        e->wanted.count[0] = e->wanted.count[1] = 0;
+        e->wanted.gain = p->flat_gain;
+        e->dirty = true;
+    }
+    e->wanted_fade = p->fade;
+    tone_render *r = &e->playing;
+    if (r->program.serial != p->tone.serial) {
+        r->program = p->tone;
+        r->segment = r->frame = 0;
+        if (r->program.total) reset_segment(r);
+    }
+    // Release only after the last dereference of the request and its chain.
+    atomic_store_explicit(&e->ack, p->epoch, memory_order_release);
+}
+
+static const earq_chain *tone_base(const earq_engine *e, earq_tone_base base, double *flat) {
+    *flat = 1;
+    switch (base) {
+    case EARQ_TONE_BASE_CURRENT:
+        if (e->state == 2) *flat = e->off_gain;
+        return selected(e);
+    case EARQ_TONE_BASE_A: return e->slots[0];
+    case EARQ_TONE_BASE_B: return e->slots[1];
+    default: return NULL;
+    }
+}
+
+static bool valid_base(earq_tone_base base) {
+    return base >= EARQ_TONE_BASE_CURRENT && base <= EARQ_TONE_BASE_OFF;
+}
+
+static bool configure_tone(const earq_engine *e, tone_program *t, double level_dbfs) {
+    double sr = e->sr;
+    if (!isfinite(level_dbfs) || !(t->from_hz / sr >= 1e-8 && t->to_hz / sr >= 1e-8)) return false;
+    t->edge_ratio = t->signal == EARQ_SIG_PINK_THIRD ? exp2(1.0 / 6) :
+                    t->signal == EARQ_SIG_PINK_OCT ? sqrt(2) : 1;
+    // Reject the entire request if either endpoint would lose its upper edge.
+    if (!(fmax(t->from_hz, t->to_hz) * t->edge_ratio < sr / 2)) return false;
+    t->step_oct = log2(t->to_hz / t->from_hz) / (t->burst - 1);
+    t->envelope = (uint32_t)fmin(round(0.05 * sr), t->burst / 2);
+    t->total = t->segment_count * t->burst + (t->segment_count - 1) * t->gap;
+    double level = pow(10, fmin(level_dbfs, -20) / 20);
+    if (t->signal == EARQ_SIG_SINE) {
+        t->gain[0] = sqrt(2) * level;
+    } else {
+        pink_design(t->pink, sr);
+        if (t->edge_ratio == 1 || t->from_hz == t->to_hz) {
+            t->gain[0] = level * pink_inverse_rms(t->pink, sr, t->from_hz, t->edge_ratio);
+            for (unsigned i = 1; i < TONE_NORM_POINTS; ++i) t->gain[i] = t->gain[0];
+        } else {
+            for (unsigned i = 0; i < TONE_NORM_POINTS; ++i) {
+                double fraction = (double)i / (TONE_NORM_POINTS - 1);
+                double center = i == TONE_NORM_POINTS - 1 ? t->to_hz :
+                                t->from_hz * pow(t->to_hz / t->from_hz, fraction);
+                center = fmin(center, fmax(t->to_hz, t->from_hz));
+                t->gain[i] = level * pink_inverse_rms(t->pink, sr, center, t->edge_ratio);
+            }
+        }
+    }
+    return true;
+}
+
+static earq_status publish_tone(earq_engine *e, tone_program *t) {
+    request *cmd = malloc(sizeof *cmd);
+    if (!cmd) return EARQ_ERR_BUSY;
+    t->serial = e->tone.serial + 1;
+    if (!t->serial) t->serial = 1;
+    t->start_epoch = e->epoch + 1;
+    e->tone = *t;
+    publish(e, cmd);
+    return EARQ_OK;
+}
+
+earq_status earq_tone_start_sweep(earq_engine *e, const earq_sweep_params *p, uint64_t id) {
+    if (!e || !p || !valid_base(p->base) || p->signal < EARQ_SIG_SINE || p->signal > EARQ_SIG_PINK ||
+        p->channel < EARQ_CH_BOTH || p->channel > EARQ_CH_RIGHT ||
+        !(p->octaves_per_second > 0) || !isfinite(p->octaves_per_second) ||
+        !(p->from_hz > 0 && p->to_hz > 0)) return EARQ_ERR_INVALID;
+    double seconds = p->from_hz == p->to_hz ? 2.5 :
+                     fabs(log2(p->to_hz / p->from_hz)) / p->octaves_per_second;
+    if (!(seconds <= 300)) return EARQ_ERR_INVALID;
+    uint32_t burst = (uint32_t)round(seconds * e->sr);
+    if (p->from_hz != p->to_hz) ++burst; // include both endpoints
+    if (burst < 2) return EARQ_ERR_INVALID;
+    tone_program t = {.from_hz = p->from_hz, .to_hz = p->to_hz, .run_id = id,
+                      .burst = burst, .segment_count = 1, .channel = {p->channel},
+                      .signal = p->signal, .sweep = true, .hold_silence = p->hold_silence};
+    if (!configure_tone(e, &t, p->level_dbfs)) return EARQ_ERR_INVALID;
+    double flat;
+    const earq_chain *base = tone_base(e, p->base, &flat);
+    t.variants[0] = base ? base->program : (eq_program){.gain = flat};
+    return publish_tone(e, &t);
+}
+
+static bool overlay(eq_program *out, const earq_chain *base, double flat,
+                    const earq_band *candidate, double sr) {
+    earq_chain_desc d = {0};
+    if (base) d = base->desc;
+    if (d.band_count == EARQ_MAX_BANDS) {
+        uint32_t live = 0;
+        for (uint32_t i = 0; i < d.band_count; ++i)
+            if (d.bands[i].enabled) d.bands[live++] = d.bands[i];
+        d.band_count = live;
+    }
+    if (d.band_count == EARQ_MAX_BANDS) return false;
+    d.bands[d.band_count++] = *candidate;
+    if (earq_chain_validate(&d, sr) != EARQ_OK) return false;
+    build_program(out, &d, sr);
+    if (!base) out->gain = flat;
+    return true;
+}
+
+earq_status earq_tone_start_audition(earq_engine *e, const earq_audition_params *p, uint64_t id) {
+    if (!e || !p || !valid_base(p->base) || (p->signal != EARQ_SIG_SINE && p->signal != EARQ_SIG_PINK_THIRD) ||
+        p->channel < EARQ_AUD_CH_BOTH || p->channel > EARQ_AUD_CH_ALT_LR ||
+        p->order < EARQ_ORDER_AB || p->order > EARQ_ORDER_ABAB ||
+        !(p->width_octaves >= 0 && p->width_octaves <= 64) || (p->has_band_b && !p->has_band_a))
+        return EARQ_ERR_INVALID;
+    bool alt = p->channel == EARQ_AUD_CH_ALT_LR;
+    double center = p->at_hz == 0 && p->has_band_a ? p->band_a.fc_hz : p->at_hz;
+    double ratio = exp2(p->width_octaves / 2);
+    tone_program t = {.from_hz = center / ratio, .to_hz = center * ratio, .run_id = id,
+                      .burst = (uint32_t)round(e->sr * (alt ? 1.5 : 2.5)),
+                      .gap = (uint32_t)round(e->sr * (alt ? 0.3 : 0.4)),
+                      .signal = p->signal, .hold_silence = p->hold_silence};
+    unsigned comparisons = !p->has_band_a ? 1 : p->order == EARQ_ORDER_ABAB ? 4 : 2;
+    t.segment_count = comparisons * (alt ? 2 : 1);
+    for (unsigned i = 0; i < t.segment_count; ++i) {
+        unsigned comparison = alt ? i / 2 : i;
+        t.variant[i] = p->has_band_a ? (comparison + (p->order == EARQ_ORDER_BA)) % 2 : 0;
+        t.channel[i] = alt ? (i % 2 ? EARQ_CH_RIGHT : EARQ_CH_LEFT) : (earq_channel)p->channel;
+    }
+    double flat;
+    const earq_chain *base = tone_base(e, p->base, &flat);
+    t.variants[0] = base ? base->program : (eq_program){.gain = flat};
+    if (p->has_band_b && !overlay(&t.variants[0], base, flat, &p->band_a, e->sr)) return EARQ_ERR_INVALID;
+    if (p->has_band_a && !overlay(&t.variants[1], base, flat,
+                                  p->has_band_b ? &p->band_b : &p->band_a, e->sr)) return EARQ_ERR_INVALID;
+    if (!configure_tone(e, &t, p->level_dbfs)) return EARQ_ERR_INVALID;
+    return publish_tone(e, &t);
+}
+
+earq_status earq_tone_stop(earq_engine *e) {
+    if (!e) return EARQ_ERR_INVALID;
+    // Stop must not depend on allocating a mailbox request. Cancel every
+    // run published so far, without touching a later start's pinned program.
+    e->tone.total = 0;
+    e->tone.hold_silence = false;
+    atomic_store_explicit(&e->stop_epoch, e->epoch, memory_order_release);
+    return EARQ_OK;
+}
+
+static uint32_t rendered_frames(const earq_engine *e) {
+    uint64_t clock = atomic_load_explicit(&e->clock, memory_order_acquire);
+    return (uint32_t)(clock >> 32) == e->tone.serial ? (uint32_t)clock : 0;
+}
+
+bool earq_tone_active(const earq_engine *e) {
+    return e && rendered_frames(e) < e->tone.total;
+}
+
+double earq_tone_current_hz(const earq_engine *e) {
+    if (!e) return 0;
+    uint32_t frame = rendered_frames(e);
+    if (!frame || frame >= e->tone.total || e->tone.signal == EARQ_SIG_PINK) return 0;
+    uint32_t offset = (frame - 1) % (e->tone.burst + e->tone.gap);
+    return offset < e->tone.burst ? burst_frequency(&e->tone, offset) : 0;
+}
+
+earq_status earq_tone_mark_at(const earq_engine *e, bool peak, earq_mark *out) {
+    if (!e || !out || !e->tone.sweep || e->tone.signal == EARQ_SIG_PINK) return EARQ_ERR_INVALID;
+    uint32_t frame = rendered_frames(e);
+    if (!frame || frame >= e->tone.total) return EARQ_ERR_INVALID;
+    *out = (earq_mark){e->tone.run_id, peak, burst_frequency(&e->tone, frame - 1),
+                       1000.0 * (frame - 1) / e->sr};
+    return EARQ_OK;
+}
+
+earq_status earq_tone_mark(earq_engine *e, bool peak, double *raw) {
+    if (!raw) return EARQ_ERR_INVALID;
+    earq_mark mark;
+    earq_status status = earq_tone_mark_at(e, peak, &mark);
+    if (status == EARQ_OK) *raw = mark.raw_hz;
+    return status;
+}
+
+static void tone_tick(tone_render *r, double sr, double y[2]) {
+    const tone_program *t = &r->program;
+    uint32_t i = r->offset++;
+    ++r->frame;
+    y[0] = y[1] = 0;
+    if (i < t->burst) {
+        double hz = burst_frequency(t, i), x;
+        if (t->signal == EARQ_SIG_SINE) {
+            x = sin(r->phase) * t->gain[0];
+            r->phase += (2 * EARQ_PI / sr) * hz;
+            if (r->phase >= 2 * EARQ_PI) r->phase -= 2 * EARQ_PI;
+        } else {
+            x = pink_tick(t->pink, &r->pink);
+            if (t->edge_ratio > 1) {
+                svf c = pink_bandpass(hz, sr, t->edge_ratio);
+                for (unsigned stage = 0; stage < TONE_BP_STAGES; ++stage)
+                    x = svf_tick(&c, &r->bp[stage], x);
+            }
+            double pos = (double)i * (TONE_NORM_POINTS - 1) / (t->burst - 1);
+            unsigned j = (unsigned)pos;
+            double gain = t->gain[j];
+            if (j + 1 < TONE_NORM_POINTS) gain += (t->gain[j + 1] - gain) * (pos - j);
+            x *= gain;
+        }
+        // Apply the identical envelope after each pinned EQ (including its
+        // ringing tail), so every burst reaches zero on its last sample.
+        uint32_t edge = i < t->burst - 1 - i ? i : t->burst - 1 - i;
+        double env = edge < t->envelope ? (double)edge / t->envelope : 1;
+        earq_channel ch = t->channel[r->segment];
+        if (ch != EARQ_CH_RIGHT) y[0] = env * eq_tick(&r->path, 0, x);
+        if (ch != EARQ_CH_LEFT) y[1] = env * eq_tick(&r->path, 1, x);
+    }
+    if (r->offset == t->burst + t->gap && r->frame < t->total) {
+        ++r->segment;
+        reset_segment(r);
+    }
+}
+
+static uint64_t peak_bits(double value) {
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+static void meter(earq_engine *e, double peak, bool clipped) {
+    uint64_t bits = peak_bits(peak);
+    uint64_t old = atomic_load_explicit(&e->peak, memory_order_relaxed);
+    if (bits > old && !atomic_compare_exchange_strong_explicit(&e->peak, &old, bits,
+                                                               memory_order_relaxed, memory_order_relaxed)) {
+        // Only this consumer can raise the peak. A racing read reset it to
+        // zero; store our block's peak in the next window without retrying.
+        atomic_store_explicit(&e->peak, bits, memory_order_relaxed);
+    }
+    if (clipped) atomic_store_explicit(&e->clipped, true, memory_order_relaxed);
+}
+
+double earq_engine_read_peak(earq_engine *e) {
+    if (!e) return 0;
+    uint64_t bits = atomic_exchange_explicit(&e->peak, 0, memory_order_relaxed);
+    double value;
+    memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+bool earq_engine_clipped(const earq_engine *e) {
+    return e && atomic_load_explicit(&e->clipped, memory_order_relaxed);
+}
+
+void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r,
+                        float *out_l, float *out_r, uint32_t frames) {
+    if (!e || frames > e->max_frames || !frames) return;
+    receive_request(e);
+    tone_program *t = &e->playing.program;
+    if (t->start_epoch <= atomic_load_explicit(&e->stop_epoch, memory_order_acquire)) {
+        t->total = 0;
+        t->hold_silence = false;
+    }
+    bool clipped = false;
+    double peak = 0;
+    for (uint32_t i = 0; i < frames; ++i) {
+        bool tone_playing = e->playing.frame < t->total;
+        if (!tone_playing) {
+            prepare_transition(e);
+        } else if (e->warm_left || e->fade_left) {
+            // Keep the outgoing music path hot, but defer parallel music
+            // work during the tone so at most two EQ paths run per sample.
+            e->warm_left = e->fade_left = 0;
+            e->dirty = true;
+        }
+        double x[2] = {in_l ? in_l[i] : 0, in_r ? in_r[i] : 0}, y[2];
+        eq_path *active = &e->paths[e->active_path];
+        eq_path *next = &e->paths[1 - e->active_path];
+        for (unsigned ch = 0; ch < 2; ++ch) {
+            if (!isfinite(x[ch])) x[ch] = 0;
+            y[ch] = eq_tick(active, ch, x[ch]);
+            if (e->warm_left || e->fade_left) {
+                double newer = eq_tick(next, ch, x[ch]);
+                if (e->fade_left == 1) y[ch] = newer;
+                else if (e->fade_left) {
+                    double w = (double)(e->fade_total - e->fade_left + 1) / e->fade_total;
+                    y[ch] += w * (newer - y[ch]);
+                }
+            }
+        }
+        if (e->warm_left && !--e->warm_left) e->fade_left = e->fade_total;
+        else if (e->fade_left && !--e->fade_left) e->active_path ^= 1;
+
+        double ceiling = 1;
+        if (tone_playing) {
+            tone_tick(&e->playing, e->sr, y);
+            ceiling = TONE_CEILING;
+        } else if (t->hold_silence) {
+            y[0] = y[1] = 0;
+        }
+        for (unsigned ch = 0; ch < 2; ++ch) {
+            if (!isfinite(y[ch])) {
+                clipped = true;
+                peak = INFINITY;
+                y[ch] = 0;
+            } else {
+                double magnitude = fabs(y[ch]);
+                if (magnitude > peak) peak = magnitude;
+                if (magnitude > ceiling) {
+                    clipped = true;
+                    y[ch] = copysign(ceiling, y[ch]);
+                }
+            }
+        }
+        if (out_l) out_l[i] = (float)y[0];
+        if (out_r) out_r[i] = (float)y[1];
+    }
+    meter(e, peak, clipped);
+    atomic_store_explicit(&e->clock, ((uint64_t)e->playing.program.serial << 32) | e->playing.frame,
+                          memory_order_release);
+}
+
+const char *earq_dsp_version(void) { return "1.0.0"; }
