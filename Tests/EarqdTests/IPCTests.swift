@@ -200,7 +200,7 @@ struct IPCTests {
     @Test func blindTrainingTrialIsGradedRecordedAndApplied() throws {
         let d = try Daemon()
         try d.setUpPresetA()
-        try d.profile("ar5000/main")
+        try d.profile("ar5000/main", gain: 0)  // flat: training windows avoid enabled corrections
         try d.arm()
         let env = CLIEnv(paths: d.paths, appSearchPaths: [])
         func run(_ a: [String]) -> JSONValue {
