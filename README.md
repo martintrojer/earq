@@ -4,6 +4,8 @@
 
 # earq
 
+*Headphone EQ that learns your ears, and how you hear.*
+
 **Every ear is different. That means two things, and earq solves both.**
 
 1. **You need your own EQ for each pair of headphones.** Measurement rigs get the bass right, but above 1 kHz a headphone behaves differently on *your* head than on any dummy head. A published AutoEq curve is a starting point, not your answer.
