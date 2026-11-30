@@ -1566,7 +1566,11 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         if key == "slots.a", let n = new.slots.a { try checkProfile(n) }
         if key == "slots.b", let n = new.slots.b { try checkProfile(n) }
-        if new != config { try commit(new) }
+        if new != config {
+            try commit(new)
+        } else if key == "state" {
+            reconcile(); notify()  // same state after a watchdog detach: reattach, as `use` does
+        }
         return .object(["key": .string(key), "value": configValue(key), "saved": .bool(true)])
     }
 

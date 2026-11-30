@@ -127,3 +127,21 @@ struct ConfigDefaultPathTests {
         #expect(try EarqPaths(supportDir: d.dir).loadConfig().autoeq.cacheDir == nil)
     }
 }
+
+@Suite("config state after stall")
+struct ConfigStateAfterStallTests {
+    @Test func configStateRetriesAfterAWatchdogDetachLikeUse() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true)])
+        try d.call("debug.stall")
+        #expect(eventually { (try? d.status())?["io"]["stalled"].bool == true })
+        let r = try d.call("config", ["key": .string("state"), "value": .string("a")])
+        #expect(r["saved"].bool == true)
+        let s = try d.status()
+        #expect(s["io"]["stalled"].bool == false)
+        #expect(s["input"]["tap"].string == "attached")
+        #expect(s["io"]["running"].bool == true)
+        #expect(s["effective_state"].string == "a")
+    }
+}
