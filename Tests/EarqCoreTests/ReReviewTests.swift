@@ -194,3 +194,94 @@ private func sweepRange(_ rec: Recorder) -> (Double, Double)? {
         #expect(Commands.spec(path)?.flagNames.contains("wait") == true)
     }
 }
+
+// MARK: help residual
+
+@Test func helpWithAnUnknownOptionIsAUsageErrorEvenWithHelp() {
+    let dir = tmpDir()
+    for args in [["help", "--bogus", "--help"], ["help", "--bogus", "-h"], ["help", "--bogus"]] {
+        let r = cli(args, dir)
+        #expect(r.exit == 2 && r.obj["error"] as? String == "usage", "\(args): \(r.raw)")
+    }
+    #expect(cli(["help", "--help"], dir).obj["command"] as? String == "help")
+    #expect(cli(["tone", "sweep", "--help"], dir).obj["command"] as? String == "tone sweep")
+}
+
+// MARK: F7. every tone option reaches the daemon
+
+@Test func toneSweepForwardsEveryOption() throws {
+    let rec = Recorder()
+    try rec.setUp([:])
+    let r = cli(
+        [
+            "tone", "sweep", "--from", "1k", "--to", "4.5k", "--on", "a", "--signal", "warble", "--channel", "right",
+            "--level", "-50", "--loops", "3", "--pulse", "--hold-silence", "--wait",
+        ], rec.dir)
+    #expect(r.exit == 0, "\(r.raw)")
+    #expect(
+        rec.last("tone.sweep")
+            == [
+                "from_hz": .number(1000), "to_hz": .number(4500), "on": .string("a"), "signal": .string("warble"),
+                "channel": .string("right"), "level_dbfs": .number(-50), "loops": .number(3), "pulse": .bool(true),
+                "hold_silence": .bool(true), "wait": .bool(true),
+            ])
+}
+
+@Test func toneAuditionForwardsEveryOption() throws {
+    let rec = Recorder()
+    try rec.setUp([:])
+    let band = #"{"type":"peak","fc_hz":5000,"gain_db":-3,"q":4}"#
+    let vs = #"{"type":"peak","fc_hz":5000,"gain_db":-5,"q":7}"#
+    let r = cli(
+        [
+            "tone", "audition", "--at", "5k", "--band", band, "--vs", vs, "--order", "abab", "--on", "b",
+            "--signal", "pink-third", "--channel", "alt-lr", "--width", "0.25", "--burst", "4", "--level", "-48",
+            "--pulse", "--hold-silence", "--wait",
+        ], rec.dir)
+    #expect(r.exit == 0, "\(r.raw)")
+    func obj(_ s: String) throws -> JSONValue { try JSONDecoder().decode(JSONValue.self, from: Data(s.utf8)) }
+    #expect(
+        rec.last("tone.audition")
+            == [
+                "at_hz": .number(5000), "band": try obj(band), "vs": try obj(vs), "order": .string("abab"),
+                "on": .string("b"), "signal": .string("pink-third"), "channel": .string("alt-lr"),
+                "width_octaves": .number(0.25), "burst_seconds": .number(4), "level_dbfs": .number(-48),
+                "pulse": .bool(true), "hold_silence": .bool(true), "wait": .bool(true),
+            ])
+}
+
+@Test func listenerApplySendsEveryRecommendation() throws {
+    let rec = Recorder()
+    try rec.setUp([:])
+    // three precise sine hits at 0.06 oct/s, stopped 0.7 s after the onset
+    let trials = (0..<3).map { i -> Trial in
+        let onset = 2000 / pow(2, Trial.spreadOctaves(signal: .sine, q: 8))
+        return Trial(
+            runId: "s\(i)", date: "", headphone: nil, profile: nil, signal: .sine, pulse: true, ops: 0.06,
+            fault: .band(fcHz: 2000, gainDb: 9, q: 8), fromHz: 1000, toHz: 4000, detected: true,
+            stopHz: onset * pow(2, 0.06 * 0.7), reactionMs: nil)
+    }
+    try ListenerStore(url: listenerURL(rec.dir)).update { $0.trials = trials }
+    let r = cli(["listener", "apply"], rec.dir)
+    #expect(r.exit == 0, "\(r.raw)")
+    let sent = Dictionary(
+        rec.calls.value.filter { $0.method == "config" }.compactMap { c -> (String, JSONValue)? in
+            guard case .string(let k)? = c.params["key"], let v = c.params["value"] else { return nil }
+            return (k, v)
+        }, uniquingKeysWith: { $1 })
+    #expect(
+        sent == [
+            "sweep.reaction_ms": .number(700), "sweep.signal": .string("sine"), "sweep.pulse": .bool(true),
+            "sweep.octaves_per_second": .number(0.06),
+        ])
+    #expect((r.obj["applied"] as? [String: Any])?.count == 4)
+}
+
+@Test func headphoneNoneClearsWithNull() throws {
+    let rec = Recorder()
+    try rec.setUp([:])
+    #expect(cli(["headphone", "none"], rec.dir).exit == 0)
+    #expect(rec.last("headphone") == ["name": .null])
+    #expect(cli(["headphone", "hd600"], rec.dir).exit == 0)
+    #expect(rec.last("headphone") == ["name": .string("hd600")])
+}

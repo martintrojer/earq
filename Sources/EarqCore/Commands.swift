@@ -83,7 +83,8 @@ public enum Commands {
         CommandSpec(path: ["devices"], summary: "Output devices (UIDs, rates) and tappable apps.", daemon: true),
         CommandSpec(
             path: ["headphone"], summary: "Show or select the active headphone (restores its remembered A/B slots).",
-            args: [ArgSpec(name: "name", help: "headphone to select; omit to show", required: false)], daemon: true),
+            args: [ArgSpec(name: "name", help: "headphone to select (`none` clears); omit to show", required: false)],
+            daemon: true),
         CommandSpec(
             path: ["use"], summary: "Switch Preset A, Preset B, Off, or detach the audio tap (global off).",
             args: [ArgSpec(name: "state", help: "target state", choices: ["a", "b", "off", "detach"])], daemon: true),

@@ -136,7 +136,12 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
     // `earq <command...> --help` describes that command (or group) instead of running it.
     if argv.contains("--help") || argv.contains("-h") {
         let words = Array(argv.prefix { !$0.hasPrefix("-") })
-        if let s = Commands.match(words) { return Commands.json(s) }
+        if let s = Commands.match(words) {
+            // unknown options are still usage errors (required ones are not: this is a help request)
+            let rest = argv.dropFirst(s.path.count).filter { $0 != "--help" && $0 != "-h" }
+            _ = try Args(Array(rest), opts: s.optionNames, flags: s.flagNames, maxPos: s.maxPositional)
+            return Commands.json(s)
+        }
         return try Commands.help(Array(words.prefix(1)))
     }
     if cmd == "help" { return try Commands.help(try Commands.args(["help"], Array(argv.dropFirst())).pos) }
@@ -168,7 +173,7 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
     case "headphone":
         let a = try Commands.args(["headphone"], rest)
         if let h = a.pos.first {
-            return try client.call("headphone", ["name": .string(h)])
+            return try client.call("headphone", ["name": h == "none" ? .null : .string(h)])
         }
         do { return try client.call("headphone") } catch let e as EarqError where e.code == "daemon_not_running" {
             let (st, cfg) = try store(env)
