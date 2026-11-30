@@ -104,12 +104,7 @@ private func sweepRange(_ rec: Recorder) -> (Double, Double)? {
     #expect(ws.count == 2 && ws[1].fromHz > 3350)
     let before = rec.calls.value.count
     let r = cli(["train", "trial", "edge", "--window", "1", "--signal", "pink-oct", "--q", "2", "--fc", "1"], rec.dir)
-    if r.exit == 0 {
-        let (from, to) = try #require(sweepRange(rec))
-        #expect(from > 3350 * pow(2, 0.25) && to <= 10_000, "swept \(from)-\(to)")
-    } else {
-        #expect(r.obj["error"] as? String == "usage" && rec.calls.value.count == before, "\(r.raw)")
-    }
+    #expect(r.exit == 2 && r.obj["error"] as? String == "usage" && rec.calls.value.count == before, "\(r.raw)")
     // without --window, a placement that fits is chosen instead of failing
     let auto = cli(["train", "trial", "edge", "--signal", "pink-oct", "--q", "2", "--seed", "1"], rec.dir)
     #expect(auto.exit == 0, "\(auto.raw)")
@@ -135,8 +130,10 @@ private func sweepRange(_ rec: Recorder) -> (Double, Double)? {
                     }
                     accepted += 1
                     let (from, to) = try #require(sweepRange(rec))
-                    #expect(to <= 2500 * (1 + 1e-12) || from >= 3500 * (1 - 1e-12), "\(args): \(from)-\(to)")
-                    #expect(to <= 10_000, "\(args): \(from)-\(to)")
+                    let ratio = try #require(Signal(rawValue: signal)).edgeRatio
+                    let lo = from / ratio, hi = to * ratio
+                    #expect(hi <= 2500 * (1 + 1e-12) || lo >= 3500 * (1 - 1e-12), "\(args): \(lo)-\(hi)")
+                    #expect(lo >= 20 && hi <= 20_000, "\(args): \(lo)-\(hi)")
                     let s = try #require(r.obj["sweep"] as? [String: Double])
                     #expect(s["from_hz"] == from && s["to_hz"] == to)
                 }

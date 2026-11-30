@@ -463,15 +463,19 @@ extension AutoEq {
         return picked.sorted { $0.centerHz < $1.centerHz }
     }
 
-    static func trainingWindowCandidates(_ p: Profile, maxDb: Double = 1.5) -> [TrainingWindow] {
+    private static let trainingMaxDeviationDb = 1.5
+
+    static func trainingWindowCandidates(
+        _ p: Profile, maxDb: Double = 1.5, minimumHz: Double = 700
+    ) -> [TrainingWindow] {
         let local = trainingCorrections(p)
         let half = 0.6
         var cands: [TrainingWindow] = []
-        var c = 1000.0
+        var c = minimumHz < 700 ? minimumHz * pow(2, half) : 1000.0
         while c <= 8000 {
             let lo = c / pow(2, half), hi = c * pow(2, half)
             defer { c *= pow(2, 1.0 / 12) }
-            guard lo >= 700, hi <= 10_000, hi <= 2500 || lo >= 3500 else { continue }
+            guard lo >= minimumHz, hi <= 10_000, hi <= 2500 || lo >= 3500 else { continue }
             // Where a training fault can land (lead/tail at the default speed), widened by 1/4 octave:
             // no real local fault of 2 dB or more may sit there.
             let zoneLo = lo * pow(2, 0.12 * TrainingTiming.leadSeconds - 0.25),
@@ -509,20 +513,27 @@ extension AutoEq {
         _ p: Profile, window w: TrainingWindow, signal: Signal, q: Double, ops: Double
     ) -> TrainingTiming.Placement? {
         let local = trainingCorrections(p)
-        var lo = w.fromHz >= 3500 ? 3500 : 0.0, hi = w.toHz <= 2500 ? 2500 : 10_000.0
+        let low = w.fromHz >= 3500 ? 3500.0 : 20.0
+        let high = w.toHz <= 2500 ? 2500.0 : 20_000.0
         let margin = pow(2, 0.25)
-        for b in local where abs(b.gainDb) >= 2 {
-            // Checking centers also catches features too narrow for the response sampling grid.
-            if (w.fromHz...w.toHz).contains(b.fcHz) { return nil }
-            if b.fcHz < w.fromHz { lo = max(lo, min(w.fromHz, b.fcHz * margin)) }
-            if b.fcHz > w.toHz { hi = min(hi, max(w.toHz, b.fcHz / margin)) }
+        // Split the playable region around known corrections, even if a narrow feature would
+        // fall between samples. Work in signal-edge frequencies before converting to sweep centres.
+        let centers = local.filter { abs($0.gainDb) >= 2 }.map(\.fcHz).sorted()
+        var lo = low
+        for fc in centers + [high * margin] {
+            let hi = min(high, fc / margin)
+            let from = lo * signal.edgeRatio, to = hi / signal.edgeRatio
+            defer { lo = max(lo, fc * margin) }
+            guard from < to,
+                let place = TrainingTiming.placement(
+                    fromHz: w.fromHz, toHz: w.toHz, signal: signal, q: q, ops: ops, limits: from...to
+                ),
+                trainingDeviation(local, from: place.fromHz / signal.edgeRatio, to: place.toHz * signal.edgeRatio)
+                    <= trainingMaxDeviationDb
+            else { continue }
+            return place
         }
-        guard
-            let place = TrainingTiming.placement(
-                fromHz: w.fromHz, toHz: w.toHz, signal: signal, q: q, ops: ops, limits: lo...hi
-            ), trainingDeviation(local, from: place.fromHz, to: place.toHz) <= 1.5
-        else { return nil }
-        return place
+        return nil
     }
 }
 
@@ -543,31 +554,35 @@ public enum TrainingTiming {
     /// Sweep range and fault positions for a training window, using the grader's audible-spread model:
     /// the fault's audible onset (`fc / 2^spread`) comes `leadSeconds` or more after the sweep starts, its
     /// audible end leaves `tailSeconds`, and the audible fault stays inside the window. When the window is
-    /// too narrow for that plus `minTravelOctaves` of travel, the sweep starts earlier and ends later
-    /// (never by more than the lead/tail themselves, nor outside `limits`); nil when it cannot fit.
+    /// too narrow for that plus `minTravelOctaves` of travel, lead/tail may extend outside the window.
+    /// `limits` constrains sweep centres, and may clip the usable part of the window. Returns nil if it cannot fit.
     /// The sweep range does not depend on the fault position or kind.
     public static func placement(
         fromHz wf: Double, toHz wt: Double, signal: Signal, q: Double, ops: Double,
-        limits: ClosedRange<Double> = 0...Double.infinity
+        limits: ClosedRange<Double> = 20...20_000
     ) -> Placement? {
-        guard wf > 0, wt > wf, ops > 0, limits.contains(wf), limits.contains(wt) else { return nil }
+        guard wf > 0, wt > wf, ops > 0 else { return nil }
+        let lower = max(20, limits.lowerBound), upper = min(20_000, limits.upperBound)
         let spread = Trial.spreadOctaves(signal: signal, q: q)
         let lead = ops * leadSeconds, tail = ops * tailSeconds
+        let wf = max(wf, lower), wt = min(wt, upper)
+        guard wf < wt else { return nil }
         let spare = log2(wt / wf) - 2 * spread - lead - tail - minTravelOctaves
         var below = 0.0, above = 0.0
         if spare < 0 {
             // Shift padding to the side with room, without shrinking the range of possible fault positions.
             let need = -spare
-            let maxBelow = min(lead, log2(wf / limits.lowerBound))
-            let maxAbove = min(tail, log2(limits.upperBound / wt))
+            let maxBelow = min(lead, log2(wf / lower))
+            let maxAbove = min(tail, log2(upper / wt))
             guard maxBelow + maxAbove >= need else { return nil }
             below = min(maxBelow, need * lead / (lead + tail))
             above = min(maxAbove, need - below)
             below = min(maxBelow, need - above)
         }
-        let from = max(limits.lowerBound, wf / pow(2, below)), to = min(limits.upperBound, wt * pow(2, above))
-        let lo = from * pow(2, lead + spread), hi = to / pow(2, tail + spread)
-        guard lo <= hi else { return nil }
+        let from = max(lower, wf / pow(2, below)), to = min(upper, wt * pow(2, above))
+        let lo = max(wf, from * pow(2, lead)) * pow(2, spread)
+        let hi = min(wt, to / pow(2, tail)) / pow(2, spread)
+        guard log2(hi / lo) >= minTravelOctaves - 1e-12 else { return nil }
         return Placement(fromHz: from, toHz: to, fcRange: lo...hi)
     }
 }

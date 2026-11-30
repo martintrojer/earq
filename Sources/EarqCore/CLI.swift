@@ -525,6 +525,54 @@ private func unfinishedNote(_ status: JSONValue?) -> String? {
     return "this round did not finish (\(s)) and was not recorded: nothing to answer; run it again"
 }
 
+private func huntSettings(_ a: Args, _ cfg: Config) throws -> (ops: Double, mag: Double, q: Double) {
+    let ops = try a.num("speed") ?? cfg.sweep.octavesPerSecond
+    guard ops > 0, ops <= 1 else { throw EarqError("usage", "--speed must be in (0, 1] octaves per second") }
+    let mag = abs(try a.num("gain") ?? 9)
+    guard mag >= 0.5, mag <= 12 else { throw EarqError("usage", "--gain must be within 0.5…12 dB") }
+    // catch trials are placed with the same Q, so their sweep is indistinguishable
+    let q = try a.num("q") ?? 4
+    guard q >= 0.5, q <= 20 else { throw EarqError("usage", "--q must be within 0.5…20") }
+    return (ops, mag, q)
+}
+
+private func huntPlacement(_ p: Profile, _ a: Args, signal: Signal, q: Double, ops: Double) throws
+    -> (AutoEq.TrainingWindow, TrainingTiming.Placement)
+{
+    let windows = AutoEq.trainingWindows(p)
+    guard !windows.isEmpty else {
+        throw EarqError(
+            "no_training_window", "\(p.name) has no flat enough region for training (try another profile)")
+    }
+    let pinned = try a.int("window", range: 0...(windows.count - 1))
+    // The fault's audible onset never lands in the first seconds and leaves time afterwards to react, and
+    // the whole sweep stays clear of measured corrections and the excluded regions. The first window that
+    // fits wins; the choice never depends on the fault (kind or position).
+    func firstPlacement(in candidates: [AutoEq.TrainingWindow]) -> (
+        AutoEq.TrainingWindow, TrainingTiming.Placement
+    )? {
+        candidates.lazy.compactMap { w in
+            AutoEq.trainingPlacement(p, window: w, signal: signal, q: q, ops: ops).map { (w, $0) }
+        }.first
+    }
+    let selected = pinned.map { [windows[$0]] } ?? windows
+    guard
+        let (w, place) = firstPlacement(in: selected)
+            ?? (pinned == nil ? firstPlacement(in: AutoEq.trainingWindowCandidates(p)) : nil)
+            // Some headphones only have room below the usual window finder range once the broad
+            // signal's edges are taken into account. Apply the same flatness tests there.
+            ?? (pinned == nil ? firstPlacement(in: AutoEq.trainingWindowCandidates(p, minimumHz: 300)) : nil)
+    else {
+        let which = pinned.map { "window \($0)" } ?? "the available windows"
+        let alternatives = pinned == nil ? "or use another profile" : "or remove --window to search other regions"
+        throw EarqError(
+            "usage",
+            "could not fit a sweep in \(which) at \(fmt(ops)) oct/s with this signal and Q; "
+                + "try a narrower --signal (such as sine), \(alternatives)")
+    }
+    return (w, place)
+}
+
 private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
     guard let sub = argv.first else { throw EarqError("usage", "train needs a subcommand; run `earq help train`") }
     let a = try Commands.args(["train", sub], Array(argv.dropFirst()))
@@ -609,44 +657,12 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         ])
     case "trial":
         let p = try trainingProfile(a, st, cfg)
-        let windows = AutoEq.trainingWindows(p)
-        guard !windows.isEmpty else {
-            throw EarqError(
-                "no_training_window", "\(p.name) has no flat enough region for training (try another profile)")
-        }
-        let pinned = try a.int("window", range: 0...(windows.count - 1))
         let kind = try a.pick("kind", FaultKind.allCases) ?? .peak
-        let ops = try a.num("speed") ?? cfg.sweep.octavesPerSecond
-        guard ops > 0, ops <= 1 else { throw EarqError("usage", "--speed must be in (0, 1] octaves per second") }
-        let mag = abs(try a.num("gain") ?? 9)
-        guard mag >= 0.5, mag <= 12 else { throw EarqError("usage", "--gain must be within 0.5…12 dB") }
-        // catch trials are placed with the same Q, so their sweep is indistinguishable
-        let q = try a.num("q") ?? 4
-        guard q >= 0.5, q <= 20 else { throw EarqError("usage", "--q must be within 0.5…20") }
+        let (ops, mag, q) = try huntSettings(a, cfg)
         // Grading needs a stop frequency, so never fall back to broadband pink.
         let signal = try a.pick("signal", Signal.auditionCases) ?? cfg.sweep.signal.withFrequency
         let seed = try a.int("seed", range: -(1 << 53)...(1 << 53))
-        // The fault's audible onset never lands in the first seconds and leaves time afterwards to react, and
-        // the whole sweep stays clear of measured corrections and the excluded regions. The first window that
-        // fits wins; the choice never depends on the fault (kind or position).
-        func firstPlacement(in candidates: [AutoEq.TrainingWindow]) -> (
-            AutoEq.TrainingWindow, TrainingTiming.Placement
-        )? {
-            candidates.lazy.compactMap { w in
-                AutoEq.trainingPlacement(p, window: w, signal: signal, q: q, ops: ops).map { (w, $0) }
-            }.first
-        }
-        let selected = pinned.map { [windows[$0]] } ?? windows
-        guard
-            let (w, place) = firstPlacement(in: selected)
-                ?? (pinned == nil ? firstPlacement(in: AutoEq.trainingWindowCandidates(p)) : nil)
-        else {
-            let which = pinned.map { "window \($0)" } ?? "the available windows"
-            throw EarqError(
-                "usage",
-                "could not fit a sweep in \(which) at \(fmt(ops)) oct/s with this signal and Q; "
-                    + "try a slower --speed or higher --q")
-        }
+        let (w, place) = try huntPlacement(p, a, signal: signal, q: q, ops: ops)
         let lo = place.fcRange.lowerBound, hi = place.fcRange.upperBound
         var fc =
             try a.hz("fc")

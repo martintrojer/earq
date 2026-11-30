@@ -212,9 +212,10 @@ func num(_ v: JSONValue?) -> Double? { if case .number(let d)? = v { return d } 
             ["--signal", "pink-oct", "--q", "2", "--speed", "0.15", "--fc", "1"],
         ] + (0..<20).map { ["--signal", "pink-oct", "--q", "2", "--seed", "\($0)"] }
     for extra in cases {
-        // Broad signals at low Q need lead padding that does not fit before the upper window.
-        for window in extra.contains("pink-oct") ? ["0"] : ["0", "1"] {
-            let r = cli(["train", "trial", "--window", window] + extra, rec.dir)
+        // Wide signals may need a lower window to keep the entire signal out of ear gain.
+        let selections = extra.contains("pink-oct") ? [[]] : [["--window", "0"], ["--window", "1"]]
+        for selection in selections {
+            let r = cli(["train", "trial"] + selection + extra, rec.dir)
             guard r.exit == 0 else {
                 Issue.record("\(extra): \(r.raw)")
                 continue
