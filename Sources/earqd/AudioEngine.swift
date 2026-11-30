@@ -4,123 +4,32 @@ import CoreAudio
 import EarqCore
 import Foundation
 
-// MARK: - Real-time render context
+// MARK: - Real-time boundary
 //
-// Everything the IOProc touches lives in one trivially-copyable struct allocated once
-// (`UnsafeMutablePointer<IOContext>`). The callback performs no Swift allocation, no ARC
-// traffic, no locks and no Objective-C messaging: it reads plain fields, does pointer
-// arithmetic and calls the C11 `earq_engine_render`. Channel maps and scratch buffers are
-// only rewritten while IO is stopped (format-generation quiesce). Counters are plain aligned
-// 64-bit stores read by the watchdog off-thread (a benign torn-free race on arm64/x86_64).
+// The IOProc is the C11 function `earq_io_proc` (Sources/earq_dsp/io.c): no Swift runtime on
+// the audio thread. The gate and IO statistics are C11 atomics reached only through earq_io_*.
+// Layouts are published with IO quiesced and re-validated against every callback's buffers.
 
-struct ChannelMap {
-    var buffer: Int32 = -1     // AudioBufferList index, -1 = unmapped
-    var channel: Int32 = 0     // channel offset inside the (possibly interleaved) buffer
-    var stride: Int32 = 1      // channels per frame in that buffer
-    var valid: Bool { buffer >= 0 && stride > 0 && channel < stride }
+func makeIO(_ engine: OpaquePointer, maxFrames: UInt32) -> OpaquePointer {
+    guard let io = earq_io_create(engine, maxFrames) else { fatalError("earq_io_create failed") }
+    return io
 }
 
-struct IOContext {
-    var engine: OpaquePointer?
-    var gate: Int32 = 1                 // non-zero: output silence (quiesce / format change)
-    var heartbeat: UInt64 = 0           // incremented every IO cycle (watchdog)
-    var zeroInputCycles: UInt64 = 0     // cycles whose captured input was all zeros (TCC heuristic)
-    var liveInputCycles: UInt64 = 0     // cycles with any non-zero captured sample
-    var invalidBufferCycles: UInt64 = 0 // cycles dropped because a mapped buffer was null/short
-    var inL = ChannelMap(), inR = ChannelMap(), outL = ChannelMap(), outR = ChannelMap()
-    var maxFrames: UInt32 = 0
-    var scratchL: UnsafeMutablePointer<Float>?
-    var scratchR: UnsafeMutablePointer<Float>?
-
-    static func allocate(maxFrames: UInt32) -> UnsafeMutablePointer<IOContext> {
-        let p = UnsafeMutablePointer<IOContext>.allocate(capacity: 1)
-        p.initialize(to: IOContext())
-        p.pointee.maxFrames = maxFrames
-        p.pointee.scratchL = .allocate(capacity: Int(maxFrames))
-        p.pointee.scratchR = .allocate(capacity: Int(maxFrames))
-        p.pointee.scratchL!.initialize(repeating: 0, count: Int(maxFrames))
-        p.pointee.scratchR!.initialize(repeating: 0, count: Int(maxFrames))
-        return p
-    }
+func ioStats(_ io: OpaquePointer) -> earq_io_stats {
+    var s = earq_io_stats()
+    earq_io_read_stats(io, &s)
+    return s
 }
 
-@inline(__always)
-private func mappedSamples(_ abl: UnsafeMutableAudioBufferListPointer, _ m: ChannelMap, frames: UInt32)
-    -> UnsafeMutablePointer<Float>? {
-    guard m.valid, Int(m.buffer) < abl.count else { return nil }
-    let b = abl[Int(m.buffer)]
-    guard let data = b.mData, Int(b.mDataByteSize) >= Int(frames) * Int(m.stride) * 4 else { return nil }
-    return data.assumingMemoryBound(to: Float.self) + Int(m.channel)
-}
-
-/// The audio-thread body shared by the Core Audio IOProc and the simulated backend.
-func earqdRender(_ ctx: UnsafeMutablePointer<IOContext>,
-                 _ input: UnsafePointer<AudioBufferList>?,
-                 _ output: UnsafeMutablePointer<AudioBufferList>?) {
-    ctx.pointee.heartbeat &+= 1
-    guard let output else { return }
-    let outs = UnsafeMutableAudioBufferListPointer(output)
-    var i = 0
-    while i < outs.count {
-        if let d = outs[i].mData { memset(d, 0, Int(outs[i].mDataByteSize)) }
-        i += 1
-    }
-    guard ctx.pointee.gate == 0, let engine = ctx.pointee.engine,
-          let sl = ctx.pointee.scratchL, let sr = ctx.pointee.scratchR else { return }
-    let mapL = ctx.pointee.outL, mapR = ctx.pointee.outR
-    guard mapL.valid, Int(mapL.buffer) < outs.count else { return }
-    let frames = outs[Int(mapL.buffer)].mDataByteSize / UInt32(4 * mapL.stride)
-    guard frames > 0, let oL = mappedSamples(outs, mapL, frames: frames) else {
-        ctx.pointee.invalidBufferCycles &+= 1; return
-    }
-    let oR = mappedSamples(outs, mapR, frames: frames)
-    var iL: UnsafeMutablePointer<Float>? = nil, iR: UnsafeMutablePointer<Float>? = nil
-    if let input {
-        let ins = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
-        iL = mappedSamples(ins, ctx.pointee.inL, frames: frames)
-        iR = mappedSamples(ins, ctx.pointee.inR, frames: frames) ?? iL
-    }
-    let inStrideL = Int(ctx.pointee.inL.stride), inStrideR = Int(ctx.pointee.inR.valid ? ctx.pointee.inR.stride : ctx.pointee.inL.stride)
-    let outStrideL = Int(mapL.stride), outStrideR = Int(mapR.stride)
-    let maxFrames = ctx.pointee.maxFrames
-    var nonZero = false
-    var done: UInt32 = 0
-    while done < frames {
-        let n = min(frames - done, maxFrames)
-        var f = 0
-        if let iL, let iR {
-            while f < Int(n) {
-                let l = iL[(Int(done) + f) * inStrideL], r = iR[(Int(done) + f) * inStrideR]
-                if l != 0 || r != 0 { nonZero = true }
-                sl[f] = l; sr[f] = r
-                f += 1
-            }
-            earq_engine_render(engine, sl, sr, sl, sr, n)
-        } else {
-            earq_engine_render(engine, nil, nil, sl, sr, n)
+/// Publishes a buffer layout (channels per buffer). Requires IO stopped.
+@discardableResult
+func publishLayout(_ io: OpaquePointer, input: [Int], output: [Int]) -> Bool {
+    let i = input.map { UInt32($0) }, o = output.map { UInt32($0) }
+    return i.withUnsafeBufferPointer { ip in
+        o.withUnsafeBufferPointer { op in
+            earq_io_set_layout(io, ip.baseAddress, UInt32(i.count), op.baseAddress, UInt32(o.count)) == EARQ_OK
         }
-        f = 0
-        if let oR {
-            while f < Int(n) {
-                oL[(Int(done) + f) * outStrideL] = sl[f]
-                oR[(Int(done) + f) * outStrideR] = sr[f]
-                f += 1
-            }
-        } else { // mono output: fold down
-            while f < Int(n) { oL[(Int(done) + f) * outStrideL] = 0.5 * (sl[f] + sr[f]); f += 1 }
-        }
-        done += n
     }
-    if iL != nil {
-        if nonZero { ctx.pointee.liveInputCycles &+= 1 } else { ctx.pointee.zeroInputCycles &+= 1 }
-    }
-}
-
-/// C-convention IOProc: no captures, the context arrives as clientData.
-private let earqdIOProc: AudioDeviceIOProc = { _, _, inInputData, _, outOutputData, _, clientData in
-    guard let clientData else { return noErr }
-    earqdRender(clientData.assumingMemoryBound(to: IOContext.self), inInputData, outOutputData)
-    return noErr
 }
 
 // MARK: - Backend abstraction
@@ -157,7 +66,8 @@ protocol AudioBackendDelegate: AnyObject {
 /// All methods are called on the daemon's control queue only.
 protocol AudioBackend: AnyObject {
     var delegate: AudioBackendDelegate? { get set }
-    var context: UnsafeMutablePointer<IOContext> { get }
+    /// The C11 IO boundary shared with the audio thread.
+    var io: OpaquePointer { get }
     var snapshot: AudioSnapshot { get }
     func start(queue: DispatchQueue)
     func outputDevices() -> [OutputDevice]
@@ -220,14 +130,14 @@ enum CA {
     }
 }
 
-/// Maps the first two channels of a buffer layout to L/R.
-func channelMaps(layout: [Int]) -> (ChannelMap, ChannelMap) {
-    var maps: [ChannelMap] = []
-    for (b, n) in layout.enumerated() where n > 0 {
-        for c in 0..<n where maps.count < 2 { maps.append(ChannelMap(buffer: Int32(b), channel: Int32(c), stride: Int32(n))) }
-        if maps.count == 2 { break }
+/// Feedback guard for `input.source = system`: the global tap must exclude earqd's own process
+/// object. If Core Audio cannot resolve it, refuse to tap (fail closed) rather than tap everything.
+func systemTapExclusion(selfObject: AudioObjectID?) throws -> [AudioObjectID] {
+    guard let o = selfObject, o != AudioObjectID(kAudioObjectUnknown) else {
+        throw EarqError("self_exclusion_failed",
+                        "cannot resolve earqd's own Core Audio process object; refusing a system-wide tap (feedback guard)")
     }
-    return (maps.first ?? ChannelMap(), maps.count > 1 ? maps[1] : ChannelMap())
+    return [o]
 }
 
 func validatePCM(_ f: AudioStreamBasicDescription) -> String? {
@@ -243,7 +153,7 @@ func validatePCM(_ f: AudioStreamBasicDescription) -> String? {
 @available(macOS 14.4, *)
 final class CoreAudioBackend: AudioBackend {
     weak var delegate: AudioBackendDelegate?
-    let context: UnsafeMutablePointer<IOContext>
+    let io: OpaquePointer
     private(set) var snapshot = AudioSnapshot()
     private var queue: DispatchQueue!
 
@@ -260,7 +170,7 @@ final class CoreAudioBackend: AudioBackend {
     private var processListeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
     private let aggregateUID = "com.earq.earqd.aggregate.\(getpid())"
 
-    init(maxFrames: UInt32) { context = IOContext.allocate(maxFrames: maxFrames) }
+    init(engine: OpaquePointer, maxFrames: UInt32) { io = makeIO(engine, maxFrames: maxFrames) }
 
     func start(queue: DispatchQueue) {
         self.queue = queue
@@ -397,7 +307,7 @@ final class CoreAudioBackend: AudioBackend {
         }
         aggregateID = id; aggregateOutputUID = outputUID
         var proc: AudioDeviceIOProcID?
-        let ps = AudioDeviceCreateIOProcID(id, earqdIOProc, UnsafeMutableRawPointer(context), &proc)
+        let ps = AudioDeviceCreateIOProcID(id, earq_io_proc, UnsafeMutableRawPointer(io), &proc)
         guard ps == noErr, let proc else {
             snapshot.aggregateError = "AudioDeviceCreateIOProcID failed: \(CA.err(ps))"; destroyAggregate(); return
         }
@@ -411,7 +321,7 @@ final class CoreAudioBackend: AudioBackend {
             var a = CA.addr(sel, scope)
             let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
                 guard let self else { return }
-                self.context.pointee.gate = 1      // gate immediately; daemon quiesces + revalidates
+                earq_io_set_gate(self.io, false)   // atomic: silence now; daemon quiesces + revalidates
                 self.delegate?.backendFormatChanged()
             }
             if AudioObjectAddPropertyListenerBlock(id, &a, queue, block) == noErr { aggregateListeners.append((a, block)) }
@@ -439,8 +349,13 @@ final class CoreAudioBackend: AudioBackend {
         let all = processes()
         let m = matching(source, all)
         if source != "system" && m.isEmpty { destroyTap(); snapshot.tapError = nil; return }
-        // system mode taps everything except our own process object (feedback-loop guard)
-        let wantIDs = source == "system" ? (selfProcessObject.map { [$0] } ?? []) : m.map(\.id).sorted()
+        // system mode taps everything except our own process object (feedback-loop guard, fail closed)
+        let wantIDs: [AudioObjectID]
+        if source == "system" {
+            do { wantIDs = try systemTapExclusion(selfObject: selfProcessObject) } catch {
+                destroyTap(); snapshot.tapError = (error as? EarqError)?.message ?? "\(error)"; return
+            }
+        } else { wantIDs = m.map(\.id).sorted() }
         if tapID != kAudioObjectUnknown && tapProcesses == wantIDs && tapSourceActual == source && snapshot.tapAttached { return }
         destroyTap()
         let desc = source == "system"
@@ -497,9 +412,8 @@ final class CoreAudioBackend: AudioBackend {
     // MARK: format generation
 
     private func clearMaps() {
-        context.pointee.gate = 1
-        context.pointee.inL = ChannelMap(); context.pointee.inR = ChannelMap()
-        context.pointee.outL = ChannelMap(); context.pointee.outR = ChannelMap()
+        earq_io_set_gate(io, false)
+        publishLayout(io, input: [], output: [])   // IO is stopped by every caller
     }
 
     /// Requires IO stopped. Validates ASBDs and the channel mapping, publishes new maps.
@@ -515,17 +429,18 @@ final class CoreAudioBackend: AudioBackend {
         let outFormats = CA.streamFormats(aggregateID, kAudioObjectPropertyScopeOutput)
         guard let of = outFormats.first else { snapshot.formatError = "aggregate has no output stream"; return false }
         if let e = validatePCM(of) { snapshot.formatError = "output: \(e)"; return false }
-        let (oL, oR) = channelMaps(layout: CA.streamLayout(aggregateID, kAudioObjectPropertyScopeOutput))
-        guard oL.valid else { snapshot.formatError = "output channel mapping failed"; return false }
-        var iL = ChannelMap(), iR = ChannelMap()
+        let outLayout = CA.streamLayout(aggregateID, kAudioObjectPropertyScopeOutput)
+        var inLayout: [Int] = []
         if snapshot.tapAttached {
-            if let f = CA.streamFormats(aggregateID, kAudioObjectPropertyScopeInput).first, let e = validatePCM(f) {
-                snapshot.formatError = "tap input: \(e)"; return false
+            for f in CA.streamFormats(aggregateID, kAudioObjectPropertyScopeInput) {
+                if let e = validatePCM(f) { snapshot.formatError = "tap input: \(e)"; return false }
             }
-            (iL, iR) = channelMaps(layout: CA.streamLayout(aggregateID, kAudioObjectPropertyScopeInput))
+            inLayout = CA.streamLayout(aggregateID, kAudioObjectPropertyScopeInput)
+            guard inLayout.reduce(0, +) > 0 else { snapshot.formatError = "tap has no input channels"; return false }
         }
-        context.pointee.outL = oL; context.pointee.outR = oR
-        context.pointee.inL = iL; context.pointee.inR = iR
+        guard publishLayout(io, input: inLayout, output: outLayout) else {
+            snapshot.formatError = "output channel mapping failed (layout \(outLayout))"; return false
+        }
         snapshot.sampleRate = rate
         snapshot.formatError = nil
         formatValid = true
@@ -544,12 +459,12 @@ final class CoreAudioBackend: AudioBackend {
     func setIO(_ on: Bool) {
         guard let p = procID, aggregateID != kAudioObjectUnknown else { snapshot.ioRunning = false; return }
         if on && !snapshot.ioRunning && formatValid {
-            context.pointee.gate = 0
             let s = AudioDeviceStart(aggregateID, p)
             snapshot.ioRunning = s == noErr
-            if s != noErr { context.pointee.gate = 1; snapshot.formatError = "AudioDeviceStart failed: \(CA.err(s))" }
+            if s == noErr { earq_io_set_gate(io, true) }
+            else { snapshot.formatError = "AudioDeviceStart failed: \(CA.err(s))" }
         } else if !on && snapshot.ioRunning {
-            context.pointee.gate = 1
+            earq_io_set_gate(io, false)
             AudioDeviceStop(aggregateID, p) // returns once the IOProc is no longer running
             snapshot.ioRunning = false
         }

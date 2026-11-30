@@ -11,7 +11,9 @@ final class SimulatedBackend: AudioBackend {
     struct App { var bundleID: String; var name: String; var pid: Int32; var present: Bool; var runningOutput: Bool }
 
     weak var delegate: AudioBackendDelegate?
-    let context: UnsafeMutablePointer<IOContext>
+    let io: OpaquePointer
+    /// nil simulates the HAL failing to translate earqd's PID to a process object.
+    var selfProcessObject: AudioObjectID? = 0x5E1F
     private(set) var snapshot = AudioSnapshot()
 
     var devices: [Device] = [
@@ -34,8 +36,8 @@ final class SimulatedBackend: AudioBackend {
     private let inABL: UnsafeMutableAudioBufferListPointer
     private let outABL: UnsafeMutableAudioBufferListPointer
 
-    init(maxFrames: UInt32) {
-        context = IOContext.allocate(maxFrames: maxFrames)
+    init(engine: OpaquePointer, maxFrames: UInt32) {
+        io = makeIO(engine, maxFrames: maxFrames)
         inABL = AudioBufferList.allocate(maximumBuffers: 1)
         outABL = AudioBufferList.allocate(maximumBuffers: 1)
         for abl in [inABL, outABL] {
@@ -75,7 +77,13 @@ final class SimulatedBackend: AudioBackend {
         let m = tapSource.map(matching) ?? []
         snapshot.sourcePresent = tapSource == "system" || !m.isEmpty
         snapshot.sourceRunningOutput = m.contains { $0.runningOutput }
-        let attach = snapshot.aggregateReady && tapSource != nil && snapshot.sourcePresent
+        var attach = snapshot.aggregateReady && tapSource != nil && snapshot.sourcePresent
+        snapshot.tapError = nil
+        if attach && tapSource == "system" {
+            do { _ = try systemTapExclusion(selfObject: selfProcessObject) } catch {
+                attach = false; snapshot.tapError = (error as? EarqError)?.message ?? "\(error)"
+            }
+        }
         if attach != snapshot.tapAttached || (attach && snapshot.tapPIDs != m.map(\.pid)) {
             setIO(false)
             snapshot.tapAttached = attach
@@ -92,16 +100,14 @@ final class SimulatedBackend: AudioBackend {
     }
 
     private func clearMaps() {
-        context.pointee.gate = 1
-        context.pointee.inL = ChannelMap(); context.pointee.inR = ChannelMap()
-        context.pointee.outL = ChannelMap(); context.pointee.outR = ChannelMap()
+        earq_io_set_gate(io, false)
+        publishLayout(io, input: [], output: [])
     }
 
     private func mapChannels() {
         let running = snapshot.ioRunning
         if running { setIO(false) }
-        (context.pointee.outL, context.pointee.outR) = channelMaps(layout: [2])
-        (context.pointee.inL, context.pointee.inR) = snapshot.tapAttached ? channelMaps(layout: [2]) : (ChannelMap(), ChannelMap())
+        publishLayout(io, input: snapshot.tapAttached ? [2] : [], output: [2])
         if running { setIO(true) }
     }
 
@@ -124,15 +130,15 @@ final class SimulatedBackend: AudioBackend {
     func setIO(_ on: Bool) {
         if on && !snapshot.ioRunning && snapshot.aggregateReady {
             lock.lock(); stalled = false; lock.unlock()
-            context.pointee.gate = 0
             snapshot.ioRunning = true
             lastTick = DispatchTime.now().uptimeNanoseconds; framesDue = 0
             let t = DispatchSource.makeTimerSource(queue: renderQueue)
             t.schedule(deadline: .now(), repeating: .milliseconds(5))
             t.setEventHandler { [weak self] in self?.renderTick() }
             timer = t; t.resume()
+            earq_io_set_gate(io, true)
         } else if !on && snapshot.ioRunning {
-            context.pointee.gate = 1
+            earq_io_set_gate(io, false)
             timer?.cancel(); timer = nil
             renderQueue.sync {}   // quiesce: no render in flight after this returns
             snapshot.ioRunning = false
@@ -153,7 +159,7 @@ final class SimulatedBackend: AudioBackend {
                 inp[2 * f] = v; inp[2 * f + 1] = v
             }
             if phase > 2 * .pi * 1000 { phase = fmod(phase, 2 * .pi) }
-            earqdRender(context, UnsafePointer(inABL.unsafePointer), outABL.unsafeMutablePointer)
+            earq_io_render(io, UnsafePointer(inABL.unsafePointer), outABL.unsafeMutablePointer)
             framesDue -= Double(chunk)
         }
     }
@@ -184,4 +190,5 @@ final class SimulatedBackend: AudioBackend {
         }
     }
     func setTCC(denied: Bool) { tccDenied = denied; updateFeed() }
+    func setSelfProcessResolvable(_ ok: Bool) { selfProcessObject = ok ? 0x5E1F : nil }
 }

@@ -81,6 +81,7 @@ struct MenuModel {
     var outputName: String?
     var armed = false
     var route: String?
+    var routeToken: RouteArming.Token?
     var toneRunning = false
     var toneKind: String?
     var toneSignal: String?
@@ -173,25 +174,42 @@ final class EarqdDaemon: AudioBackendDelegate {
     var smAppServiceStatus: () -> String = { "notFound" }
     var launchAtLoginChanged: ((Bool) -> Void)?
 
-    init(options: DaemonOptions, backend: AudioBackend? = nil) {
+    init(options: DaemonOptions) {
         self.options = options
         paths = EarqPaths(supportDir: options.supportDir)
-        if let backend { self.backend = backend }
-        else if options.simulate { self.backend = SimulatedBackend(maxFrames: Self.maxFrames) }
-        else if #available(macOS 14.4, *) { self.backend = CoreAudioBackend(maxFrames: Self.maxFrames) }
-        else { fatalError("earqd requires macOS 14.4 or later for Core Audio process taps") }
         guard let e = earq_engine_create(48000, Self.maxFrames) else { fatalError("earq_engine_create failed") }
         engine = e
-        self.backend.context.pointee.engine = e
+        if options.simulate { backend = SimulatedBackend(engine: e, maxFrames: Self.maxFrames) }
+        else if #available(macOS 14.4, *) { backend = CoreAudioBackend(engine: e, maxFrames: Self.maxFrames) }
+        else { fatalError("earqd requires macOS 14.4 or later for Core Audio process taps") }
     }
 
     private var store: ProfileStore { ProfileStore(dir: paths.profilesDir(config)) }
 
     // MARK: lifecycle
 
+    private var ownerLock: Int32 = -1
+
+    /// Exclusive ownership of the support dir (config writer, socket, audio) for this process's
+    /// lifetime. Taken before any config/backend initialization; it also serializes stale-socket
+    /// cleanup, so a concurrent launch can never unlink a live owner's socket.
+    private func acquireOwnership() throws {
+        let path = paths.supportDir.appendingPathComponent("earqd.lock").path
+        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw EarqError("lock_failed", "cannot open \(path): \(String(cString: strerror(errno)))") }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            throw EarqError("already_running", "another earqd owns \(paths.supportDir.path)")
+        }
+        let pid = "\(getpid())\n"
+        ftruncate(fd, 0); _ = pid.withCString { write(fd, $0, strlen($0)) }
+        ownerLock = fd   // released by the kernel when the process exits
+    }
+
     func start() throws {
         let fm = FileManager.default
         try fm.createDirectory(at: paths.supportDir, withIntermediateDirectories: true)
+        try acquireOwnership()
         try queue.sync {
             loadConfigFromDisk()
             if !fm.fileExists(atPath: paths.configURL.path) && configError == nil {
@@ -280,14 +298,39 @@ final class EarqdDaemon: AudioBackendDelegate {
             let c = try JSONDecoder().decode(Config.self, from: data)
             try Self.validate(c)
             config = c; configError = nil; lastWrittenConfig = data
+            configStamp = configFileStamp()
         } catch {
+            configStamp = configFileStamp()
             configError = Self.describe(error)
             log("error", "config.json invalid, keeping last good config: \(configError!)")
         }
     }
 
+    private var configStamp: [String]?
+
+    /// (inode, size, mtime) of config.json; in-place edits keep the directory vnode untouched.
+    private func configFileStamp() -> [String]? {
+        guard let a = try? FileManager.default.attributesOfItem(atPath: paths.configURL.path) else { return nil }
+        return ["\(a[.systemFileNumber] ?? "")", "\(a[.size] ?? "")",
+                "\((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"]
+    }
+
     private func configFileChanged() {
-        guard let data = try? Data(contentsOf: paths.configURL), data != lastWrittenConfig else { return }
+        configStamp = configFileStamp()
+        guard let data = try? Data(contentsOf: paths.configURL) else {
+            // removed: the running (last good) config stays; the next change rewrites the file
+            if configError != nil {
+                configError = nil
+                log("info", "config.json removed; keeping the running config, writes allowed again")
+                notify()
+            }
+            return
+        }
+        if data == lastWrittenConfig {
+            // exact revert to the last good bytes clears a pending error
+            if configError != nil { configError = nil; log("info", "config.json restored"); notify() }
+            return
+        }
         do {
             let c = try JSONDecoder().decode(Config.self, from: data)
             try Self.validate(c)
@@ -410,6 +453,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         let data = try encodeConfig(new)
         try AtomicFile.write(data, to: paths.configURL)
         lastWrittenConfig = data
+        configStamp = configFileStamp()
         adopt(new)
     }
 
@@ -563,7 +607,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         if want != s.ioRunning {
             backend.setIO(want)
             if backend.snapshot.ioRunning {
-                lastBeat = backend.context.pointee.heartbeat; lastBeatAt = Date()
+                lastBeat = ioStats(backend.io).heartbeat; lastBeatAt = Date()
             }
             log("debug", "IO \(backend.snapshot.ioRunning ? "started" : "stopped")")
             notify()
@@ -617,15 +661,16 @@ final class EarqdDaemon: AudioBackendDelegate {
             if !earq_tone_active(engine) { finish("completed") }
             else if !s.ioRunning && now.timeIntervalSince(t.started) > 2 { abortTone("io_unavailable") }
         }
-        // watchdog
+        // watchdog (atomic counters published by the C11 IOProc)
+        let stats = ioStats(backend.io)
         if s.ioRunning {
-            let hb = backend.context.pointee.heartbeat
+            let hb = stats.heartbeat
             if hb != lastBeat { lastBeat = hb; lastBeatAt = now }
             else if now.timeIntervalSince(lastBeatAt) > options.watchdogTimeout { handleStall() }
         }
         // TCC heuristic: only zeros while the source reports IsRunningOutput == 1
         if s.ioRunning && s.tapAttached && s.sourceRunningOutput {
-            let live = backend.context.pointee.liveInputCycles
+            let live = stats.live_input_cycles
             if live != lastLive {
                 lastLive = live; zeroSince = nil
                 if tcc != "granted" { tcc = "granted"; notify() }
@@ -648,9 +693,10 @@ final class EarqdDaemon: AudioBackendDelegate {
             if !clipped { clipped = true; notify() }
         }
         _ = earq_engine_reclaim(engine)
-        // in-place edits do not touch the directory vnode: poll slot mtimes too
+        // in-place edits do not touch the directory vnode: poll slot and config stamps too
         if now.timeIntervalSince(lastSlotPoll) > 1 {
             lastSlotPoll = now
+            if configFileStamp() != configStamp { configFileChanged() }
             for i in 0..<2 { if let n = slotName(i), mtime(n) != slots[i].mtime { loadSlot(i, force: false); notify() } }
         }
         updateIO()
@@ -735,6 +781,16 @@ final class EarqdDaemon: AudioBackendDelegate {
         return min(l, -20)   // compiled post-DSP ceiling is local-only
     }
 
+    /// `--wait` must finish inside the CLI's socket timeout (120 s in EarqCore/CLI.swift) with
+    /// margin. Longer runs are refused up front instead of returning while still playing.
+    static let maxWaitSeconds = 110.0
+
+    private func checkWait(_ p: [String: JSONValue], duration: Double) throws {
+        guard bool(p["wait"]) == true, duration > Self.maxWaitSeconds else { return }
+        throw EarqError("wait_too_long",
+                        "run would last \(fmt(duration)) s, longer than --wait supports (\(fmt(Self.maxWaitSeconds)) s); start it without --wait and poll earq tone status")
+    }
+
     private func startSweep(_ p: [String: JSONValue]) throws -> JSONValue {
         try requireArmed()
         guard let from = num(p["from_hz"]), let to = num(p["to_hz"]), from.isFinite, to.isFinite, from > 0, to > 0 else {
@@ -761,6 +817,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         guard max(from, to) * Self.edgeRatio(sigName) < engineRate / 2 else {
             throw EarqError("invalid_tone", "\(sigName) band edge above \(fmt(max(from, to))) Hz reaches Nyquist at \(fmt(engineRate)) Hz")
         }
+        try checkWait(p, duration: dur)
         var sp = earq_sweep_params(signal: sig, channel: ch, from_hz: from, to_hz: to, octaves_per_second: ops,
                                    level_dbfs: lvl, hold_silence: hold, base: base)
         let (id, runId) = newRunID()
@@ -836,6 +893,11 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         let lvl = try level(p)
         let hold = bool(p["hold_silence"]) ?? false
+        let alt = chName == "alt-lr"
+        let comparisons = a == nil ? 1 : orderName == "abab" ? 4 : 2
+        let segs = Double(comparisons * (alt ? 2 : 1))
+        let dur = segs * (alt ? 1.5 : 2.5) + (segs - 1) * (alt ? 0.3 : 0.4)
+        try checkWait(p, duration: dur)
         var ap = earq_audition_params()
         ap.at_hz = center
         if let a { ap.has_band_a = true; ap.band_a = a }
@@ -847,10 +909,6 @@ final class EarqdDaemon: AudioBackendDelegate {
         let (id, runId) = newRunID()
         let st = earq_tone_start_audition(engine, &ap, id)
         guard st == EARQ_OK else { throw EarqError("invalid_tone", "earq_dsp rejected the audition (status \(st.rawValue))") }
-        let alt = chName == "alt-lr"
-        let comparisons = a == nil ? 1 : orderName == "abab" ? 4 : 2
-        let segs = Double(comparisons * (alt ? 2 : 1))
-        let dur = segs * (alt ? 1.5 : 2.5) + (segs - 1) * (alt ? 0.3 : 0.4)
         begin(ToneRun(id: id, runId: runId, kind: "audition", signal: sigName, channel: chName,
                       fromHz: center / ratio, toHz: center * ratio, ops: 0, reactionMs: 0, levelDbfs: lvl,
                       hold: hold, started: Date(), durationS: dur, outcome: nil))
@@ -910,6 +968,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "marks": .array(marks.map { jsonValue($0) }),
             "armed": .bool(arming.isArmed),
             "route": opt(arming.currentRoute),
+            "route_generation": .number(Double(arming.generation)),
         ]
         let hz = running ? earq_tone_current_hz(engine) : 0
         o["current_hz"] = hz > 0 ? .number(hz) : .null
@@ -926,12 +985,20 @@ final class EarqdDaemon: AudioBackendDelegate {
 
     // MARK: arming (local only: menubar, or debug.arm under --simulate)
 
-    func setArmed(_ on: Bool) -> Bool {
-        if on { return arming.arm() }
+    /// Accepts a local confirmation for exactly the route instance that was displayed.
+    func confirmArming(_ t: RouteArming.Token) throws {
+        guard arming.arm(confirmed: t) else {
+            notify()
+            throw EarqError("route_changed", "output changed while confirming (confirmed \(t.route) #\(t.generation), now \(arming.currentRoute ?? "none") #\(arming.generation)); not armed")
+        }
+        log("info", "tones armed for \(t.route) (route #\(t.generation))")
+        notify()
+    }
+
+    func disarmTones() {
         arming.disarm()
         abortTone("disarmed")
         notify()
-        return false
     }
 
     // MARK: state
@@ -1028,7 +1095,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             m.outputUID = config.output.device
             m.outputPresent = backend.snapshot.outputPresent
             m.outputName = backend.snapshot.outputName
-            m.armed = arming.isArmed; m.route = arming.currentRoute
+            m.armed = arming.isArmed; m.route = arming.currentRoute; m.routeToken = arming.token
             m.toneRunning = toneBusy; m.toneKind = tone?.kind; m.toneSignal = tone?.signal
             m.toneHz = toneBusy ? earq_tone_current_hz(engine) : 0
             m.config = config
@@ -1049,7 +1116,14 @@ final class EarqdDaemon: AudioBackendDelegate {
         catch let e as EarqError { log("warn", "\(method): \(e.message)"); return .failure(e) }
         catch { return .failure(EarqError("internal", "\(error)")) }
     }
-    func uiSetArmed(_ on: Bool) { queue.sync { _ = setArmed(on) } }
+    func uiConfirmArming(_ t: RouteArming.Token) -> Result<Void, EarqError> {
+        queue.sync {
+            do { try confirmArming(t); return .success(()) }
+            catch let e as EarqError { return .failure(e) }
+            catch { return .failure(EarqError("internal", "\(error)")) }
+        }
+    }
+    func uiDisarm() { queue.sync { disarmTones() } }
 
     // MARK: IPC
 
@@ -1058,7 +1132,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             var result = try queue.sync { try dispatch(req.method, req.params) }
             if req.method == "tone.sweep" || req.method == "tone.audition", bool(req.params["wait"]) == true,
                case .object(let o) = result, let rid = str(o["run_id"]) {
-                result = waitFor(rid)
+                result = try waitFor(rid, duration: num(o["duration_s"]) ?? Self.maxWaitSeconds)
             }
             return .success(id: req.id, result)
         } catch let e as EarqError {
@@ -1069,8 +1143,9 @@ final class EarqdDaemon: AudioBackendDelegate {
     }
 
     /// `--wait`: block this connection (never the control queue) until the run ends.
-    private func waitFor(_ runId: String) -> JSONValue {
-        let deadline = Date().addingTimeInterval(115)
+    /// Never reports success while the run is still active.
+    private func waitFor(_ runId: String, duration: Double) throws -> JSONValue {
+        let deadline = Date().addingTimeInterval(min(duration, Self.maxWaitSeconds) + 5)
         while Date() < deadline {
             if let r = queue.sync(execute: { () -> JSONValue? in
                 guard let o = outcomes[runId] else { return nil }
@@ -1079,7 +1154,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             }) { return r }
             usleep(50_000)
         }
-        return .object(["run_id": .string(runId), "status": .string("running"), "waited": .bool(false)])
+        throw EarqError("wait_timeout", "\(runId) is still running after \(fmt(duration + 5)) s; poll earq tone status")
     }
 
     private func dispatch(_ method: String, _ p: [String: JSONValue]) throws -> JSONValue {
@@ -1215,11 +1290,17 @@ final class EarqdDaemon: AudioBackendDelegate {
         guard let sim = backend as? SimulatedBackend else { throw EarqError("unknown_method", "debug methods need --simulate") }
         switch method {
         case "debug.arm":
-            let on = bool(p["armed"]) ?? true
-            let ok = setArmed(on)
-            if on && !ok { throw EarqError("no_output", "no output route to arm") }
-            notify()
-            return .object(["armed": .bool(arming.isArmed), "route": opt(arming.currentRoute)])
+            // Same confirmation path as the menubar. Omitted route/generation means "confirm what
+            // is current right now"; passing a captured token simulates a stale dialog.
+            guard bool(p["armed"]) ?? true else { disarmTones(); return toneJSON() }
+            guard let cur = arming.token else { throw EarqError("no_output", "no output route to arm") }
+            let t = RouteArming.Token(route: str(p["route"]) ?? cur.route,
+                                      generation: num(p["generation"]).map { UInt64($0) } ?? cur.generation)
+            try confirmArming(t)
+            return toneJSON()
+        case "debug.selfprocess":
+            sim.setSelfProcessResolvable(bool(p["resolvable"]) ?? true)
+            backendProcessesChanged()
         case "debug.device":
             guard let uid = str(p["uid"]) else { throw EarqError("usage", "uid required") }
             let old = sim.devices.first { $0.uid == uid }

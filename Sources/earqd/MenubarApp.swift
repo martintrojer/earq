@@ -349,13 +349,17 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         report(daemon.perform("config", ["key": .string("output.device"), "value": .string(uid)]))
     }
     @objc private func toggleArming(_ s: NSMenuItem) {
-        if model.armed { daemon.uiSetArmed(false); return }
+        if model.armed { daemon.uiDisarm(); return }
+        // Capture the exact route instance shown; the daemon re-checks it on the control queue.
+        guard let token = model.routeToken else { return }
+        let shown = model.outputName ?? token.route
         let a = NSAlert()
-        a.messageText = "Allow test tones on \(model.outputName ?? model.route ?? "this output")?"
-        a.informativeText = "The agent can then play sweeps and audition bursts (ceiling −20 dBFS, Music's volume does not apply). Changing the output, unplugging it, sleep or restarting earqd disarms."
+        a.messageText = "Allow test tones on \(shown)?"
+        a.informativeText = "The agent can then play sweeps and audition bursts on \(shown) (\(token.route)); ceiling −20 dBFS, Music's volume does not apply. Changing the output, unplugging it, sleep or restarting earqd disarms."
         a.addButton(withTitle: "Allow"); a.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
-        if a.runModal() == .alertFirstButtonReturn { daemon.uiSetArmed(true) }
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        report(daemon.uiConfirmArming(token).map { .null })
     }
     @objc private func markPeak() { daemon.perform("tone.mark", ["kind": .string("peak")]) }
     @objc private func markDip() { daemon.perform("tone.mark", ["kind": .string("dip")]) }

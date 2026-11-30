@@ -200,3 +200,6 @@ const char *earq_dsp_version(void);
 }
 #endif
 #endif
+
+/* Real-time Core Audio IOProc boundary (C11, Apple only). */
+#include "earq_io.h"

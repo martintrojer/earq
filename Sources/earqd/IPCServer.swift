@@ -236,17 +236,24 @@ final class DirectoryWatcher {
 // MARK: - Route-bound local tone arming
 
 /// A tone may only play on a route the user armed locally (menubar). Any route change — a new
-/// `output.device`, the device vanishing/reappearing, sleep or a restart — disarms.
+/// `output.device`, the device vanishing/reappearing, sleep or a restart — disarms and bumps
+/// `generation`, so a confirmation shown for one route instance can never arm another.
 struct RouteArming: Equatable {
+    /// What the user was shown when asked to confirm.
+    struct Token: Equatable { var route: String; var generation: UInt64 }
+
     private(set) var armedRoute: String?
     private(set) var currentRoute: String?
+    private(set) var generation: UInt64 = 0
 
     var isArmed: Bool { armedRoute != nil && armedRoute == currentRoute }
+    var token: Token? { currentRoute.map { Token(route: $0, generation: generation) } }
 
+    /// Arms only if the confirmed token still names the current route instance.
     @discardableResult
-    mutating func arm() -> Bool {
-        guard let r = currentRoute else { return false }
-        armedRoute = r
+    mutating func arm(confirmed t: Token) -> Bool {
+        guard t == token else { return false }
+        armedRoute = t.route
         return true
     }
     mutating func disarm() { armedRoute = nil }
@@ -255,6 +262,7 @@ struct RouteArming: Equatable {
     mutating func update(route: String?) -> Bool {
         guard route != currentRoute else { return false }
         currentRoute = route
+        generation &+= 1
         armedRoute = nil
         return true
     }
