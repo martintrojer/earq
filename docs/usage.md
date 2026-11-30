@@ -23,7 +23,7 @@ Every ear is different, so earq personalizes twice: it finds **your** EQ for eac
 
 ## 2. Everyday listening (the menubar)
 
-The menubar shows the active headphone and preset, for example `aune-ar5000 · A` (♪ while a test tone plays).
+The menubar shows the active headphone's short name (the part after the last `-`, e.g. `ar5000`) and the preset when it is not A (`ar5000 · B`, `ar5000 · Off`; ♪ while a test tone plays).
 
 | Menu item | What it does |
 | --- | --- |

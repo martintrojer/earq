@@ -257,8 +257,9 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model = daemon.menuModel()
         item.button?.image = statusIcon
         item.button?.imagePosition = .imageLeading
-        item.button?.title =
-            " " + MenubarTitle.text(state: model.effective, headphone: model.headphone, toneRunning: model.toneRunning)
+        let title = MenubarTitle.text(
+            state: model.effective, headphone: model.headphone, toneRunning: model.toneRunning)
+        item.button?.title = title.isEmpty ? "" : " " + title
         item.button?.toolTip = "earq: \(model.statusLine)"
         syncHotkeys()
         syncLiveTimer()

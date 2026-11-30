@@ -244,22 +244,24 @@ public enum InputSource: Codable, Equatable, Sendable {
     }
 }
 
-/// The menubar status item text: the active headphone (if any), then the preset, ♪ while a tone plays.
+/// The menubar status item text: the headphone's short name (after the last "-", e.g. `ar5000`
+/// for `aune-ar5000`), then the preset unless it is the default A, and ♪ while a tone plays.
 public enum MenubarTitle {
     static let maxHeadphone = 16
     public static func text(state: EarqState, headphone: String?, toneRunning: Bool) -> String {
-        let preset: String
+        let preset: String?
         switch state {
-        case .a: preset = "A"
+        case .a: preset = nil
         case .b: preset = "B"
         case .off: preset = "Off"
         case .detached: preset = "–"
         }
-        var t = preset
-        if let h = headphone, !h.isEmpty {
-            let short = h.count > maxHeadphone ? String(h.prefix(maxHeadphone - 1)) + "…" : h
-            t = "\(short) · \(preset)"
+        var parts: [String] = []
+        if let h = headphone, let last = h.split(separator: "-").last.map(String.init), !last.isEmpty {
+            parts.append(last.count > maxHeadphone ? String(last.prefix(maxHeadphone - 1)) + "…" : last)
         }
-        return toneRunning ? t + " ♪" : t
+        if let preset { parts.append(preset) }
+        let t = parts.joined(separator: " · ")
+        return toneRunning ? (t.isEmpty ? "♪" : t + " ♪") : t
     }
 }
