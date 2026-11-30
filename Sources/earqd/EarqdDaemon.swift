@@ -258,6 +258,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             try? fm.createDirectory(at: store.dir, withIntermediateDirectories: true)
             backend.delegate = self
             backend.start(queue: queue)
+            seedRunIDs()
             reloadSlots(force: true)
             // Restore the saved preset without fading in from flat; live edits keep the configured fade.
             applyEngineState()
@@ -812,6 +813,18 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "not_armed",
                 "tones are not armed for output \(arming.currentRoute!); arm the route locally from the earq menubar (Allow Test Tones)"
             )
+        }
+    }
+
+    /// Public run IDs must not repeat ones persisted in listener.json by an earlier daemon
+    /// (`train result`/`answer` look them up), so numbering continues after the highest `run-N`.
+    private func seedRunIDs() {
+        do {
+            let ids = try ListenerStore(url: paths.listenerURL).load().trials.map(\.runId)
+            nextRun = ids.compactMap { $0.hasPrefix("run-") ? UInt64($0.dropFirst(4)) : nil }.filter { $0 < 1 << 53 }.max() ?? 0
+        } catch {
+            log(.warn, "listener.json unreadable (\(Self.describe(error))); run IDs start from the clock")
+            nextRun = UInt64(Date().timeIntervalSince1970)  // still unlikely to collide with old IDs
         }
     }
 

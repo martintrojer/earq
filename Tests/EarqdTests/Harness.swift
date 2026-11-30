@@ -56,8 +56,9 @@ final class Daemon {
     let dir: URL
     let paths: EarqPaths
     let client: IPCClient
-    let proc = Process()
+    private(set) var proc = Process()
     let logURL: URL
+    private var env: [String: String] = [:]
 
     init(env extra: [String: String] = [:], config: String? = nil) throws {
         var tmpl = Array("/tmp/eqd-XXXXXX".utf8CString)
@@ -68,19 +69,33 @@ final class Daemon {
         logURL = dir.appendingPathComponent("earqd.log")
         if let config { try config.write(to: paths.configURL, atomically: true, encoding: .utf8) }
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
-        proc.executableURL = try Bin.earqd()
-        proc.arguments = ["--headless", "--simulate"]
         var env = ProcessInfo.processInfo.environment
         env["EARQ_SUPPORT_DIR"] = dir.path
         env["EARQD_WATCHDOG_MS"] = "500"
         env["EARQD_TCC_ZERO_MS"] = "600"
         for (k, v) in extra { env[k] = v }
+        self.env = env
+        try launch()
+    }
+
+    private func launch() throws {
+        proc.executableURL = try Bin.earqd()
+        proc.arguments = ["--headless", "--simulate"]
         proc.environment = env
-        proc.standardError = try FileHandle(forWritingTo: logURL)
+        let h = try FileHandle(forWritingTo: logURL)
+        h.seekToEndOfFile()
+        proc.standardError = h
         proc.standardOutput = FileHandle.nullDevice
         try proc.run()
         let up = eventually(10) { (try? client.call("ping", timeout: 1)) != nil }
         guard up else { throw EarqError("daemon_start", "earqd did not come up: \(log)") }
+    }
+
+    /// Stops this earqd and starts a fresh one on the same support directory.
+    func restart() throws {
+        proc.terminate(); proc.waitUntilExit()
+        proc = Process()
+        try launch()
     }
 
     deinit {

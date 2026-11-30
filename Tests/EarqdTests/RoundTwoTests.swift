@@ -75,3 +75,26 @@ struct TrainingTrialValidationTests {
         try d.call("tone.stop")
     }
 }
+
+@Suite("run ids")
+struct RunIDTests {
+    @Test func runIDsContinueAfterPersistedTrialsAcrossRestarts() throws {
+        let d = try Daemon()
+        let old = Trial(
+            runId: "run-7", date: "2026-01-01T00:00:00Z", headphone: nil, profile: nil, signal: .sine, pulse: false,
+            ops: 0, fault: .none, fromHz: 1000, toHz: 2000, detected: false, stopHz: nil, reactionMs: nil,
+            mode: .quiz)
+        try ListenerStore(url: d.paths.listenerURL).update {
+            $0.trials.append(old)
+            $0.trials.append(Trial(
+                runId: "legacy-id", date: old.date, headphone: nil, profile: nil, signal: .sine, pulse: false,
+                ops: 0, fault: .none, fromHz: 1000, toHz: 2000, detected: false, stopHz: nil, reactionMs: nil))
+        }
+        try d.restart()
+        try d.setUpPresetA()
+        try d.arm()
+        let r = try d.call("tone.audition", ["at_hz": .number(1000), "burst_seconds": .number(0.5)])
+        #expect(r["run_id"].string == "run-8")
+        try d.call("tone.stop")
+    }
+}
