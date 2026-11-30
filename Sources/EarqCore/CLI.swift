@@ -66,6 +66,17 @@ struct Args {
         guard let d = Double(s), d.isFinite else { throw EarqError("usage", "--\(k) must be a number, got \(s)") }
         return d
     }
+    /// `--k` as a whole number in `range`, checked before conversion so huge or fractional input
+    /// is a usage error rather than a trap.
+    func int(_ k: String, range: ClosedRange<Int>) throws -> Int? {
+        guard let s = opts[k] else { return nil }
+        guard let d = Double(s), d.isFinite, d == d.rounded(), d >= Double(range.lowerBound),
+            d <= Double(range.upperBound), abs(d) < 0x1p63
+        else {
+            throw EarqError("usage", "--\(k) must be a whole number in \(range.lowerBound)…\(range.upperBound), got \(s)")
+        }
+        return Int(d)
+    }
     func hz(_ k: String) throws -> Double? {
         guard let s = opts[k] else { return nil }
         guard let d = ProfileStore.parseHz(s) else { throw EarqError("usage", "--\(k) must be a frequency, got \(s)") }
@@ -264,8 +275,7 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
         let p = try st.load(try name())
         let lo = try a.hz("from") ?? 800, hi = try a.hz("to") ?? 16000
         guard lo < hi else { throw EarqError("usage", "--from must be below --to") }
-        let maxN = try a.num("max").map { Int($0) } ?? 4
-        guard maxN >= 1 else { throw EarqError("usage", "--max must be >= 1") }
+        let maxN = try a.int("max", range: 1...1000) ?? 4
         let (hs, skipped) = AutoEq.hints(p, minQ: try a.num("min-q") ?? 2, max: maxN, range: lo...hi)
         let ops = cfg.sweep.octavesPerSecond
         return .object([
@@ -581,8 +591,7 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             throw EarqError(
                 "no_training_window", "\(p.name) has no flat enough region for training (try another profile)")
         }
-        let wi = try a.num("window").map { Int($0) } ?? 0
-        guard windows.indices.contains(wi) else { throw EarqError("usage", "--window must be 0…\(windows.count - 1)") }
+        let wi = try a.int("window", range: 0...(windows.count - 1)) ?? 0
         let w = windows[wi]
         let kind = try a.pick("kind", FaultKind.allCases) ?? .peak
         let ops = try a.num("speed") ?? cfg.sweep.octavesPerSecond
@@ -595,7 +604,7 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
             try a.hz("fc")
             ?? {
                 var rng: any RandomNumberGenerator = SystemRandomNumberGenerator()
-                if let s = try a.num("seed") { rng = SeededRNG(seed: UInt64(abs(s))) }
+                if let s = try a.int("seed", range: -(1 << 53)...(1 << 53)) { rng = SeededRNG(seed: UInt64(abs(s))) }
                 return lo * pow(hi / lo, Double.random(in: 0...1, using: &rng))
             }()
         fc = min(max(fc, lo), hi)
@@ -717,7 +726,7 @@ private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue 
         }
         var p: [String: JSONValue] = ["from_hz": .number(f), "to_hz": .number(t)]
         try common(&p, signals: Signal.allCases, channels: ToneChannel.sweepCases)
-        if let n = try a.num("loops") { p["loops"] = .number(n) }
+        if let n = try a.int("loops", range: 1...8) { p["loops"] = .number(Double(n)) }
         return try client.call("tone.sweep", p, timeout: waitT)
     case "audition":
         var p: [String: JSONValue] = [:]

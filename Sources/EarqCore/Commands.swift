@@ -259,7 +259,7 @@ public enum Commands {
                     defaultValue: "sweep.octaves_per_second"),
                 OptSpec(name: "window", kind: .int, help: "training window index", defaultValue: "0"),
                 OptSpec(name: "fc", kind: .hz, help: "fix the fault frequency (testing only)"),
-                OptSpec(name: "seed", kind: .number, help: "reproducible random fault position"),
+                OptSpec(name: "seed", kind: .int, help: "reproducible random fault position"),
                 pulse, wait,
             ], daemon: true),
         CommandSpec(
