@@ -10,6 +10,8 @@ CONFIG="${1:-release}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 BUNDLE_ID="${BUNDLE_ID:-com.earq.earqd}"
 cd "$(dirname "$0")/.."
+VERSION="$(sed -n 's/.*current = "\(.*\)".*/\1/p' Sources/EarqCore/Version.swift)"
+BUILD_NUMBER="${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
 SWIFT_FLAGS=()
 if [ "${EARQ_DISABLE_SANDBOX:-1}" = "1" ]; then
@@ -40,8 +42,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>earqd</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2.0</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
   <key>LSMinimumSystemVersion</key><string>14.4</string>
   <key>LSUIElement</key><true/>
   <key>NSAudioCaptureUsageDescription</key><string>earq applies EQ to the audio of the app you choose.</string>

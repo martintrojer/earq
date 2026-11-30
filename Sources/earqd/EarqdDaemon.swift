@@ -109,7 +109,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     let backend: AudioBackend
     private let engine: OpaquePointer
     static let maxFrames: UInt32 = 4096
-    static let version = "0.2.0"
+    static let version = EarqVersion.current
 
     private(set) var config = Config() {
         didSet { logLock.lock(); logLevel = config.log.level; logLock.unlock() }
@@ -359,7 +359,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         return "\(e)"
     }
 
-    static let signals = ["pink-third", "sine", "pink-oct", "pink"]
+    static let signals = ["pink-third", "pink-sixth", "pink-oct", "sine", "warble", "pink"]
 
     static func validate(_ c: Config) throws {
         func bad(_ k: String, _ m: String) -> EarqError { EarqError("invalid_value", "\(k): \(m)") }
@@ -372,8 +372,8 @@ final class EarqdDaemon: AudioBackendDelegate {
             throw bad("sweep.audition_width_octaves", "must be 0…8") }
         guard c.sweep.levelDbfs.isFinite, c.sweep.levelDbfs <= 0, c.sweep.levelDbfs >= -120 else {
             throw bad("sweep.level_dbfs", "must be in [-120, 0] (the -20 dBFS post-DSP ceiling still applies)") }
-        for (k, v) in [("sweep.peak_hotkey", c.sweep.peakHotkey), ("sweep.dip_hotkey", c.sweep.dipHotkey), ("sweep.stop_hotkey", c.sweep.stopHotkey)] {
-            guard HotKeySpec(v) != nil else { throw bad(k, "unparseable hotkey \(v) (expected e.g. ctrl+opt+cmd+p)") }
+        for (k, v) in [("sweep.stop_hotkey", c.sweep.stopHotkey)] {
+            guard HotKeySpec(v) != nil else { throw bad(k, "unparseable hotkey \(v) (expected e.g. escape or ctrl+x)") }
         }
         guard ["debug", "info", "warn", "warning", "error"].contains(c.log.level) else { throw bad("log.level", "must be debug|info|warn|error") }
         guard !c.input.source.isEmpty else { throw bad("input.source", "must be a bundle ID or system") }
@@ -766,11 +766,19 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "pink-third": return EARQ_SIG_PINK_THIRD
         case "pink-oct": return EARQ_SIG_PINK_OCT
         case "pink": return EARQ_SIG_PINK
+        case "warble": return EARQ_SIG_WARBLE
+        case "pink-sixth": return EARQ_SIG_PINK_SIXTH
         default: return nil
         }
     }
     private static func edgeRatio(_ s: String) -> Double {
-        s == "pink-third" ? pow(2, 1.0 / 6) : s == "pink-oct" ? 2.0.squareRoot() : 1
+        switch s {
+        case "pink-third": return pow(2, 1.0 / 6)
+        case "pink-sixth": return pow(2, 1.0 / 12)
+        case "pink-oct": return 2.0.squareRoot()
+        case "warble": return 1.05
+        default: return 1
+        }
     }
 
     private func toneBase(_ p: [String: JSONValue]) throws -> earq_tone_base {
@@ -820,16 +828,20 @@ final class EarqdDaemon: AudioBackendDelegate {
         let hold = bool(p["hold_silence"]) ?? false
         let base = try toneBase(p)
         let ops = config.sweep.octavesPerSecond
-        let dur = from == to ? 2.5 : abs(log2(to / from)) / ops
+        let loops = num(p["loops"]).map { Int($0) } ?? 1
+        guard (1...8).contains(loops) else { throw EarqError("usage", "loops must be 1…8") }
+        let once = from == to ? 2.5 : abs(log2(to / from)) / ops
+        let dur = once * Double(loops) + Double(loops - 1)
         guard dur <= 300 else {
-            throw EarqError("invalid_tone", "sweep would last \(fmt(dur)) s (max 300 s); narrow the range or raise sweep.octaves_per_second")
+            throw EarqError("invalid_tone", "sweep would last \(fmt(dur)) s (max 300 s); narrow the range, use fewer loops or raise sweep.octaves_per_second")
         }
         guard max(from, to) * Self.edgeRatio(sigName) < engineRate / 2 else {
             throw EarqError("invalid_tone", "\(sigName) band edge above \(fmt(max(from, to))) Hz reaches Nyquist at \(fmt(engineRate)) Hz")
         }
         try checkWait(p, duration: dur)
         var sp = earq_sweep_params(signal: sig, channel: ch, from_hz: from, to_hz: to, octaves_per_second: ops,
-                                   level_dbfs: lvl, hold_silence: hold, base: base)
+                                   level_dbfs: lvl, hold_silence: hold, base: base, pulsed: bool(p["pulse"]) ?? false,
+                                   loops: UInt32(loops))
         let (id, runId) = newRunID()
         let st = earq_tone_start_sweep(engine, &sp, id)
         guard st == EARQ_OK else { throw EarqError("invalid_tone", "earq_dsp rejected the sweep (status \(st.rawValue))") }
@@ -839,6 +851,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         return .object(["run_id": .string(runId), "status": .string("running"), "kind": .string("sweep"),
                         "from_hz": .number(from), "to_hz": .number(to), "signal": .string(sigName),
                         "channel": .string(chName), "level_dbfs": .number(lvl), "duration_s": .number(dur),
+                        "loops": .number(Double(loops)), "pulse": .bool(bool(p["pulse"]) ?? false),
                         "hold_silence": .bool(hold), "route": opt(arming.currentRoute)])
     }
 
@@ -876,8 +889,9 @@ final class EarqdDaemon: AudioBackendDelegate {
         let b = try parseBand(p["vs"], defaultFc: at, inherit: a)
         if b != nil && a == nil { throw EarqError("usage", "vs requires band") }
         guard let center = at ?? a?.fc_hz else { throw EarqError("usage", "tone.audition needs at_hz and/or band") }
-        let sigName = str(p["signal"]) ?? (config.sweep.signal == "sine" ? "sine" : "pink-third")
-        guard sigName == "sine" || sigName == "pink-third" else { throw EarqError("usage", "audition signal must be sine|pink-third") }
+        let sigName = str(p["signal"]) ?? (config.sweep.signal == "pink" ? "pink-third" : config.sweep.signal)
+        guard let audSig = Self.signal(sigName), sigName != "pink" else {
+            throw EarqError("usage", "audition signal must be \(Self.signals.filter { $0 != "pink" }.joined(separator: "|"))") }
         let chName = str(p["channel"]) ?? "both"
         let ch: earq_audition_channel
         switch chName {
@@ -913,7 +927,8 @@ final class EarqdDaemon: AudioBackendDelegate {
         if let a { ap.has_band_a = true; ap.band_a = a }
         if let b { ap.has_band_b = true; ap.band_b = b }
         ap.order = order; ap.channel = ch
-        ap.signal = sigName == "sine" ? EARQ_SIG_SINE : EARQ_SIG_PINK_THIRD
+        ap.signal = audSig
+        ap.pulsed = bool(p["pulse"]) ?? false
         ap.width_octaves = width; ap.level_dbfs = lvl; ap.hold_silence = hold
         ap.base = try toneBase(p)
         let (id, runId) = newRunID()
@@ -937,27 +952,23 @@ final class EarqdDaemon: AudioBackendDelegate {
         return min(max(adj, min(from, to)), max(from, to))
     }
 
-    func mark(_ kind: Mark.Kind) throws -> JSONValue {
-        guard let t = tone, t.outcome == nil, earq_tone_active(engine) else {
-            throw EarqError("no_active_sweep", "no sweep is running")
-        }
-        guard t.kind == "sweep" else { throw EarqError("marks_unavailable", "marks are only recorded during a sweep") }
-        guard t.signal != "pink" else { throw EarqError("marks_unavailable", "broadband pink has no frequency to mark") }
+    /// Records the reaction-adjusted position of a running sweep (called when the user stops it).
+    @discardableResult
+    private func recordStopPoint() -> Mark? {
+        guard let t = tone, t.outcome == nil, t.kind == "sweep", t.signal != "pink", earq_tone_active(engine) else { return nil }
         var m = earq_mark()
-        guard earq_tone_mark_at(engine, kind == .peak, &m) == EARQ_OK else {
-            throw EarqError("marks_unavailable", "the sweep has not rendered yet; try again")
-        }
-        let mk = Mark(runId: t.runId, kind: kind, rawHz: m.raw_hz,
+        guard earq_tone_mark_at(engine, false, &m) == EARQ_OK else { return nil }
+        let mk = Mark(runId: t.runId, kind: .stop, rawHz: m.raw_hz,
                       adjustedHz: Self.adjustedHz(raw: m.raw_hz, from: t.fromHz, to: t.toHz, ops: t.ops, reactionMs: t.reactionMs),
                       timestampMs: m.timestamp_ms)
         marks.append(mk)
         if marks.count > 1000 { marks.removeFirst(marks.count - 1000) }
-        log("info", "mark \(kind.rawValue) at \(fmt(mk.rawHz)) Hz (adjusted \(fmt(mk.adjustedHz)) Hz) on \(t.runId)")
-        notify()
-        return jsonValue(mk)
+        log("info", "stopped at \(fmt(mk.rawHz)) Hz (adjusted \(fmt(mk.adjustedHz)) Hz) on \(t.runId)")
+        return mk
     }
 
     func stopTone() -> JSONValue {
+        let point = recordStopPoint()
         earq_tone_stop(engine)
         let running = toneBusy
         let released = holdSilence
@@ -966,7 +977,8 @@ final class EarqdDaemon: AudioBackendDelegate {
         holdSilence = false
         ioGraceUntil = Date().addingTimeInterval(0.2)
         notify()
-        return .object(["stopped": .bool(running), "released_hold": .bool(released), "run_id": opt(id)])
+        return .object(["stopped": .bool(running), "released_hold": .bool(released), "run_id": opt(id),
+                        "stopped_at": point.map { jsonValue($0) } ?? .null])
     }
 
     private func toneJSON() -> JSONValue {
@@ -975,7 +987,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "status": .string(running ? "running" : arming.isArmed ? "idle" : "armed_required"),
             "run_id": opt(tone?.runId),
             "hold_silence": .bool(holdSilence),
-            "marks": .array(marks.map { jsonValue($0) }),
+            "stops": .array(marks.map { jsonValue($0) }),
             "armed": .bool(arming.isArmed),
             "route": opt(arming.currentRoute),
             "route_generation": .number(Double(arming.generation)),
@@ -1169,7 +1181,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             if let r = queue.sync(execute: { () -> JSONValue? in
                 guard let o = outcomes[runId] else { return nil }
                 return .object(["run_id": .string(runId), "status": .string(o),
-                                "marks": .array(marks.filter { $0.runId == runId }.map { jsonValue($0) })])
+                                "stops": .array(marks.filter { $0.runId == runId }.map { jsonValue($0) })])
             }) { return r }
             usleep(50_000)
         }
@@ -1188,9 +1200,6 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "profile.reload": return profileReload(p)
         case "tone.sweep": return try startSweep(p)
         case "tone.audition": return try startAudition(p)
-        case "tone.mark":
-            guard let k = str(p["kind"]).flatMap(Mark.Kind.init(rawValue:)) else { throw EarqError("usage", "kind must be peak|dip") }
-            return try mark(k)
         case "tone.stop": return stopTone()
         case "tone.status": return toneJSON()
         default:

@@ -138,7 +138,45 @@ public enum AutoEq {
             "retained_response_above": range(kept, cut, nyq),
             "dropped_correction_below": range(dropped, min(20, cut / 2), min(cut, nyq)),
         ])
-        return ImportResult(profile: Profile(name: name, preampDb: pre, bands: kept, source: source), upTo: report)
+        return ImportResult(profile: Profile(name: name, preampDb: pre, bands: kept, source: source,
+                                             hints: dropped.isEmpty ? nil : dropped), upTo: report)
+    }
+
+    // MARK: hints (measurement-guided scan plan)
+
+    public struct Hint: Sendable {
+        public var band: Band
+        public var kind: String        // "peak" (measured peak, cut) or "dip" (measured dip, boost)
+        public var fromHz: Double, toHz: Double
+        public var score: Double
+        public var audition: Band      // milder version of the measurement's own correction
+    }
+
+    /// Bandwidth in octaves of a peaking filter with quality `q` (RBJ definition).
+    public static func bandwidthOctaves(q: Double) -> Double { 2 / log(2) * asinh(1 / (2 * q)) }
+
+    /// Ranks narrow peaking filters (Q >= minQ) as places to look; broad filters and shelves are skipped.
+    public static func hints(_ p: Profile, minQ: Double = 2, max maxCount: Int = 4,
+                             range: ClosedRange<Double> = 800...16000) -> (hints: [Hint], skipped: [Band]) {
+        let all = p.hints ?? []
+        var skipped: [Band] = []
+        var cands: [Hint] = []
+        for b in all {
+            guard b.type == .peak, b.q >= minQ, range.contains(b.fcHz), b.gainDb != 0 else { skipped.append(b); continue }
+            let half = Swift.max(0.35, bandwidthOctaves(q: b.q))
+            let lo = Swift.max(range.lowerBound, b.fcHz / pow(2, half)), hi = Swift.min(range.upperBound, b.fcHz * pow(2, half))
+            var aud = b
+            aud.gainDb = (b.gainDb < 0 ? -1 : 1) * Swift.min(abs(b.gainDb), 3)
+            cands.append(Hint(band: b, kind: b.gainDb < 0 ? "peak" : "dip", fromHz: lo, toHz: hi,
+                              score: abs(b.gainDb) * Swift.min(b.q, 8), audition: aud))
+        }
+        cands.sort { $0.score > $1.score }
+        var picked: [Hint] = []
+        for c in cands where !picked.contains(where: { abs(log2($0.band.fcHz / c.band.fcHz)) < 1.0 / 3 }) {
+            picked.append(c)
+            if picked.count == maxCount { break }
+        }
+        return (picked.sorted { $0.band.fcHz < $1.band.fcHz }, skipped)
     }
 
     // MARK: export

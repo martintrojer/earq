@@ -19,6 +19,7 @@ typedef struct {
     unsigned variant[8];
     earq_channel channel[8];
     earq_signal signal;
+    uint32_t pulse_period, pulse_ramp;  /* 0 = continuous */
     bool sweep, hold_silence;
 } tone_program;
 
@@ -274,6 +275,23 @@ static void prepare_transition(earq_engine *e) {
     }
 }
 
+#define WARBLE_DEPTH 0.05
+#define WARBLE_HZ 8.0
+
+/* 50% duty raised-cosine gate: on for the first half of each period. */
+static double pulse_gate(const tone_program *t, uint32_t i) {
+    uint32_t half = t->pulse_period / 2, pos = i % t->pulse_period;
+    if (pos >= half) return 0;
+    uint32_t edge = pos < half - 1 - pos ? pos : half - 1 - pos;
+    if (edge >= t->pulse_ramp) return 1;
+    return 0.5 - 0.5 * cos(EARQ_PI * edge / t->pulse_ramp);
+}
+
+static void set_pulse(tone_program *t, bool pulsed, double sr) {
+    t->pulse_period = pulsed ? (uint32_t)round(0.5 * sr) : 0;   /* 2 Hz */
+    t->pulse_ramp = pulsed ? (uint32_t)round(0.025 * sr) : 0;   /* 25 ms */
+}
+
 static double burst_frequency(const tone_program *t, uint32_t offset) {
     if (!offset) return t->from_hz;
     if (offset == t->burst - 1) return t->to_hz;
@@ -358,14 +376,16 @@ static bool configure_tone(const earq_engine *e, tone_program *t, double level_d
     double sr = e->sr;
     if (!isfinite(level_dbfs) || !(t->from_hz / sr >= 1e-8 && t->to_hz / sr >= 1e-8)) return false;
     t->edge_ratio = t->signal == EARQ_SIG_PINK_THIRD ? exp2(1.0 / 6) :
-                    t->signal == EARQ_SIG_PINK_OCT ? sqrt(2) : 1;
+                    t->signal == EARQ_SIG_PINK_SIXTH ? exp2(1.0 / 12) :
+                    t->signal == EARQ_SIG_PINK_OCT ? sqrt(2) :
+                    t->signal == EARQ_SIG_WARBLE ? 1 + WARBLE_DEPTH : 1;
     // Reject the entire request if either endpoint would lose its upper edge.
     if (!(fmax(t->from_hz, t->to_hz) * t->edge_ratio < sr / 2)) return false;
     t->step_oct = log2(t->to_hz / t->from_hz) / (t->burst - 1);
     t->envelope = (uint32_t)fmin(round(0.05 * sr), t->burst / 2);
     t->total = t->segment_count * t->burst + (t->segment_count - 1) * t->gap;
     double level = pow(10, fmin(level_dbfs, -20) / 20);
-    if (t->signal == EARQ_SIG_SINE) {
+    if (t->signal == EARQ_SIG_SINE || t->signal == EARQ_SIG_WARBLE) {
         t->gain[0] = sqrt(2) * level;
     } else {
         pink_design(t->pink, sr);
@@ -397,19 +417,24 @@ static earq_status publish_tone(earq_engine *e, tone_program *t) {
 }
 
 earq_status earq_tone_start_sweep(earq_engine *e, const earq_sweep_params *p, uint64_t id) {
-    if (!e || !p || !valid_base(p->base) || p->signal < EARQ_SIG_SINE || p->signal > EARQ_SIG_PINK ||
+    if (!e || !p || !valid_base(p->base) || p->signal < EARQ_SIG_SINE || p->signal > EARQ_SIG_PINK_SIXTH ||
         p->channel < EARQ_CH_BOTH || p->channel > EARQ_CH_RIGHT ||
         !(p->octaves_per_second > 0) || !isfinite(p->octaves_per_second) ||
         !(p->from_hz > 0 && p->to_hz > 0)) return EARQ_ERR_INVALID;
+    unsigned loops = p->loops ? p->loops : 1;
+    if (loops > 8) return EARQ_ERR_INVALID;
     double seconds = p->from_hz == p->to_hz ? 2.5 :
                      fabs(log2(p->to_hz / p->from_hz)) / p->octaves_per_second;
-    if (!(seconds <= 300)) return EARQ_ERR_INVALID;
+    if (!(seconds * loops + (loops - 1) * 1.0 <= 300)) return EARQ_ERR_INVALID;
     uint32_t burst = (uint32_t)round(seconds * e->sr);
     if (p->from_hz != p->to_hz) ++burst; // include both endpoints
     if (burst < 2) return EARQ_ERR_INVALID;
     tone_program t = {.from_hz = p->from_hz, .to_hz = p->to_hz, .run_id = id,
-                      .burst = burst, .segment_count = 1, .channel = {p->channel},
+                      .burst = burst, .gap = loops > 1 ? (uint32_t)round(e->sr) : 0,
+                      .segment_count = loops,
                       .signal = p->signal, .sweep = true, .hold_silence = p->hold_silence};
+    for (unsigned i = 0; i < loops; ++i) { t.channel[i] = p->channel; t.variant[i] = 0; }
+    set_pulse(&t, p->pulsed, e->sr);
     if (!configure_tone(e, &t, p->level_dbfs)) return EARQ_ERR_INVALID;
     double flat;
     const earq_chain *base = tone_base(e, p->base, &flat);
@@ -436,7 +461,7 @@ static bool overlay(eq_program *out, const earq_chain *base, double flat,
 }
 
 earq_status earq_tone_start_audition(earq_engine *e, const earq_audition_params *p, uint64_t id) {
-    if (!e || !p || !valid_base(p->base) || (p->signal != EARQ_SIG_SINE && p->signal != EARQ_SIG_PINK_THIRD) ||
+    if (!e || !p || !valid_base(p->base) || p->signal < EARQ_SIG_SINE || p->signal > EARQ_SIG_PINK_SIXTH || p->signal == EARQ_SIG_PINK ||
         p->channel < EARQ_AUD_CH_BOTH || p->channel > EARQ_AUD_CH_ALT_LR ||
         p->order < EARQ_ORDER_AB || p->order > EARQ_ORDER_ABAB ||
         !(p->width_octaves >= 0 && p->width_octaves <= 64) || (p->has_band_b && !p->has_band_a))
@@ -448,6 +473,7 @@ earq_status earq_tone_start_audition(earq_engine *e, const earq_audition_params 
                       .burst = (uint32_t)round(e->sr * (alt ? 1.5 : 2.5)),
                       .gap = (uint32_t)round(e->sr * (alt ? 0.3 : 0.4)),
                       .signal = p->signal, .hold_silence = p->hold_silence};
+    set_pulse(&t, p->pulsed, e->sr);
     unsigned comparisons = !p->has_band_a ? 1 : p->order == EARQ_ORDER_ABAB ? 4 : 2;
     t.segment_count = comparisons * (alt ? 2 : 1);
     for (unsigned i = 0; i < t.segment_count; ++i) {
@@ -496,7 +522,9 @@ earq_status earq_tone_mark_at(const earq_engine *e, bool peak, earq_mark *out) {
     if (!e || !out || !e->tone.sweep || e->tone.signal == EARQ_SIG_PINK) return EARQ_ERR_INVALID;
     uint32_t frame = rendered_frames(e);
     if (!frame || frame >= e->tone.total) return EARQ_ERR_INVALID;
-    *out = (earq_mark){e->tone.run_id, peak, burst_frequency(&e->tone, frame - 1),
+    uint32_t offset = (frame - 1) % (e->tone.burst + e->tone.gap);
+    if (offset >= e->tone.burst) offset = e->tone.burst - 1;   /* in the silence after a loop: end of that loop */
+    *out = (earq_mark){e->tone.run_id, peak, burst_frequency(&e->tone, offset),
                        1000.0 * (frame - 1) / e->sr};
     return EARQ_OK;
 }
@@ -516,7 +544,8 @@ static void tone_tick(tone_render *r, double sr, double y[2]) {
     y[0] = y[1] = 0;
     if (i < t->burst) {
         double hz = burst_frequency(t, i), x;
-        if (t->signal == EARQ_SIG_SINE) {
+        if (t->signal == EARQ_SIG_SINE || t->signal == EARQ_SIG_WARBLE) {
+            if (t->signal == EARQ_SIG_WARBLE) hz *= 1 + WARBLE_DEPTH * sin(2 * EARQ_PI * WARBLE_HZ * i / sr);
             x = sin(r->phase) * t->gain[0];
             r->phase += (2 * EARQ_PI / sr) * hz;
             if (r->phase >= 2 * EARQ_PI) r->phase -= 2 * EARQ_PI;
@@ -537,6 +566,7 @@ static void tone_tick(tone_render *r, double sr, double y[2]) {
         // ringing tail), so every burst reaches zero on its last sample.
         uint32_t edge = i < t->burst - 1 - i ? i : t->burst - 1 - i;
         double env = edge < t->envelope ? (double)edge / t->envelope : 1;
+        if (t->pulse_period) env *= pulse_gate(t, i);
         earq_channel ch = t->channel[r->segment];
         if (ch != EARQ_CH_RIGHT) y[0] = env * eq_tick(&r->path, 0, x);
         if (ch != EARQ_CH_LEFT) y[1] = env * eq_tick(&r->path, 1, x);

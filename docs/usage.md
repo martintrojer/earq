@@ -48,7 +48,9 @@ The agent drives the CLI while you listen and answer short questions:
 2. **Step 2 — Treble by ear (low-fatigue):**
    - Click **Arm tones for current output** in the menubar.
    - The agent runs three short overlapping `1/3`-octave pink-noise chunks (`800–4500`, `3200–11500`, `8500–16000 Hz`). Each stops automatically to silence.
-   - While a chunk plays, tap **`⌃⌥⌘P`** if a sharp peak jumps out, **`⌃⌥⌘D`** if you hear a sudden hole/dip, or **`⌃⌥⌘X`** to stop immediately (these hotkeys are registered only while sweeping; the menubar also has **Mark peak / Mark dip / Stop**).
+   - Before each sweep the agent tells you what you'll hear and what a peak (a harsh, whistly or ringing edge poking out of the hiss) or a dip (the hiss briefly thinning or going hollow) sounds like.
+   - Press **Esc** the moment something sticks out, then just tell the agent "peak" or "dip". Esc is the only hotkey and exists only while a sweep plays (the menubar also has **Stop**). The agent rehearses this once with a short tone before the first scan.
+   - The agent starts from **measurement hints** (`earq profile hints`): narrow problem areas from the AutoEq data for your headphone, scanned as short windows (optionally repeated with `--loops`). If you hear nothing, it slows down, repeats, or switches signal (`pink-oct`, `pink-sixth`, `warble`, `sine`, `--pulse`) — or skips hunting and plays an OFF-vs-ON burst at the hint.
    - Ignore broad ear-canal loudness (~3 kHz rise, >12 kHz natural roll-off)—only mark sharp local spikes/holes.
    - In silence, the agent plays short ~5.5 s **OFF-vs-ON** (or **A-vs-B** bracket) audition bursts that auto-stop to silence so you can dial in the top 2–4 anomalies without ear fatigue.
    - Play 15–30 s of familiar music between chunks to reset your ears. Optionally run a quick L/R alternating check (`--channel alt-lr`) and reseat the headphones to confirm per-ear differences.

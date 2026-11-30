@@ -86,7 +86,7 @@ Status is **v1** (build first), **later** (wanted, not first), or **skip**.
 | Auto EQ (precise convolution mode, traditional band mode) | skip | Replaced by AutoEq import. |
 | Import an AutoEq `ParametricEQ.txt` | v1 | Starting point for each headphone. Configurable: search AutoEq by name, choose the measurer, or import a local file or URL. Nothing is hard-coded. See AutoEq import. |
 | Tone generator: sweep a sine (or pink noise) through the chain | v1, top priority | Finite, auto-stopping chunked sweeps (1/3-octave pink noise or sine, L/R/both) and short OFF-vs-ON audition bursts with independent software level control. Works even when Music is not playing. See Sweep UX. |
-| "I hear a peak" and "I hear a dip" buttons | v1, top priority | Mark-on-the-fly hotkey during a short chunked sweep, followed by silent conversation and auto-stopping OFF-vs-ON audition bursts (`earq tone audition`). See Sweep UX. |
+| "I hear a peak" and "I hear a dip" buttons | v1, top priority | A single **Esc** stop key during a short sweep records the reaction-adjusted stop point; the user then tells the agent "peak" or "dip", followed by auto-stopping OFF-vs-ON audition bursts (`earq tone audition`). See Sweep UX. |
 | The four-step workflow (low frequencies, treble personalisation, tilt, taste) | v1, top priority | Shipped as an agent skill that walks the user through it. See Guided setup. |
 | Fix big tuning problems first (a large mid-range or treble hump) | v1 | A skill step before personalisation, using ordinary filter commands. |
 | Auto EQ limited to low frequencies (up to 1 kHz by default) | v1 | Approximated by `earq autoeq import --up-to <hz>`, which filters by center frequency (`fc <= hz`) and reports retained energy above and dropped correction below the cutoff. |
@@ -132,7 +132,7 @@ Single Swift package with no third-party dependencies, containing Swift targets 
   - **Self-exclusion:** When `input.source` is `system`, `earqd` excludes its own Core Audio process object ID (`initStereoGlobalTapButExcludeProcesses`) to prevent an instant feedback loop (note: `system` captures all apps regardless of which device they targeted).
   - **Clickless switching, state warming, and reclamation:** State switches (A ↔ B ↔ Off) and live edits build the new chain off the audio thread and publish it via C11 atomics with **epoch/acknowledgement reclamation** (retired chains are never freed until the IOProc has advanced past them; rapid updates arriving mid-fade coalesce into a pending slot). Crossfades use **complementary linear weights** (avoiding the +3.01 dB equal-power bump on correlated signals) and warm new chain state (or copy state / per-sample smooth TPT-SVF coefficients when band layout matches) to avoid cold bass thumps.
   - **Auto-stop in the render callback:** Tone/sweep durations and fade-in/fade-out envelopes (50 ms) are counted in samples inside `earq_dsp`, never on main-thread timers.
-- **earq (CLI):** agent-only, JSON-first CLI (18 commands) that talks to `earqd` over a Unix domain socket (`~/Library/Application Support/earq/earqd.sock`) for state changes, config updates, tone/audition bursts, and status queries. `earq profile apply` validates schema, checks `locked` and optional `--if-rev` (preventing stale-read overwrites), writes atomically, and notifies `earqd` via a single deduplicated reload path (distinguishing `saved` from `active`).
+- **earq (CLI):** agent-only, JSON-first CLI that talks to `earqd` over a Unix domain socket (`~/Library/Application Support/earq/earqd.sock`) for state changes, config updates, tone/audition bursts, and status queries. `earq profile apply` validates schema, checks `locked` and optional `--if-rev` (preventing stale-read overwrites), writes atomically, and notifies `earqd` via a single deduplicated reload path (distinguishing `saved` from `active`).
 - **File watching:** `earqd` watches the profiles *directory* (not individual file descriptors, which break on atomic rename) for hand edits or `git checkout`, debouncing reloads and keeping the last good profile on parse/missing-file errors.
 
 ## Robustness
@@ -219,7 +219,8 @@ The tone engine runs inside `earqd` on its persistent private output aggregate a
    - Chunk 1: `800–4500 Hz` (~21 s; covers `1–4 kHz`: upper mids / ear gain — ignore normal 3 kHz pinna rise; only mark obvious harshness).
    - Chunk 2: `3200–11500 Hz` (~15 s; covers `4–10 kHz`: presence / sibilance — where most distracting headphone peaks live).
    - Chunk 3: `8500–16000 Hz` (~8 s; covers `10–16 kHz`: air / brilliance, capped below Nyquist; only mark piercing zing).
-   - While a chunk plays, the user taps the **peak** (`ctrl+opt+cmd+p`) or **dip** (`ctrl+opt+cmd+d`) mark hotkey (or menubar **Mark peak / Mark dip**). `earqd` timestamps against the rendered sweep clock and logs `{ run_id, kind: peak|dip, raw_hz, adjusted_hz, timestamp_ms }` without interrupting the sweep. Marks are preserved raw (never silently merged).
+   - While a chunk plays, the user presses **Esc** (or menubar **Stop**) when something sticks out. `earqd` records the stop point against the rendered sweep clock (`{ run_id, kind: stop, raw_hz, adjusted_hz, timestamp_ms }`, returned as `stopped_at` and listed under `stops`), then the user tells the agent "peak" or "dip". (Dogfooding showed separate peak/dip chords were too awkward; one key plus conversation works better.)
+   - **Measurement hints first:** `earq profile hints` ranks the narrow (Q >= 2) peaking filters that `--up-to` dropped (stored as `hints` on the profile), merges neighbours within 1/3 octave, and proposes up to 4 scan windows (half-width max(0.35 oct, filter bandwidth)) with a milder `audition_band`. The default chunks are the fallback. `--loops N` (1–8, 1 s silence, 300 s total) repeats a window.
    - At `to_hz`, the sweep fades out (50 ms) and **stops automatically to silence**.
 2. **Triage in silence.** The agent reads `earq tone status` (JSON list of labeled marks with run IDs) and, if needed, replays any ambiguous mark with a 2.5 s locate burst (`--at <hz>`) so the user never has to recall unlabeled frequencies from memory. Target only the top 2–4 biggest anomalies.
 3. **Audition bursts (OFF vs ON, or A vs B bracket).** For each mark, the agent runs `earq tone audition`, which temporarily overlays a candidate band on the active profile (pinned to a profile revision and output route, without mutating disk) and plays a **single ~5.5-second comparison burst**, then fades out and **stops to silence**:
@@ -231,8 +232,8 @@ The tone engine runs inside `earqd` on its persistent private output aggregate a
 
 ### Instant controls
 
-- **Global mark hotkeys (registered only while a sweep is active):** `ctrl+opt+cmd+p` (peak) and `ctrl+opt+cmd+d` (dip), plus `ctrl+opt+cmd+x` (stop immediately)—chosen to avoid macOS built-in `ctrl+opt+space` (Input menu / VoiceOver). Uses Carbon `RegisterEventHotKey` if collision-free and permissionless; otherwise menubar controls suffice.
-- **Menubar:** while a sweep or audition runs, shows the current frequency/signal and **Mark peak**, **Mark dip**, and **Stop**.
+- **One global stop hotkey (registered only while a sweep is active):** `sweep.stop_hotkey`, default `escape` (bare keys allowed because it only exists during a sweep). Uses Carbon `RegisterEventHotKey`; otherwise the menubar **Stop** suffices.
+- **Menubar:** while a sweep or audition runs, shows the current frequency/signal and **Stop**. The menubar also shows the earq version above Quit; `earq version` reports CLI and daemon versions.
 
 ### Safety and anti-fatigue guardrails
 
@@ -245,12 +246,12 @@ The tone engine runs inside `earqd` on its persistent private output aggregate a
 
 | Setting | Default |
 | --- | --- |
-| `sweep.signal` | `pink-third` (2–3 stage TPT-SVF 1/3-oct pink noise; `sine`, `pink-oct`, `pink` also supported; broadband `pink` disallows frequency marks) |
+| `sweep.signal` | `pink-third` (2–3 stage TPT-SVF 1/3-oct pink noise). Also `pink-sixth` (1/6 oct), `pink-oct`, `sine`, `warble` (sine, ±5 % FM at 8 Hz) and broadband `pink` (no stop point). `--pulse` gates any signal at 2 Hz (25 ms ramps). All RMS-matched; the agent switches signal when the user hears nothing. |
 | `sweep.octaves_per_second` | 0.12 (~8–21 s per overlapping chunk) |
 | `sweep.reaction_ms` | 1500 |
 | `sweep.audition_width_octaves` | 0.67 (±1/3 octave around candidate) |
 | `sweep.level_dbfs` | -45 (RMS-normalized; post-DSP peak ceiling -20 dBFS is local-only, not agent-writable) |
-| `sweep.peak_hotkey`, `sweep.dip_hotkey`, `sweep.stop_hotkey` | `ctrl+opt+cmd+p`, `ctrl+opt+cmd+d`, `ctrl+opt+cmd+x` (registered only while sweeping) |
+| `sweep.stop_hotkey` | `escape` (registered only while sweeping) |
 | New peak candidate | -3 dB, Q 4 |
 | New dip candidate | +3 dB, Q 4 |
 
@@ -276,7 +277,7 @@ The method matters as much as the tool. The key idea is that the measurement is 
 
 **Step 2: personalise the treble by ear (low-fatigue).**
 - Explain what to listen for before starting: normal human hearing has a broad ear-canal / pinna loudness rise around 2.5–3.5 kHz and natural roll-off above 12–15 kHz. **Do not EQ out broad loudness contours**—listen only for **sharp, narrow local spikes or sudden holes** (typically Q 4–10) that jump out against neighboring frequencies.
-- Scan in three short overlapping chunks (`800–4500 Hz`, `3200–11500 Hz`, `8500–16000 Hz`) with `earq tone sweep --signal pink-third`; user taps the peak/dip mark hotkeys when something jumps out, and each chunk stops to silence.
+- Scan in three short overlapping chunks (`800–4500 Hz`, `3200–11500 Hz`, `8500–16000 Hz`) with `earq tone sweep --signal pink-third`; user presses Esc when something jumps out and tells the agent peak or dip; each chunk stops to silence. Measurement hints (`earq profile hints`) come first when available.
 - Triage the top 2–4 biggest marks in silence (replaying ambiguous marks with `--at <hz>`), then refine each with auto-stopping OFF-vs-ON (and `--vs` bracket, using `--order ab|ba|abab`) bursts via `earq tone audition` (using `sine` for pinpointing Q 4–10 peaks). Commit accepted bands with `earq profile apply`.
 - Play 15–30 s of familiar music between chunks to reset auditory adaptation and sanity-check the result.
 - Offer a quick per-ear check on any suspect frequency using `earq tone audition --at <hz> --channel alt-lr` (1.5 s L / 1.5 s R), repeating after a headphone reseat before adding single-channel cuts/boosts.
@@ -316,7 +317,7 @@ These are starting points, to be tuned by ear. The skill proposes them. It does 
 | Download and apply a measurement-based correction | `earq autoeq search`, `earq autoeq import --up-to` |
 | Correct only low frequencies from the measurement | `--up-to` cutoff on import |
 | Fix large problems first | `earq profile apply` |
-| Personalise treble with low fatigue | `earq tone sweep` (chunked pink-1/3 + mark hotkey), `earq tone audition` (OFF-vs-ON bursts) |
+| Personalise treble with low fatigue | `earq profile hints` + `earq tone sweep` (pink-1/3, Esc stop, `--loops`), `earq tone audition` (OFF-vs-ON bursts) |
 | Per-ear correction | `earq tone audition --channel alt-lr` + band `channel` |
 | Adjust tilt with music | `tilt` in `earq profile apply` + A/B slots |
 | Preference tuning | `earq profile apply` + A/B slots |
@@ -348,7 +349,7 @@ Location: `~/Library/Application Support/earq/config.json`. The config file is t
 | `headroom.mode` | `profile` | ghosted | `profile` uses each profile's `preamp_db`. `auto` computes steady-state attenuation `-max(max_f \|H_L\|, max_f \|H_R\|) - 1.0 dB` across bands + tilt. |
 | `profiles.dir` | `~/Library/Application Support/earq/profiles` | ghosted | Where profiles live. |
 | `autoeq.*` | see AutoEq import | ghosted (in an AutoEq submenu) | Source, preferred measurers, form factor and cache. |
-| `sweep.*` | see Sweep UX | ghosted (in a Sweep submenu) | Signal, speed, reaction delay, audition width, level, and hotkeys (post-DSP peak ceiling is local-only). |
+| `sweep.*` | see Sweep UX | ghosted (in a Sweep submenu) | Signal, speed, reaction delay, audition width, level, and the stop hotkey (post-DSP peak ceiling is local-only). |
 | `log.level` | `info` | ghosted | |
 | `launch_at_login` | `true` | ghosted | An always-on EQ should come back after a restart. |
 
@@ -376,7 +377,7 @@ Output                    >
 Allow Test Tones on ...
 ------------------------------
 Sweep: 5.6 kHz (pink-1/3) (only while a sweep or audition runs)
-  Mark peak / Mark dip / Stop
+  Stop (Esc)
 ------------------------------
 Input: Music              (ghosted)
 Sample rate: 96 kHz       (ghosted)
@@ -400,11 +401,13 @@ All commands return structured JSON on stdout (and non-zero exit + JSON error on
 
 ```text
 # Diagnostics & discovery (read-only)
+earq version                                        # CLI version + running daemon version
 earq status                                         # desired/effective state, slots, IO rate, clipping, tone status, config
 earq doctor                                         # read-only check: bundle/signing, SMAppService status, TCC heuristic, devices, git repo
 earq devices                                        # list output devices (UIDs, rates) and tappable apps
 
 # Daemon control (via Unix socket)
+earq headphone [<name>]                             # select the active headphone (restores its A/B slots)
 earq use a | b | off | detach                       # switch active state or release the tap
 earq slots [--a <profile>] [--b <profile>]          # assign slot A and/or B
 earq config [<key> [<value>]]                       # get all, get key, or set key=value
@@ -415,13 +418,13 @@ earq profile show <name>                            # print profile JSON (with r
 earq profile apply <name> <json-or-stdin> [--if-rev <rev>] [--unlock] # validate, atomic write, crossfade in earqd
 earq profile export <name> [--raw] [--allow-lossy]  # AutoEq ParametricEQ.txt (JSON-wrapped by default)
 earq profile curve <name> [--at 60,200,1k,3k,8k,16k]# combined L/R response + peak boost + steady-state preamp
+earq profile hints <name> [--min-q 2] [--max 4]     # measurement-guided scan windows from filters --up-to dropped
 earq autoeq search <query>                          # search AutoEq index
 earq autoeq import <name-or-file-or-url> --name <profile> [--measurer <m>] [--up-to <hz>] [--overwrite]
 
 # Tone, sweep & audition (finite, auto-stopping, non-blocking unless --wait)
-earq tone sweep --from <hz> --to <hz> [--on a|b|off] [--signal pink-third|sine|pink-oct|pink] [--channel both|left|right] [--level <dbfs>] [--hold-silence] [--wait]
-earq tone audition [--at <hz>] [--band <json>] [--vs <json>] [--order ab|ba|abab] [--on a|b|off] [--signal pink-third|sine] [--channel both|left|right|alt-lr] [--width <oct>] [--level <dbfs>] [--hold-silence] [--wait]
-earq tone mark peak|dip                             # drop a labeled mark on the active sweep
+earq tone sweep --from <hz> --to <hz> [--on a|b|off] [--signal pink-third|pink-sixth|pink-oct|sine|warble|pink] [--pulse] [--loops N] [--channel both|left|right] [--level <dbfs>] [--hold-silence] [--wait]
+earq tone audition [--at <hz>] [--band <json>] [--vs <json>] [--order ab|ba|abab] [--on a|b|off] [--signal pink-third|pink-sixth|pink-oct|sine|warble] [--pulse] [--channel both|left|right|alt-lr] [--width <oct>] [--level <dbfs>] [--hold-silence] [--wait]
 earq tone stop | status                             # stop immediately (and release hold-silence), or read JSON state + marks
 ```
 
@@ -450,6 +453,7 @@ Before implementing the full app, build a minimal prototype to validate the Core
 2. Latency: what is the added delay of the tap + aggregate device, and does it matter for Music playback? Should not matter for audio-only playback, but worth measuring.
 3. How to verify DSP without listening: offline impulse/sine loopback tests to check filter gain, L1 peak behavior, and crossfade clicklessness at known frequencies.
 4. Sweep reaction delay: is 1500 ms a good default at `0.12 oct/s`, or should upward + downward passes be offered to cancel reaction bias? To be tuned by ear.
-5. Hotkey: confirm Carbon `RegisterEventHotKey` for `ctrl+opt+cmd+p|d|x` works without Accessibility/Input Monitoring permission and without collisions on macOS 14.4+.
+5. Hotkey: confirm Carbon `RegisterEventHotKey` for a bare `escape` works without Accessibility/Input Monitoring permission on macOS 14.4+ (while a sweep plays).
+6. Signal variants: verify by listening whether `pink-oct`, `warble` or `--pulse` actually make peaks easier for novices to hear.
 6. AutoEq search: use the repository's index file (`results/INDEX.md`, to be verified), the GitHub API, or a local clone? The index is the simplest and works with `autoeq.source` pointing at a clone.
 7. Skill format: the skill is a `SKILL.md` that any agent can follow. Decide whether it also needs agent-specific packaging, and how it gets installed alongside the CLI.

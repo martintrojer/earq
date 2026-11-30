@@ -13,7 +13,7 @@
 - **No virtual driver.** Uses macOS 14.4+ Core Audio process taps with a private aggregate device — zero kexts or leftover system devices on crash.
 - **Zero dependencies.** Pure Swift + a small C11 DSP engine built against system frameworks.
 - **64-bit TPT-SVF DSP.** Lock-free C11 IOProc (no Swift/ARC on the audio thread) with clickless linear crossfading on preset switches and live edits.
-- **Low-fatigue by-ear tuning.** Uses a 4-step method: AutoEq bass (`--up-to 1000`), short overlapping pink-noise chunks with mark hotkeys, and auto-stopping OFF-vs-ON audition bursts so you reply in silence.
+- **Low-fatigue by-ear tuning.** Uses a 4-step method: AutoEq bass (`--up-to 1000`), measurement-guided short sweeps with a single Esc stop key, and auto-stopping OFF-vs-ON audition bursts so you reply in silence.
 - **Hearing safety built in.** Tones start at `-45 dBFS`, require local menubar arming per output route, abort on sleep/unplug, and pass a hard `-20 dBFS` post-DSP ceiling the agent cannot raise.
 - **Plain, git-native profiles.** Readable JSON files in `~/Library/Application Support/earq/profiles/`, with AutoEq `ParametricEQ.txt` import/export.
 
@@ -35,7 +35,7 @@ See [Usage guide](docs/usage.md) for daily listening and [Building & signing](do
 ## Menubar & CLI
 
 - **Menubar (`earqd.app`):** Pick your **Headphone** (unlimited headphones, each remembering its own A/B slots), switch **Preset A / Preset B / Off / Detach**, assign **Slot A / B** and **Output**, arm tones for the current route, and inspect live rate/status/config.
-- **CLI (`earq`):** 19 JSON-first commands for the agent (`status`, `doctor`, `devices`, `headphone`, `use`, `slots`, `config`, `profile`, `autoeq`, `tone`).
+- **CLI (`earq`):** JSON-first commands for the agent (`version`, `status`, `doctor`, `devices`, `headphone`, `use`, `slots`, `config`, `profile`, `autoeq`, `tone`).
 
 ## Docs
 

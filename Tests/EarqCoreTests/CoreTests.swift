@@ -306,7 +306,7 @@ func makeClone() throws -> URL {
 @Test func daemonBoundCommandsFailFast() throws {
     let dir = tmpDir()
     for args in [["status"], ["devices"], ["use", "a"], ["slots", "--a", "x"], ["config"], ["config", "log.level", "debug"],
-                 ["tone", "stop"], ["tone", "status"], ["tone", "mark", "peak"],
+                 ["tone", "stop"], ["tone", "status"],
                  ["tone", "sweep", "--from", "800", "--to", "4.5k"], ["tone", "audition", "--at", "3k"]] {
         let r = cli(args, dir)
         #expect(r.exit == 1 && r.obj["error"] as? String == "daemon_not_running", "\(args)")
@@ -365,8 +365,8 @@ final class MockDaemon {
     #expect(res == .object(["method": .string("tone.sweep"), "params": .object(["from_hz": .number(800)])]))
     do { _ = try client.call("use"); Issue.record("expected error") }
     catch let e as EarqError { #expect(e.code == "no_slot" && e.message == "slot empty") }
-    let r = cli(["tone", "mark", "dip"], dir)
-    #expect(r.exit == 0 && r.obj["method"] as? String == "tone.mark")
+    let r = cli(["tone", "stop"], dir)
+    #expect(r.exit == 0 && r.obj["method"] as? String == "tone.stop")
     let r2 = cli(["use", "detach"], dir)
     #expect(r2.exit == 1 && r2.obj["error"] as? String == "no_slot")
     _ = mock
@@ -617,4 +617,41 @@ final class Locked<T>: @unchecked Sendable {
     #expect(imp.exit == 0 && imp.obj["name"] as? String == "arya/bass")
     let listed = cli(["profile", "list", "--headphone", "arya"], sup)
     #expect(listed.exit == 0 && (listed.obj["headphones"] as? [String]) == ["arya"])
+}
+
+@Test func versionWithoutDaemon() throws {
+    let r = cli(["version"], tmpDir())
+    #expect(r.exit == 0 && r.obj["cli"] as? String == EarqVersion.current && r.obj["daemon"] is NSNull)
+    #expect(cli(["--version"], tmpDir()).obj["version"] as? String == EarqVersion.current)
+}
+
+@Test func hintsRankNarrowDroppedFiltersAndSkipBroadOnes() throws {
+    let txt = """
+    Preamp: -6 dB
+    Filter 1: ON LSC Fc 105 Hz Gain 5.0 dB Q 0.70
+    Filter 2: ON PK Fc 1836 Hz Gain 3.4 dB Q 2.45
+    Filter 3: ON PK Fc 2962 Hz Gain -1.8 dB Q 4.74
+    Filter 4: ON PK Fc 3583 Hz Gain 2.4 dB Q 6.00
+    Filter 5: ON PK Fc 5055 Hz Gain -5.2 dB Q 3.20
+    Filter 6: ON PK Fc 8700 Hz Gain 5.3 dB Q 0.47
+    Filter 7: ON HSC Fc 10000 Hz Gain -3.0 dB Q 0.70
+    """
+    let r = AutoEq.makeProfile(name: "x", parsed: try AutoEq.parse(txt), source: "t", upTo: 1000)
+    #expect(r.profile.bands.count == 1 && r.profile.hints?.count == 6)
+    let (hs, skipped) = AutoEq.hints(r.profile)
+    #expect(hs.map(\.band.fcHz) == [1836, 3583, 5055])          // 2962 merged into 3583 (within 1/3 oct, lower score)
+    #expect(skipped.map(\.fcHz).sorted() == [8700, 10000])      // broad peak + shelf
+    let peak = try #require(hs.first { $0.band.fcHz == 5055 })
+    #expect(peak.kind == "peak" && peak.audition.gainDb == -3 && peak.audition.q == 3.2)
+    #expect(peak.fromHz < 5055 && peak.toHz > 5055 && log2(peak.toHz / peak.fromHz) >= 0.7)
+    #expect(hs.first { $0.band.fcHz == 3583 }?.kind == "dip")
+
+    // stored on import, preserved by apply, reported by the CLI
+    let sup = tmpDir()
+    let fx = sup.appendingPathComponent("f.txt"); try txt.write(to: fx, atomically: true, encoding: .utf8)
+    #expect(cli(["autoeq", "import", fx.path, "--headphone", "ar5000", "--name", "main", "--up-to", "1000"], sup).exit == 0)
+    #expect(cli(["profile", "apply", "ar5000/main", #"{"preamp_db":-6,"bands":[]}"#], sup).exit == 0)
+    let out = cli(["profile", "hints", "ar5000/main", "--max", "2"], sup)
+    #expect(out.exit == 0 && (out.obj["hints"] as? [[String: Any]])?.count == 2)
+    #expect(cli(["profile", "hints", "ar5000/main", "--from", "9k", "--to", "2k"], sup).exit == 2)
 }

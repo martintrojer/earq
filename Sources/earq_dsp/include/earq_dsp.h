@@ -99,12 +99,14 @@ void earq_engine_render(earq_engine *engine,
  * A replacement fades the outgoing burst to zero (up to 50 ms), then starts
  * the latest requested run. Its mark clock starts with its first sample.
  * Fractional-octave requests are rejected if either upper edge reaches
- * Nyquist. Sweep duration is limited to 300 s (fixed frequency: 2.5 s). */
+ * Nyquist. Total sweep duration (all loops) is limited to 300 s (fixed frequency: 2.5 s per loop). */
 typedef enum {
     EARQ_SIG_SINE = 0,
     EARQ_SIG_PINK_THIRD = 1,
     EARQ_SIG_PINK_OCT = 2,
-    EARQ_SIG_PINK = 3
+    EARQ_SIG_PINK = 3,
+    EARQ_SIG_WARBLE = 4,      /* sine, +/-5% FM at 8 Hz (audiometric warble) */
+    EARQ_SIG_PINK_SIXTH = 5   /* 1/6-octave pink band */
 } earq_signal;
 
 /* Pin a base at start, independently of playback. CURRENT (zero/default)
@@ -126,6 +128,8 @@ typedef struct {
     double level_dbfs;
     bool hold_silence;
     earq_tone_base base;
+    bool pulsed;                  /* 2 Hz on/off gating with soft ramps */
+    uint32_t loops;               /* repeat the sweep 1..8 times (0 = 1) with 1 s silence between */
 } earq_sweep_params;
 
 earq_status earq_tone_start_sweep(earq_engine *engine, const earq_sweep_params *p, uint64_t run_id);
@@ -168,11 +172,12 @@ typedef struct {
     earq_band band_b;
     earq_audition_order order;
     earq_audition_channel channel;
-    earq_signal signal;           /* SINE or PINK_THIRD */
+    earq_signal signal;           /* any signal except broadband PINK */
     double width_octaves;         /* --width; 0 = fixed tone */
     double level_dbfs;            /* clamped to the compiled post-DSP ceiling */
     bool hold_silence;
     earq_tone_base base;
+    bool pulsed;                  /* 2 Hz on/off gating with soft ramps */
 } earq_audition_params;
 
 earq_status earq_tone_start_audition(earq_engine *engine, const earq_audition_params *p,

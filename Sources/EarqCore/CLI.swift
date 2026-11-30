@@ -74,10 +74,10 @@ private func render(_ v: JSONValue) -> String {
 }
 
 private let usageText = """
-earq status | doctor | devices | headphone [name] | use a|b|off|detach | slots [--a P] [--b P] | config [key [value]]
-earq profile list [--headphone H]|show <n>|apply <n> [json|-] [--headphone H] [--if-rev R] [--unlock]|export <n> [--raw] [--allow-lossy]|curve <n> [--at ..]
+earq version | status | doctor | devices | headphone [name] | use a|b|off|detach | slots [--a P] [--b P] | config [key [value]]
+earq profile list [--headphone H]|show <n>|apply <n> [json|-] [--headphone H] [--if-rev R] [--unlock]|export <n> [--raw] [--allow-lossy]|curve <n> [--at ..]|hints <n> [--min-q Q] [--max N] [--from HZ] [--to HZ]
 earq autoeq search <q> | import <name|file|url> --name P [--headphone H] [--measurer M] [--up-to HZ] [--overwrite]
-earq tone sweep|audition|mark peak|dip|stop|status
+earq tone sweep|audition [--signal pink-third|pink-sixth|pink-oct|sine|warble|pink] [--pulse] [--loops N] | stop | status
 """
 
 public func runCLI(_ argv: [String], env: CLIEnv = CLIEnv()) -> CLIResult {
@@ -97,6 +97,12 @@ public func runCLI(_ argv: [String], env: CLIEnv = CLIEnv()) -> CLIResult {
 
 private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
     guard let cmd = argv.first else { throw EarqError("usage", "missing command\n" + usageText) }
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        let daemon: JSONValue
+        if case .object(let o)? = try? IPCClient(socketPath: env.paths.socketURL.path).call("ping", timeout: 2),
+           let v = o["version"] { daemon = v } else { daemon = .null }
+        return .object(["version": .string(EarqVersion.current), "cli": .string(EarqVersion.current), "daemon": daemon])
+    }
     if cmd == "--help" || cmd == "help" || cmd == "-h" {
         return .object(["usage": .array(usageText.split(separator: "\n").map { .string(String($0)) })])
     }
@@ -156,7 +162,7 @@ private func store(_ env: CLIEnv) throws -> (ProfileStore, Config) {
 // MARK: profile
 
 private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
-    guard let sub = argv.first else { throw EarqError("usage", "profile list|show|apply|export|curve") }
+    guard let sub = argv.first else { throw EarqError("usage", "profile list|show|apply|export|curve|hints") }
     let a: Args
     switch sub {
     case "list": a = try Args(Array(argv.dropFirst()), opts: ["headphone"])
@@ -164,6 +170,7 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
     case "apply": a = try Args(Array(argv.dropFirst()), opts: ["if-rev", "headphone"], flags: ["unlock"], maxPos: 2)
     case "export": a = try Args(Array(argv.dropFirst()), flags: ["raw", "allow-lossy", "flatten"], maxPos: 1)
     case "curve": a = try Args(Array(argv.dropFirst()), opts: ["at"], maxPos: 1)
+    case "hints": a = try Args(Array(argv.dropFirst()), opts: ["min-q", "max", "from", "to"], maxPos: 1)
     default: throw EarqError("usage", "unknown profile subcommand \(sub)")
     }
     let (st, cfg) = try store(env)
@@ -220,6 +227,28 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
         if a.flags.contains("raw") { throw RawOutput(text: ex.text) }
         return .object(["format": .string("autoeq-parametric-eq"), "text": .string(ex.text),
                         "lossy": .array(ex.lossy.map { .string($0) })])
+    case "hints":
+        let p = try st.load(try name())
+        let lo = try a.hz("from") ?? 800, hi = try a.hz("to") ?? 16000
+        guard lo < hi else { throw EarqError("usage", "--from must be below --to") }
+        let maxN = try a.num("max").map { Int($0) } ?? 4
+        guard maxN >= 1 else { throw EarqError("usage", "--max must be >= 1") }
+        let (hs, skipped) = AutoEq.hints(p, minQ: try a.num("min-q") ?? 2, max: maxN, range: lo...hi)
+        let ops = cfg.sweep.octavesPerSecond
+        return .object([
+            "name": .string(p.name),
+            "source": p.source.map { .string($0) } ?? .null,
+            "hints": .array(hs.map { h in .object([
+                "kind": .string(h.kind), "fc_hz": .number(h.band.fcHz), "gain_db": .number(h.band.gainDb), "q": .number(h.band.q),
+                "from_hz": .number(h.fromHz), "to_hz": .number(h.toHz),
+                "sweep_seconds": .number(log2(h.toHz / h.fromHz) / ops),
+                "audition_band": jsonValue(h.audition),
+            ]) }),
+            "skipped": .array(skipped.map { .object(["type": .string($0.type.rawValue), "fc_hz": .number($0.fcHz),
+                                                     "gain_db": .number($0.gainDb), "q": .number($0.q)]) }),
+            "fallback": hs.isEmpty ? .string("no narrow measurement hints: use the default chunks") : .null,
+            "note": .string("hints come from a different head and rig; they say where to look, not what to fix"),
+        ])
     case "curve":
         let p = try st.load(try name())
         var fs: [Double] = [60, 200, 1000, 3000, 8000, 16000]
@@ -306,14 +335,13 @@ private func autoeqCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
 // MARK: tone
 
 private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue {
-    guard let sub = argv.first else { throw EarqError("usage", "tone sweep|audition|mark|stop|status") }
+    guard let sub = argv.first else { throw EarqError("usage", "tone sweep|audition|stop|status") }
     let a: Args
     let rest = Array(argv.dropFirst())
     switch sub {
-    case "sweep": a = try Args(rest, opts: ["from", "to", "on", "signal", "channel", "level"], flags: ["hold-silence", "wait"])
+    case "sweep": a = try Args(rest, opts: ["from", "to", "on", "signal", "channel", "level", "loops"], flags: ["hold-silence", "wait", "pulse"])
     case "audition": a = try Args(rest, opts: ["at", "band", "vs", "order", "on", "signal", "channel", "width", "level"],
-                                  flags: ["hold-silence", "wait"])
-    case "mark": a = try Args(rest, maxPos: 1)
+                                  flags: ["hold-silence", "wait", "pulse"])
     case "stop", "status": a = try Args(rest)
     default: throw EarqError("usage", "unknown tone subcommand \(sub)")
     }
@@ -324,13 +352,15 @@ private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue 
         if let x = try a.num("level") { p["level_dbfs"] = .number(x) }
         if a.flags.contains("hold-silence") { p["hold_silence"] = .bool(true) }
         if a.flags.contains("wait") { p["wait"] = .bool(true) }
+        if a.flags.contains("pulse") { p["pulse"] = .bool(true) }
     }
     let waitT: TimeInterval? = a.flags.contains("wait") ? 330 : nil
     switch sub {
     case "sweep":
         guard let f = try a.hz("from"), let t = try a.hz("to") else { throw EarqError("usage", "tone sweep --from <hz> --to <hz>") }
         var p: [String: JSONValue] = ["from_hz": .number(f), "to_hz": .number(t)]
-        try common(&p, signals: ["pink-third", "sine", "pink-oct", "pink"], channels: ["both", "left", "right"])
+        try common(&p, signals: ["pink-third", "pink-sixth", "pink-oct", "sine", "warble", "pink"], channels: ["both", "left", "right"])
+        if let n = try a.num("loops") { p["loops"] = .number(n) }
         return try client.call("tone.sweep", p, timeout: waitT)
     case "audition":
         var p: [String: JSONValue] = [:]
@@ -346,11 +376,8 @@ private func toneCmd(_ argv: [String], _ client: IPCClient) throws -> JSONValue 
         if p["vs"] != nil && p["band"] == nil { throw EarqError("usage", "--vs requires --band") }
         if let o = try a.choice("order", ["ab", "ba", "abab"]) { p["order"] = .string(o) }
         if let w = try a.num("width") { p["width_octaves"] = .number(w) }
-        try common(&p, signals: ["pink-third", "sine"], channels: ["both", "left", "right", "alt-lr"])
+        try common(&p, signals: ["pink-third", "pink-sixth", "pink-oct", "sine", "warble"], channels: ["both", "left", "right", "alt-lr"])
         return try client.call("tone.audition", p, timeout: waitT)
-    case "mark":
-        guard a.pos.count == 1, ["peak", "dip"].contains(a.pos[0]) else { throw EarqError("usage", "tone mark peak|dip") }
-        return try client.call("tone.mark", ["kind": .string(a.pos[0])])
     case "stop": return try client.call("tone.stop")
     case "status": return try client.call("tone.status")
     default: throw EarqError("usage", "unknown tone subcommand \(sub)")

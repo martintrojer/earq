@@ -27,6 +27,8 @@ jobs:
           else
             V="${GITHUB_REF_NAME#v}"
           fi
+          SRC="$(sed -n 's/.*current = "\(.*\)".*/\1/p' Sources/EarqCore/Version.swift)"
+          if [ "$V" != "$SRC" ]; then echo "tag $V does not match Sources/EarqCore/Version.swift ($SRC)"; exit 1; fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
       - name: Run tests

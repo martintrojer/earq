@@ -42,15 +42,17 @@ public struct Profile: Codable, Equatable, Sendable {
     public var tilt: Tilt
     public var bands: [Band]
     public var source: String?
+    /// Filters from the full measurement that `--up-to` left out. Never applied; used by `earq profile hints`.
+    public var hints: [Band]?
 
     public init(name: String, preampDb: Double = 0, locked: Bool = false, rev: String = "0",
-                tilt: Tilt = Tilt(), bands: [Band] = [], source: String? = nil) {
+                tilt: Tilt = Tilt(), bands: [Band] = [], source: String? = nil, hints: [Band]? = nil) {
         self.name = name; self.preampDb = preampDb; self.locked = locked; self.rev = rev
-        self.tilt = tilt; self.bands = bands; self.source = source
+        self.tilt = tilt; self.bands = bands; self.source = source; self.hints = hints
     }
 
     enum CodingKeys: String, CodingKey {
-        case name, locked, rev, tilt, bands, source
+        case name, locked, rev, tilt, bands, source, hints
         case preampDb = "preamp_db"
     }
 }
@@ -162,23 +164,19 @@ public struct Config: Codable, Equatable, Sendable {
         public var reactionMs: Double
         public var auditionWidthOctaves: Double
         public var levelDbfs: Double
-        public var peakHotkey: String
-        public var dipHotkey: String
         public var stopHotkey: String
         public init(signal: String = "pink-third", octavesPerSecond: Double = 0.12,
                     reactionMs: Double = 1500, auditionWidthOctaves: Double = 0.67,
-                    levelDbfs: Double = -45, peakHotkey: String = "ctrl+opt+cmd+p",
-                    dipHotkey: String = "ctrl+opt+cmd+d", stopHotkey: String = "ctrl+opt+cmd+x") {
+                    levelDbfs: Double = -45, stopHotkey: String = "escape") {
             self.signal = signal; self.octavesPerSecond = octavesPerSecond
             self.reactionMs = reactionMs; self.auditionWidthOctaves = auditionWidthOctaves
-            self.levelDbfs = levelDbfs; self.peakHotkey = peakHotkey
-            self.dipHotkey = dipHotkey; self.stopHotkey = stopHotkey
+            self.levelDbfs = levelDbfs; self.stopHotkey = stopHotkey
         }
         enum CodingKeys: String, CodingKey {
             case signal
             case octavesPerSecond = "octaves_per_second", reactionMs = "reaction_ms"
             case auditionWidthOctaves = "audition_width_octaves", levelDbfs = "level_dbfs"
-            case peakHotkey = "peak_hotkey", dipHotkey = "dip_hotkey", stopHotkey = "stop_hotkey"
+            case stopHotkey = "stop_hotkey"
         }
 
         /// Omitted keys fall back to documented defaults.
@@ -190,8 +188,6 @@ public struct Config: Codable, Equatable, Sendable {
             reactionMs = c.contains(.reactionMs) ? try c.decode(Double.self, forKey: .reactionMs) : d.reactionMs
             auditionWidthOctaves = c.contains(.auditionWidthOctaves) ? try c.decode(Double.self, forKey: .auditionWidthOctaves) : d.auditionWidthOctaves
             levelDbfs = c.contains(.levelDbfs) ? try c.decode(Double.self, forKey: .levelDbfs) : d.levelDbfs
-            peakHotkey = c.contains(.peakHotkey) ? try c.decode(String.self, forKey: .peakHotkey) : d.peakHotkey
-            dipHotkey = c.contains(.dipHotkey) ? try c.decode(String.self, forKey: .dipHotkey) : d.dipHotkey
             stopHotkey = c.contains(.stopHotkey) ? try c.decode(String.self, forKey: .stopHotkey) : d.stopHotkey
         }
     }
@@ -260,7 +256,7 @@ public struct Config: Codable, Equatable, Sendable {
 // MARK: - Tone / marks
 
 public struct Mark: Codable, Equatable, Sendable {
-    public enum Kind: String, Codable, Sendable { case peak, dip }
+    public enum Kind: String, Codable, Sendable { case peak, dip, stop }
     public var runId: String
     public var kind: Kind
     public var rawHz: Double

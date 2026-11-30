@@ -23,7 +23,8 @@ struct HotKeySpec: Equatable {
 
     init?(_ s: String) {
         let parts = s.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
-        guard let key = parts.last, let code = Self.keys[key], parts.count >= 2 else { return nil }
+        // Bare keys (e.g. "escape") are allowed: the hotkey only exists while a sweep plays.
+        guard let key = parts.last, let code = Self.keys[key] else { return nil }
         var mods: UInt32 = 0
         var disp = ""
         for m in parts.dropLast() {
@@ -35,14 +36,15 @@ struct HotKeySpec: Equatable {
             default: return nil
             }
         }
-        keyCode = UInt32(code); modifiers = mods; display = disp + key.uppercased()
+        keyCode = UInt32(code); modifiers = mods
+        display = disp + ([kVK_Escape: "Esc", kVK_Space: "Space"][code] ?? key.uppercased())
     }
 }
 
 // MARK: - Carbon global hotkeys (registered only while a sweep runs)
 
 final class HotKeyCenter {
-    enum Action: UInt32 { case peak = 1, dip = 2, stop = 3 }
+    enum Action: UInt32 { case stop = 3 }
     private var refs: [EventHotKeyRef] = []
     private var handler: EventHandlerRef?
     private let signature: OSType = 0x6561_7271 // 'earq'
@@ -191,8 +193,6 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkeys.onPress = { [weak self] a in
             guard let self else { return }
             switch a {
-            case .peak: self.daemon.perform("tone.mark", ["kind": .string("peak")])
-            case .dip: self.daemon.perform("tone.mark", ["kind": .string("dip")])
             case .stop: self.daemon.perform("tone.stop")
             }
         }
@@ -236,11 +236,9 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let s = model.config.sweep
-        let want = [s.peakHotkey, s.dipHotkey, s.stopHotkey]
+        let want = [s.stopHotkey]
         guard want != registeredKeys || !hotkeys.isRegistered else { return }
         var keys: [(HotKeyCenter.Action, HotKeySpec)] = []
-        if let k = HotKeySpec(s.peakHotkey) { keys.append((.peak, k)) }
-        if let k = HotKeySpec(s.dipHotkey) { keys.append((.dip, k)) }
         if let k = HotKeySpec(s.stopHotkey) { keys.append((.stop, k)) }
         hotkeys.register(keys)
         registeredKeys = want
@@ -361,11 +359,6 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if m.toneRunning {
             sweepItem = add(menu, sweepTitle(), enabled: false)
-            if m.sweeping {
-                let s = c.sweep
-                _ = add(menu, "Mark peak (\(HotKeySpec(s.peakHotkey)?.display ?? s.peakHotkey))", #selector(markPeak))
-                _ = add(menu, "Mark dip (\(HotKeySpec(s.dipHotkey)?.display ?? s.dipHotkey))", #selector(markDip))
-            }
             _ = add(menu, "Stop (\(HotKeySpec(c.sweep.stopHotkey)?.display ?? c.sweep.stopHotkey))", #selector(stopTone))
             menu.addItem(.separator())
         } else { sweepItem = nil }
@@ -386,8 +379,6 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ghost(sw, "Reaction: \(fmt(c.sweep.reactionMs)) ms", "sweep.reaction_ms")
         ghost(sw, "Audition width: \(fmt(c.sweep.auditionWidthOctaves)) oct", "sweep.audition_width_octaves")
         ghost(sw, "Level: \(fmt(c.sweep.levelDbfs)) dBFS (ceiling −20 dBFS)", "sweep.level_dbfs")
-        ghost(sw, "Peak hotkey: \(c.sweep.peakHotkey)", "sweep.peak_hotkey")
-        ghost(sw, "Dip hotkey: \(c.sweep.dipHotkey)", "sweep.dip_hotkey")
         ghost(sw, "Stop hotkey: \(c.sweep.stopHotkey)", "sweep.stop_hotkey")
         ghost(menu, "Launch at login: \(c.launchAtLogin ? "on" : "off") (\(m.smStatus))", "launch_at_login")
         ghost(menu, "Log level: \(c.log.level)", "log.level")
@@ -395,6 +386,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         _ = add(menu, "Detach audio tap (global off)", #selector(useState(_:)), rep: "detached", on: m.desired == .detached)
         _ = add(menu, "Open Config Folder", #selector(openConfigFolder))
+        _ = add(menu, "earq \(EarqVersion.current)", enabled: false, tip: "earq version")
         _ = add(menu, "Quit", #selector(quit), key: "q")
     }
 
@@ -429,8 +421,6 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard a.runModal() == .alertFirstButtonReturn else { return }
         report(daemon.uiConfirmArming(token).map { .null })
     }
-    @objc private func markPeak() { daemon.perform("tone.mark", ["kind": .string("peak")]) }
-    @objc private func markDip() { daemon.perform("tone.mark", ["kind": .string("dip")]) }
     @objc private func stopTone() { daemon.perform("tone.stop") }
     @objc private func openConfigFolder() {
         NSWorkspace.shared.open(URL(fileURLWithPath: model.supportDir.isEmpty ? daemon.paths.supportDir.path : model.supportDir))

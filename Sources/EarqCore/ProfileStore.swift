@@ -349,6 +349,7 @@ public struct ProfileStore {
             throw EarqError("rev_mismatch", "expected rev \(want) but profile does not exist")
         }
         if p.source == nil { p.source = existing?.source }
+        if p.hints == nil { p.hints = existing?.hints }
         p = try Self.normalize(p)
         try write(p)
         return ApplyResult(profile: p, previousRev: existing?.rev, changed: existing?.rev != p.rev)
