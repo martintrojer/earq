@@ -490,15 +490,15 @@ final class EarqdDaemon: AudioBackendDelegate {
     }
 
     /// Setting a path to its automatic default stores nil, so it keeps following the support dir.
-    private func normalizingDefaultPaths(_ c: Config) -> Config {
+    private func normalizingDefaultPath(_ c: Config, key: String) -> Config {
         var c = c
         func isDefault(_ v: String?, _ auto: URL) -> Bool {
             v.map { URL(fileURLWithPath: EarqPaths.expand($0)).standardizedFileURL == auto.standardizedFileURL }
                 ?? false
         }
         var auto = c; auto.profiles.dir = nil; auto.autoeq.cacheDir = nil
-        if isDefault(c.profiles.dir, paths.profilesDir(auto)) { c.profiles.dir = nil }
-        if isDefault(c.autoeq.cacheDir, paths.cacheDir(auto)) { c.autoeq.cacheDir = nil }
+        if key == "profiles.dir", isDefault(c.profiles.dir, paths.profilesDir(auto)) { c.profiles.dir = nil }
+        if key == "autoeq.cache_dir", isDefault(c.autoeq.cacheDir, paths.cacheDir(auto)) { c.autoeq.cacheDir = nil }
         return c
     }
 
@@ -549,14 +549,14 @@ final class EarqdDaemon: AudioBackendDelegate {
         do {
             let c = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(JSONValue.object(tree)))
             try Self.validate(c)
-            return normalizingDefaultPaths(c)
+            return normalizingDefaultPath(c, key: key)
         } catch let e as EarqError { throw e } catch {
             throw EarqError("invalid_value", "\(key): \(Self.describe(error))")
         }
     }
 
     /// Single writer: validate, atomic write-then-rename, then apply at runtime.
-    private func commit(_ new: Config) throws {
+    private func commit(_ new: Config, retryIO: Bool = false) throws {
         if let e = configError {
             throw EarqError(
                 "config_invalid", "config.json on disk is invalid (\(e)); fix or remove it before changing settings")
@@ -566,6 +566,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         try AtomicFile.write(data, to: paths.configURL)
         lastWrittenConfig = data
         configStamp = configFileStamp()
+        if retryIO { resetIOBackoff() }
         adopt(new)
     }
 
@@ -1565,11 +1566,20 @@ final class EarqdDaemon: AudioBackendDelegate {
         if st == .b && config.slots.b == nil {
             throw EarqError("no_slot", "slot b is empty (earq slots --b <profile>)")
         }
-        stalled = false  // an explicit use retries after a watchdog detach
-        resetIOBackoff()
         var c = config; c.state = st
-        if c == config { reconcile(); notify() } else { try commit(c) }
+        try setStateConfig(c)
         return stateSummary()
+    }
+
+    private func setStateConfig(_ new: Config) throws {
+        if new != config {
+            try commit(new, retryIO: true)  // adopt clears stalled only after the write
+        } else {
+            stalled = false
+            resetIOBackoff()
+            reconcile()
+            notify()
+        }
     }
 
     private func checkProfile(_ name: String) throws {
@@ -1660,15 +1670,11 @@ final class EarqdDaemon: AudioBackendDelegate {
             if new.state == .a && new.slots.a == nil || new.state == .b && new.slots.b == nil {
                 throw EarqError("no_slot", "slot \(new.state.rawValue) is empty")
             }
-            stalled = false
-            resetIOBackoff()
-        }
-        if key == "slots.a", let n = new.slots.a { try checkProfile(n) }
-        if key == "slots.b", let n = new.slots.b { try checkProfile(n) }
-        if new != config {
-            try commit(new)
-        } else if key == "state" {
-            reconcile(); notify()  // same state after a watchdog detach: reattach, as `use` does
+            try setStateConfig(new)
+        } else {
+            if key == "slots.a", let n = new.slots.a { try checkProfile(n) }
+            if key == "slots.b", let n = new.slots.b { try checkProfile(n) }
+            if new != config { try commit(new) }
         }
         return .object(["key": .string(key), "value": configValue(key), "saved": .bool(true)])
     }

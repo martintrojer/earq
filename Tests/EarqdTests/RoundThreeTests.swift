@@ -183,3 +183,42 @@ struct DurableRunIDTests {
         #expect(try d.call("tone.audition", params)["run_id"].string == "run-1")
     }
 }
+
+@Suite("config writes after stall")
+struct ConfigWritesAfterStallTests {
+    @Test func unrelatedWritesPreserveExplicitDefaultPaths() throws {
+        let d = try Daemon()
+        let profiles = d.dir.appendingPathComponent("profiles").path
+        let cache = d.dir.appendingPathComponent("autoeq-cache").path
+        var c = Config()
+        c.profiles.dir = profiles; c.autoeq.cacheDir = cache
+        try JSONEncoder().encode(c).write(to: d.paths.configURL, options: .atomic)
+        try d.restart()
+        try d.call("config", ["key": .string("profiles.dir"), "value": .string(d.dir.path)])
+        #expect(try d.paths.loadConfig().autoeq.cacheDir == cache)
+        try d.call("config", ["key": .string("log.level"), "value": .string("debug")])
+        #expect(try d.paths.loadConfig().autoeq.cacheDir == cache)
+    }
+
+    @Test func failedStateWriteLeavesStalledAndSameStateDoesNotRequireAWrite() throws {
+        let d = try Daemon(env: Daemon.fastWatchdog)
+        try d.setUpPresetA()
+        var c = try d.paths.loadConfig()
+        c.profiles.dir = d.dir.appendingPathComponent("profiles").path  // legacy explicit default
+        try JSONEncoder().encode(c).write(to: d.paths.configURL, options: .atomic)
+        try d.restart()
+        try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true)])
+        try d.call("debug.stall")
+        #expect(eventually { (try? d.status())?["io"]["stalled"].bool == true })
+        try Data("{".utf8).write(to: d.paths.configURL, options: .atomic)
+        #expect(eventually { (try? d.status())?["config_error"].string != nil })
+        #expect(d.error("config", ["key": .string("state"), "value": .string("off")]) == "config_invalid")
+        #expect(try d.status()["io"]["stalled"].bool == true)
+        #expect(try d.status()["desired_state"].string == "a")
+        try d.call("config", ["key": .string("state"), "value": .string("a")])
+        let s = try d.status()
+        #expect(s["io"]["stalled"].bool == false && s["io"]["running"].bool == true)
+        #expect(s["effective_state"].string == "a")
+        #expect(try Data(contentsOf: d.paths.configURL) == Data("{".utf8))
+    }
+}
