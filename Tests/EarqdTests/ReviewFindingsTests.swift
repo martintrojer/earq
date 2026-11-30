@@ -143,6 +143,7 @@ struct IOBoundaryTests {
         earq_io_render(f.io, nil, badOut.unsafeMutablePointer)
         #expect(f.floats(badOut[0], 4).allSatisfy { $0 == 0 })
         #expect(f.stats.invalid_buffer_cycles == 3)
+        #expect(f.stats.rendered_cycles == 2)  // bad input still renders (silence in); bad output never does
     }
 
     @Test func monoInputDuplicatesWithItsOwnStride() throws {
@@ -153,6 +154,95 @@ struct IOBoundaryTests {
         let out = f.list([f.buffer([Float](repeating: 0, count: 8), declared: 8, channels: 2)])
         earq_io_render(f.io, UnsafePointer(f.list([inp]).unsafePointer), out.unsafeMutablePointer)
         #expect(f.floats(out[0], 8).allSatisfy { abs($0 - 0.25) < 1e-5 })
+    }
+
+    @Test func closedGateZeroesOutputAndSkipsDSPAndInputAccounting() throws {
+        let f = try IOFixture()
+        #expect(f.layout([2], [2]) == EARQ_OK)
+        var tone = earq_sweep_params(
+            signal: EARQ_SIG_SINE, channel: EARQ_CH_BOTH, from_hz: 1000, to_hz: 2000, octaves_per_second: 1,
+            level_dbfs: -20, hold_silence: false, base: EARQ_TONE_BASE_OFF, pulsed: false, loops: 1,
+            has_inject: false, inject: earq_band())
+        try #require(earq_tone_start_sweep(f.engine, &tone, 1) == EARQ_OK)
+        let inp = f.list([f.buffer([Float](repeating: 0.3, count: 16), declared: 16, channels: 2)])
+        let out = f.list([f.buffer([Float](repeating: 7, count: 16), declared: 16, channels: 2)])
+        earq_io_render(f.io, UnsafePointer(inp.unsafePointer), out.unsafeMutablePointer)  // gate starts closed
+        #expect(f.floats(out[0], 16).allSatisfy { $0 == 0 })
+        let s = f.stats
+        #expect(s.heartbeat == 1 && s.live_input_cycles == 0 && s.zero_input_cycles == 0)
+        #expect(s.invalid_buffer_cycles == 0 && s.rendered_cycles == 0)
+        var mark = earq_mark()
+        #expect(earq_tone_mark_at(f.engine, false, &mark) == EARQ_ERR_INVALID)  // DSP clock never advanced
+        earq_io_set_gate(f.io, true)
+        let silent = f.list([f.buffer([Float](repeating: 0, count: 16), declared: 16, channels: 2)])
+        earq_io_render(f.io, UnsafePointer(silent.unsafePointer), out.unsafeMutablePointer)
+        #expect(earq_tone_mark_at(f.engine, false, &mark) == EARQ_OK)  // open: the tone clock runs
+        earq_io_render(f.io, UnsafePointer(inp.unsafePointer), out.unsafeMutablePointer)
+        #expect(f.stats.live_input_cycles == 1 && f.stats.zero_input_cycles == 1)
+    }
+
+    @Test func monoOutputReceivesTheFoldDown() throws {
+        let f = try IOFixture()
+        #expect(f.layout([2], [1]) == EARQ_OK)
+        earq_io_set_gate(f.io, true)
+        let inp = f.list([f.buffer([0.2, 0.6, 0.2, 0.6, 0.2, 0.6, 0.2, 0.6], declared: 8, channels: 2)])
+        let out = f.list([f.buffer([Float](repeating: 7, count: 4), declared: 4, channels: 1)])
+        earq_io_render(f.io, UnsafePointer(inp.unsafePointer), out.unsafeMutablePointer)
+        #expect(f.floats(out[0], 4).allSatisfy { abs($0 - 0.4) < 1e-6 })
+    }
+
+    @Test func extraOutputChannelsAreSilencedAndStridesHonoured() throws {
+        let f = try IOFixture()
+        #expect(f.layout([2], [4]) == EARQ_OK)
+        earq_io_set_gate(f.io, true)
+        let inp = f.list([f.buffer([0.1, 0.5, 0.1, 0.5], declared: 4, channels: 2)])
+        let out = f.list([f.buffer([Float](repeating: 7, count: 8), declared: 8, channels: 4)])
+        earq_io_render(f.io, UnsafePointer(inp.unsafePointer), out.unsafeMutablePointer)
+        let o = f.floats(out[0], 8)
+        #expect(zip(o, [0.1, 0.5, 0, 0, 0.1, 0.5, 0, 0] as [Float]).allSatisfy { abs($0 - $1) < 1e-6 })
+    }
+
+    @Test func callbacksLongerThanMaxFramesRenderInChunks() throws {
+        let f = try IOFixture(frames: 16)
+        #expect(f.layout([2], [2]) == EARQ_OK)
+        earq_io_set_gate(f.io, true)
+        let n = 100
+        let values = (0..<n).flatMap { i -> [Float] in [Float(i) / 1000, -Float(i) / 1000] }
+        let inp = f.list([f.buffer(values, declared: 2 * n, channels: 2)])
+        let out = f.list([f.buffer([Float](repeating: 7, count: 2 * n), declared: 2 * n, channels: 2)])
+        earq_io_render(f.io, UnsafePointer(inp.unsafePointer), out.unsafeMutablePointer)
+        let o = f.floats(out[0], 2 * n)
+        #expect(zip(o, values).allSatisfy { abs($0 - $1) < 1e-7 })  // no gaps or offsets between chunks
+    }
+
+    @Test func zeroInputIsCountedForTheTCCHeuristic() throws {
+        let f = try IOFixture()
+        #expect(f.layout([2], [2]) == EARQ_OK)
+        earq_io_set_gate(f.io, true)
+        let inp = f.list([f.buffer([Float](repeating: 0, count: 8), declared: 8, channels: 2)])
+        let out = f.list([f.buffer([Float](repeating: 0, count: 8), declared: 8, channels: 2)])
+        for _ in 0..<3 { earq_io_render(f.io, UnsafePointer(inp.unsafePointer), out.unsafeMutablePointer) }
+        #expect(f.stats.zero_input_cycles == 3 && f.stats.live_input_cycles == 0)
+    }
+
+    @Test func ioProcRendersThroughClientDataAndSilencesWithoutIt() throws {
+        let f = try IOFixture()
+        #expect(f.layout([2], [2]) == EARQ_OK)
+        earq_io_set_gate(f.io, true)
+        let inp = f.list([f.buffer([Float](repeating: 0.25, count: 8), declared: 8, channels: 2)])
+        let out = f.list([f.buffer([Float](repeating: 7, count: 8), declared: 8, channels: 2)])
+        var ts = AudioTimeStamp()
+        #expect(
+            earq_io_proc(
+                0, &ts, UnsafePointer(inp.unsafePointer), &ts, out.unsafeMutablePointer, &ts,
+                UnsafeMutableRawPointer(f.io)) == 0)
+        #expect(f.floats(out[0], 8).allSatisfy { abs($0 - 0.25) < 1e-6 })
+        #expect(f.stats.heartbeat == 1)
+        let stray = f.list([f.buffer([Float](repeating: 7, count: 8), declared: 8, channels: 2)])
+        #expect(
+            earq_io_proc(0, &ts, UnsafePointer(inp.unsafePointer), &ts, stray.unsafeMutablePointer, &ts, nil) == 0)
+        #expect(f.floats(stray[0], 8).allSatisfy { $0 == 0 })  // no client: silence, never stale data
+        #expect(f.stats.heartbeat == 1)
     }
 
     @Test func gateAndCountersAreAtomicAcrossThreads() throws {
@@ -291,8 +381,31 @@ struct ConfigRecoveryTests {
 
 // MARK: daemon_audio_wait_returns_early
 
+/// A `--wait` call on its own connection and thread; `result()` blocks until it returns.
+final class BackgroundWait: @unchecked Sendable {
+    private let done = DispatchSemaphore(value: 0)
+    private var value: Result<JSONValue, Error>?
+    init(_ d: Daemon, _ method: String, _ params: [String: JSONValue]) {
+        let client = IPCClient(socketPath: d.paths.socketURL.path, timeout: 10)
+        var p = params
+        p["wait"] = .bool(true)
+        DispatchQueue.global().async {
+            self.value = Result { try client.call(method, p, timeout: 330) }
+            self.done.signal()
+        }
+    }
+    func result(timeout: TimeInterval = 10) throws -> JSONValue {
+        guard done.wait(timeout: .now() + timeout) == .success else {
+            throw EarqError("wait_hung", "--wait did not return")
+        }
+        return try value!.get()
+    }
+}
+
 @Suite("--wait contract")
 struct WaitContractTests {
+    func running(_ d: Daemon) -> Bool { eventually { (try? d.call("tone.status"))?["status"].string == "running" } }
+
     @Test func waitSupportsFullValidSweepRangeAndRejectsOverCap() throws {
         let d = try Daemon()
         try d.setUpPresetA()
@@ -301,10 +414,12 @@ struct WaitContractTests {
         let p: [String: JSONValue] = ["from_hz": .number(200), "to_hz": .number(3200), "wait": .bool(true)]
         #expect(d.error("tone.sweep", p) == "invalid_tone")
         #expect(try d.call("tone.status")["status"].string == "idle")  // nothing started
-        // valid 200 s sweep (within 300 s DSP cap and 310 s --wait budget) starts cleanly
-        #expect(
-            try d.call("tone.sweep", ["from_hz": .number(500), "to_hz": .number(2000)])["status"].string == "running")
+        // the longest valid sweep (3 octaves at 0.01 oct/s = 300 s) is accepted with --wait…
+        let w = BackgroundWait(d, "tone.sweep", ["from_hz": .number(250), "to_hz": .number(2000)])
+        #expect(running(d))
+        #expect(try d.call("tone.status")["run"]["duration_s"].number == 300)
         _ = try d.call("tone.stop")
+        #expect(try w.result()["status"].string == "stopped")  // …and the wait ends with the run
     }
 
     @Test func waitReturnsOnlyAfterTheRunEnds() throws {
@@ -312,11 +427,46 @@ struct WaitContractTests {
         try d.setUpPresetA()
         try d.arm()
         try d.fastSweeps(1)
-        let t0 = Date()
+        let clock = ContinuousClock()
+        let t0 = clock.now
         let r = try d.client.call(
             "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "wait": .bool(true)], timeout: 30)
         #expect(r["status"].string == "completed")
-        #expect(Date().timeIntervalSince(t0) >= 0.95)
+        #expect(clock.now - t0 >= .milliseconds(950))
         #expect(try d.call("tone.status")["status"].string != "running")
+    }
+
+    @Test func waitReturnsWhenTheRunIsStopped() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        try d.fastSweeps(0.01)
+        let w = BackgroundWait(d, "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000)])
+        #expect(eventually { (try? d.call("tone.status"))?["current_hz"].number != nil })
+        _ = try d.call("tone.stop")
+        let r = try w.result()
+        #expect(r["status"].string == "stopped" && r["stops"].array.count == 1)
+    }
+
+    @Test func waitReturnsWhenTheRunIsReplaced() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        try d.fastSweeps(0.01)
+        let w = BackgroundWait(d, "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000)])
+        #expect(running(d))
+        try d.call("tone.audition", ["at_hz": .number(1000), "burst_seconds": .number(0.5)])
+        #expect(try w.result()["status"].string == "replaced")
+    }
+
+    @Test func waitReturnsWhenTheRunIsAborted() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        try d.fastSweeps(0.01)
+        let w = BackgroundWait(d, "tone.audition", ["at_hz": .number(1000), "burst_seconds": .number(6)])
+        #expect(running(d))
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-speakers")])
+        #expect(try w.result()["status"].string == "aborted: route_change")
     }
 }

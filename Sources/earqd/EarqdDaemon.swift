@@ -66,6 +66,15 @@ func bool(_ v: JSONValue?) -> Bool? {
     default: return nil
     }
 }
+/// An optional integer parameter: finite, integral and inside `range`, else a usage error.
+/// Never converts an out-of-range Double (that traps).
+func int<T: FixedWidthInteger>(_ v: JSONValue?, _ name: String, _ range: ClosedRange<T>) throws -> T? {
+    guard let v, v != .null else { return nil }
+    guard let d = num(v), d.isFinite, let i = T(exactly: d), range.contains(i) else {
+        throw EarqError("usage", "\(name) must be an integer in \(range.lowerBound)…\(range.upperBound)")
+    }
+    return i
+}
 func opt(_ s: String?) -> JSONValue { s.map { .string($0) } ?? .null }
 func opt(_ d: Double?) -> JSONValue { d.map { .number($0) } ?? .null }
 
@@ -129,6 +138,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         var error: String?
         var mtime: Date?
         var chainLoaded = false
+        var preampDb: Double?  // applied preamp (auto headroom is resolved at the engine rate)
     }
     private var slots = [Slot(), Slot()]
 
@@ -179,10 +189,22 @@ final class EarqdDaemon: AudioBackendDelegate {
     private var sleeping = false
     private var lastBeat: UInt64 = 0
     private var lastBeatAt = Date()
+    /// A format/rate change is waiting for IO to stop (AudioDeviceStop failed).
+    private var quiescePending = false
+    /// Failed AudioDeviceStart attempts: retried automatically with backoff; `use` retries at once.
+    private var ioStartError: String?
+    private var ioStartFailures = 0
+    private var ioRetryAt = Date.distantPast
+    private var lastRendered: UInt64 = 0
+    private var lastRenderedAt = Date()
     private var tcc = TCCState.unknown
     private var zeroSince: Date?
     private var lastLive: UInt64 = 0
+    /// Music clipping (never tone-ceiling hits) seen within the last `clipHoldSeconds`.
     private var clipped = false
+    private var lastClipAt: Date?
+    private var lastMusicClips: UInt64 = 0
+    static let clipHoldSeconds = 3.0
     private var recentPeak: Double = 0
     private var peakWindow: [Double] = []
     private var lastSlotPoll = Date()
@@ -193,8 +215,10 @@ final class EarqdDaemon: AudioBackendDelegate {
     private var tickTimer: DispatchSourceTimer?
     private var observers: [NSObjectProtocol] = []
 
-    /// Called on `queue` after user-visible changes; the menubar hops to main.
-    var onChange: (() -> Void)?
+    /// Called on `queue` after user-visible changes; the menubar hops to main. Set it with
+    /// `setOnChange` so the write is ordered with the control queue's reads.
+    private var onChange: (() -> Void)?
+    func setOnChange(_ f: @escaping () -> Void) { queue.sync { onChange = f } }
     var smAppServiceStatus: () -> LoginItemStatus = { .notFound }
     var launchAtLoginChanged: ((Bool) -> Void)?
 
@@ -249,8 +273,11 @@ final class EarqdDaemon: AudioBackendDelegate {
             try? fm.createDirectory(at: store.dir, withIntermediateDirectories: true)
             backend.delegate = self
             backend.start(queue: queue)
+            seedRunIDs()
             reloadSlots(force: true)
-            applyEngineState(fade: 0)
+            // Restore the saved preset without fading in from flat; live edits keep the configured fade.
+            applyEngineState()
+            earq_engine_set_state_once(engine, Self.engineIndex(config.state), 0)
             reconcile()
         }
         let srv = IPCServer(path: paths.socketURL.path) { [unowned self] in self.handle($0) }
@@ -259,7 +286,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             throw error
         }
         server = srv
-        startWatchers()
+        queue.sync { startWatchers() }
         startTick()
         let nc = NSWorkspace.shared.notificationCenter
         observers.append(
@@ -279,9 +306,9 @@ final class EarqdDaemon: AudioBackendDelegate {
     /// Detach completely (tap and aggregate released) and stop serving.
     func shutdown() {
         tickTimer?.cancel(); tickTimer = nil
-        profileWatcher?.stop(); configWatcher?.stop()
         server?.stop(); server = nil
         queue.sync {
+            profileWatcher?.stop(); configWatcher?.stop()
             earq_tone_stop(engine)
             backend.shutdown()
         }
@@ -289,9 +316,12 @@ final class EarqdDaemon: AudioBackendDelegate {
         observers.removeAll()
     }
 
+    /// On the control queue, so watcher swaps for quick profiles.dir changes are serialized.
+    /// (Watchers run on their own queue and only `async` back here, so stop() cannot deadlock.)
     private func startWatchers() {
+        dispatchPrecondition(condition: .onQueue(queue))
         profileWatcher?.stop()
-        let pw = DirectoryWatcher(path: queue.sync { store.dir.path }) { [weak self] in
+        let pw = DirectoryWatcher(path: store.dir.path) { [weak self] in
             self?.queue.async { self?.profilesChanged() }
         }
         profileWatcher = pw; pw.start()
@@ -449,8 +479,29 @@ final class EarqdDaemon: AudioBackendDelegate {
         "headphone", "slots.a", "slots.b", "output.device", "autoeq.form_factor", "profiles.dir", "autoeq.cache_dir",
     ]
 
+    /// The config as reported to clients: unset (automatic) paths read as the effective directory.
+    private func publicConfig() -> JSONValue {
+        var c = config
+        c.profiles.dir = c.profiles.dir ?? paths.profilesDir(c).path
+        c.autoeq.cacheDir = c.autoeq.cacheDir ?? paths.cacheDir(c).path
+        return jsonValue(c)
+    }
+
+    /// Setting a path to its automatic default stores nil, so it keeps following the support dir.
+    private func normalizingDefaultPaths(_ c: Config) -> Config {
+        var c = c
+        func isDefault(_ v: String?, _ auto: URL) -> Bool {
+            v.map { URL(fileURLWithPath: EarqPaths.expand($0)).standardizedFileURL == auto.standardizedFileURL }
+                ?? false
+        }
+        var auto = c; auto.profiles.dir = nil; auto.autoeq.cacheDir = nil
+        if isDefault(c.profiles.dir, paths.profilesDir(auto)) { c.profiles.dir = nil }
+        if isDefault(c.autoeq.cacheDir, paths.cacheDir(auto)) { c.autoeq.cacheDir = nil }
+        return c
+    }
+
     private func configValue(_ key: String) -> JSONValue {
-        var v = jsonValue(config)
+        var v = publicConfig()
         for part in key.split(separator: ".") {
             guard case .object(let o) = v, let n = o[String(part)] else { return .null }
             v = n
@@ -496,7 +547,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         do {
             let c = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(JSONValue.object(tree)))
             try Self.validate(c)
-            return c
+            return normalizingDefaultPaths(c)
         } catch let e as EarqError { throw e } catch {
             throw EarqError("invalid_value", "\(key): \(Self.describe(error))")
         }
@@ -523,7 +574,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             stalled = false
         }
         let dirChanged = paths.profilesDir(old) != paths.profilesDir(new)
-        if dirChanged { DispatchQueue.global().async { [weak self] in self?.startWatchers() } }
+        if dirChanged { startWatchers() }
         reloadSlots(force: dirChanged || old.headroom != new.headroom)
         if old.state != new.state || old.switch != new.switch { applyEngineState() }
         reconcile()
@@ -571,7 +622,8 @@ final class EarqdDaemon: AudioBackendDelegate {
             if slots[i].profile?.rev != p.rev || slots[i].name != name {
                 log(.info, "slot \(Self.letter(i)): \(name) rev \(p.rev) active")
             }
-            slots[i] = Slot(name: name, profile: p, error: nil, mtime: mt, chainLoaded: true)
+            slots[i] = Slot(
+                name: name, profile: p, error: nil, mtime: mt, chainLoaded: true, preampDb: try chainDesc(p).preamp_db)
         } catch {
             let msg = Self.describe(error)
             if slots[i].name == name && slots[i].chainLoaded {
@@ -600,8 +652,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             throw EarqError("profile_invalid", "\(p.name): too many bands")
         }
         var d = earq_chain_desc()
-        d.preamp_db =
-            config.headroom.mode == .auto ? EQMath.steadyStatePreamp(bands: p.bands, tilt: p.tilt) : p.preampDb
+        d.preamp_db = 0
         d.tilt_db = p.tilt.db
         d.tilt_exclude_mid = p.tilt.excludeMid
         d.band_count = UInt32(p.bands.count)
@@ -610,6 +661,13 @@ final class EarqdDaemon: AudioBackendDelegate {
             for (i, x) in p.bands.enumerated() {
                 b[i] = Self.cBand(x.type, x.channel, fc: x.fcHz, gain: x.gainDb, q: x.q, enabled: x.enabled)
             }
+        }
+        if config.headroom.mode == .auto {
+            // Same evaluator and rate as the renderer: warping near Nyquist changes how bands overlap.
+            let peak = earq_curve_peak_db(&d, EARQ_CH_BOTH, engineRate)
+            d.preamp_db = peak.isFinite ? min(0, -peak - 1.0) : 0  // invalid at this rate: makeChain rejects it
+        } else {
+            d.preamp_db = p.preampDb
         }
         return d
     }
@@ -630,8 +688,8 @@ final class EarqdDaemon: AudioBackendDelegate {
 
     private static func engineIndex(_ s: EarqState) -> UInt32 { s == .a ? 0 : s == .b ? 1 : 2 }
 
-    private func applyEngineState(fade: Double? = nil) {
-        earq_engine_set_state(engine, Self.engineIndex(config.state), fade ?? config.switch.crossfadeMs)
+    private func applyEngineState() {
+        earq_engine_set_state(engine, Self.engineIndex(config.state), config.switch.crossfadeMs)
     }
 
     // MARK: audio reconciliation (desired → effective)
@@ -643,16 +701,19 @@ final class EarqdDaemon: AudioBackendDelegate {
         let s = backend.snapshot
         let route = s.outputPresent && s.aggregateReady ? config.output.device : nil
         let before = arming.currentRoute
-        if arming.update(route: route) {
+        if arming.update(route: route, instance: s.aggregateInstance) {
             abortTone("route_change")
             log(.info, "output route \(before ?? "none") → \(route ?? "none"); tones disarmed")
         }
         if s.aggregateReady, s.sampleRate > 0, s.sampleRate != engineRate {
             backend.setIO(false)
-            applyRate(s.sampleRate)
+            if backend.snapshot.ioRunning { quiescePending = true } else { applyRate(s.sampleRate) }
         }
         updateIO()
     }
+
+    /// `use`/`config state`: an explicit retry skips any start backoff.
+    private func resetIOBackoff() { ioStartFailures = 0; ioRetryAt = .distantPast }
 
     /// Coefficients follow the aggregate IOProc's nominal rate; IO is quiesced by the caller.
     private func applyRate(_ r: Double) {
@@ -662,13 +723,14 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         _ = earq_engine_reclaim(engine)
         if earq_engine_set_sample_rate(engine, r) == EARQ_OK {
+            clipped = false; lastClipAt = nil; lastMusicClips = 0; peakWindow = []; recentPeak = 0
             log(.info, "sample rate \(fmt(engineRate)) → \(fmt(r)) Hz; coefficients recomputed")
             engineRate = r; rateError = nil
         } else {
             rateError = "engine rejected sample rate \(fmt(r)) Hz"
         }
+        // The engine keeps its state and fade across a rate change and fades the music back in.
         reloadSlots(force: true)
-        applyEngineState(fade: 0)
     }
 
     private var toneBusy: Bool { tone?.state == .running }
@@ -676,16 +738,34 @@ final class EarqdDaemon: AudioBackendDelegate {
     /// Idle-sleep gating: IO runs only while the source plays or a tone/hold is active.
     private func updateIO() {
         let s = backend.snapshot
+        let now = Date()
         let want =
-            s.aggregateReady && s.formatError == nil
-            && ((s.tapAttached && s.sourceRunningOutput) || toneBusy || holdSilence || Date() < ioGraceUntil)
-        if want != s.ioRunning {
+            s.aggregateReady && s.formatError == nil && s.ioStopError == nil && !quiescePending
+            && ((s.tapAttached && s.sourceRunningOutput) || toneBusy || holdSilence || now < ioGraceUntil)
+        if !want && ioStartError != nil && !s.ioRunning { ioStartError = nil; resetIOBackoff(); notify() }
+        if want != s.ioRunning && !(want && now < ioRetryAt) {
             backend.setIO(want)
-            if backend.snapshot.ioRunning {
-                lastBeat = ioStats(backend.io).heartbeat; lastBeatAt = Date()
+            let after = backend.snapshot
+            if want && !after.ioRunning {
+                ioStartFailures += 1
+                let delay = min(10, 0.25 * pow(2, Double(ioStartFailures)))
+                ioRetryAt = now.addingTimeInterval(delay)
+                ioStartError = after.ioStartError ?? "IO did not start"
+                log(.warn, "\(ioStartError!); retrying in \(fmt(delay)) s")
+            } else if after.ioRunning {
+                ioStartError = nil; resetIOBackoff()
+                let st = ioStats(backend.io)
+                lastBeat = st.heartbeat; lastBeatAt = now
+                lastRendered = st.rendered_cycles; lastRenderedAt = now
+            } else if let e = after.ioStopError {
+                log(.error, e)
             }
-            log(.debug, "IO \(backend.snapshot.ioRunning ? "started" : "stopped")")
+            log(.debug, "IO \(after.ioRunning ? "running" : "stopped")")
             notify()
+        }
+        if quiescePending && !backend.snapshot.ioRunning {
+            quiescePending = false  // the stop finally succeeded: apply the deferred format change
+            queue.async { [weak self] in self?.backendFormatChanged() }
         }
     }
 
@@ -693,6 +773,14 @@ final class EarqdDaemon: AudioBackendDelegate {
     func backendProcessesChanged() { reconcile(); notify() }
     func backendFormatChanged() {
         backend.revalidateFormat()  // quiesced: IO stopped, maps rebuilt
+        if backend.snapshot.ioRunning {
+            // AudioDeviceStop failed: the gate is closed; touch nothing until a stop succeeds.
+            quiescePending = true
+            abortTone("io_stop_failed")
+            updateIO()
+            notify()
+            return
+        }
         let s = backend.snapshot
         if s.aggregateReady, s.sampleRate > 0, s.sampleRate != engineRate { applyRate(s.sampleRate) }
         reconcile()
@@ -729,6 +817,19 @@ final class EarqdDaemon: AudioBackendDelegate {
         notify()
     }
 
+    private func handleNoProgress(_ st: earq_io_stats) {
+        log(
+            .error,
+            "IOProc callbacks arrive but render nothing for \(fmt(options.watchdogTimeout)) s (invalid buffers: \(st.invalid_buffer_cycles)); revalidating"
+        )
+        abortTone("io_no_progress")
+        backend.setIO(false)
+        backend.revalidateFormat()
+        lastRenderedAt = Date()
+        reconcile()
+        notify()
+    }
+
     private func tick() {
         let now = Date()
         let s = backend.snapshot
@@ -747,6 +848,15 @@ final class EarqdDaemon: AudioBackendDelegate {
                 lastBeat = hb; lastBeatAt = now
             } else if now.timeIntervalSince(lastBeatAt) > options.watchdogTimeout {
                 handleStall()
+            }
+        }
+        // Callbacks that arrive but never render (rejected buffers, gate left closed) are not progress:
+        // a tone would stay pending forever and the heartbeat watchdog never fires.
+        if backend.snapshot.ioRunning && backend.snapshot.ioStopError == nil {
+            if stats.rendered_cycles != lastRendered {
+                lastRendered = stats.rendered_cycles; lastRenderedAt = now
+            } else if now.timeIntervalSince(lastRenderedAt) > options.watchdogTimeout {
+                handleNoProgress(stats)
             }
         }
         // TCC heuristic: only zeros while the source reports IsRunningOutput == 1
@@ -774,9 +884,17 @@ final class EarqdDaemon: AudioBackendDelegate {
         peakWindow.append(pk)
         if peakWindow.count > Int(1 / options.tickInterval) { peakWindow.removeFirst() }
         recentPeak = peakWindow.max() ?? 0
-        if pk > 1, !clipped { log(.warn, "post-DSP peak above 0 dBFS (\(fmt(20 * log10(pk))) dBFS)") }
-        if earq_engine_clipped(engine) || pk > 1 {
-            if !clipped { clipped = true; notify() }
+        // The C count is monotonic (reset by a rate change); the flag reflects recent clipping only.
+        let clips = earq_engine_music_clips(engine)
+        if clips > lastMusicClips || pk > 1 { lastClipAt = now }
+        lastMusicClips = clips
+        let nowClipped = lastClipAt.map { now.timeIntervalSince($0) < Self.clipHoldSeconds } ?? false
+        if nowClipped != clipped {
+            clipped = nowClipped
+            if clipped {
+                log(.warn, "post-DSP music clipped (recent peak \(fmt(20 * log10(max(recentPeak, 1e-9)))) dBFS)")
+            }
+            notify()
         }
         _ = earq_engine_reclaim(engine)
         // in-place edits do not touch the directory vnode: poll slot and config stamps too
@@ -801,6 +919,20 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "not_armed",
                 "tones are not armed for output \(arming.currentRoute!); arm the route locally from the earq menubar (Allow Test Tones)"
             )
+        }
+    }
+
+    /// Public run IDs must not repeat ones persisted in listener.json by an earlier daemon
+    /// (`train result`/`answer` look them up), so numbering continues after the highest `run-N`.
+    private func seedRunIDs() {
+        do {
+            let ids = try ListenerStore(url: paths.listenerURL).load().trials.map(\.runId)
+            nextRun =
+                ids.compactMap { $0.hasPrefix("run-") ? UInt64($0.dropFirst(4)) : nil }.filter { $0 < 1 << 53 }.max()
+                ?? 0
+        } catch {
+            log(.warn, "listener.json unreadable (\(Self.describe(error))); run IDs start from the clock")
+            nextRun = UInt64(Date().timeIntervalSince1970)  // still unlikely to collide with old IDs
         }
     }
 
@@ -904,17 +1036,9 @@ final class EarqdDaemon: AudioBackendDelegate {
         return min(l, -20)  // compiled post-DSP ceiling is local-only
     }
 
-    /// `--wait` must finish inside the CLI's socket timeout (330 s in EarqCore/CLI.swift) with
-    /// margin, covering the full 300 s DSP sweep cap.
-    static let maxWaitSeconds = 310.0
-
-    private func checkWait(_ p: [String: JSONValue], duration: Double) throws {
-        guard bool(p["wait"]) == true, duration > Self.maxWaitSeconds else { return }
-        throw EarqError(
-            "wait_too_long",
-            "run would last \(fmt(duration)) s, longer than --wait supports (\(fmt(Self.maxWaitSeconds)) s); start it without --wait and poll earq tone status"
-        )
-    }
+    /// The longest run (the DSP's 300 s sweep cap; auditions are at most ~50 s). Every valid run
+    /// fits `--wait`: its deadline (duration + 5 s) is inside the CLI's 330 s socket timeout.
+    static let maxRunSeconds = 300.0
 
     private func startSweep(_ p: [String: JSONValue]) throws -> JSONValue {
         try requireArmed()
@@ -950,13 +1074,16 @@ final class EarqdDaemon: AudioBackendDelegate {
                 throw EarqError("usage", "trial.kind must match inject (peak/dip need inject, none must not have it)")
             }
             guard from < to else { throw EarqError("usage", "training sweeps must go upward (from_hz < to_hz)") }
+            // A stop on broadband noise has no frequency, so the trial could never be graded.
+            guard signal.hasFrequency else {
+                throw EarqError("usage", "training sweeps need a signal with a frequency, not \(signal.rawValue)")
+            }
             trial = TrialSpec(fault: fault, headphone: str(tr["headphone"]), profile: str(tr["profile"]), pulse: pulse)
         }
-        let loops = num(p["loops"]).map { Int($0) } ?? 1
-        guard (1...8).contains(loops) else { throw EarqError("usage", "loops must be 1…8") }
+        let loops = try int(p["loops"], "loops", 1...8) ?? 1
         let once = from == to ? 2.5 : abs(log2(to / from)) / ops
         let dur = once * Double(loops) + Double(loops - 1)
-        guard dur <= 300 else {
+        guard dur <= Self.maxRunSeconds else {
             throw EarqError(
                 "invalid_tone",
                 "sweep would last \(fmt(dur)) s (max 300 s); narrow the range, use fewer loops or raise sweep.octaves_per_second"
@@ -967,7 +1094,6 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "invalid_tone",
                 "\(signal.rawValue) band edge above \(fmt(max(from, to))) Hz reaches Nyquist at \(fmt(engineRate)) Hz")
         }
-        try checkWait(p, duration: dur)
         var sp = earq_sweep_params(
             signal: signal.dsp, channel: channel.dsp ?? EARQ_CH_BOTH, from_hz: from, to_hz: to, octaves_per_second: ops,
             level_dbfs: lvl, hold_silence: hold, base: base, pulsed: pulse,
@@ -1062,7 +1188,6 @@ final class EarqdDaemon: AudioBackendDelegate {
             throw EarqError("usage", "burst_seconds must be 0.5…6")
         }
         let dur = segs * (burst > 0 ? burst : alt ? 1.5 : 2.5) + (segs - 1) * (alt ? 0.3 : 0.4)
-        try checkWait(p, duration: dur)
         var ap = earq_audition_params()
         ap.at_hz = center
         if let a { ap.has_band_a = true; ap.band_a = a }
@@ -1198,6 +1323,10 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         if let e = s.aggregateError { return (.detached, e) }
         if let e = s.formatError ?? rateError { return (.detached, "format: \(e)") }
+        if let e = s.ioStopError { return (.detached, "io: \(e)") }
+        if let e = ioStartError {
+            return (.detached, "io: \(e) (retrying; earq use \(config.state.rawValue) to retry now)")
+        }
         if config.state == .a || config.state == .b {
             let i = config.state == .a ? 0 : 1
             if !slots[i].chainLoaded {
@@ -1232,6 +1361,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         let s = slots[i]
         return .object([
             "name": opt(slotName(i)), "rev": opt(s.profile?.rev), "loaded": .bool(s.chainLoaded), "error": opt(s.error),
+            "preamp_db": opt(s.chainLoaded ? s.preampDb : nil),
         ])
     }
 
@@ -1261,6 +1391,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "running": .bool(s.ioRunning), "sample_rate": .number(engineRate),
                 "format_generation": .number(Double(s.formatGeneration)),
                 "format_error": opt(s.formatError ?? rateError),
+                "error": opt(s.ioStopError ?? ioStartError),
                 "stalled": .bool(stalled), "watchdog_timeout_s": .number(options.watchdogTimeout),
             ]),
             "clipping": .object(["clipped": .bool(clipped), "peak_dbfs": opt(pk)]),
@@ -1268,7 +1399,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             "tcc": .string(tcc.rawValue),
             "smappservice": .string(smAppServiceStatus().rawValue),
             "sleeping": .bool(sleeping),
-            "config": jsonValue(config),
+            "config": publicConfig(),
             "config_error": opt(configError),
             "pid": .number(Double(getpid())),
             "version": .string(Self.version),
@@ -1339,7 +1470,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             if req.method == "tone.sweep" || req.method == "tone.audition", bool(req.params["wait"]) == true,
                 case .object(let o) = result, let rid = str(o["run_id"])
             {
-                result = try waitFor(rid, duration: num(o["duration_s"]) ?? Self.maxWaitSeconds)
+                result = try waitFor(rid, duration: num(o["duration_s"]) ?? Self.maxRunSeconds)
             }
             return .success(id: req.id, result)
         } catch let e as EarqError {
@@ -1352,8 +1483,8 @@ final class EarqdDaemon: AudioBackendDelegate {
     /// `--wait`: block this connection (never the control queue) until the run ends.
     /// Never reports success while the run is still active.
     private func waitFor(_ runId: String, duration: Double) throws -> JSONValue {
-        let deadline = Date().addingTimeInterval(min(duration, Self.maxWaitSeconds) + 5)
-        while Date() < deadline {
+        let deadline = ProcessInfo.processInfo.systemUptime + min(duration, Self.maxRunSeconds) + 5  // monotonic
+        while ProcessInfo.processInfo.systemUptime < deadline {
             if let r = queue.sync(execute: { () -> JSONValue? in
                 guard let o = outcomes[runId] else { return nil }
                 return .object([
@@ -1426,6 +1557,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             throw EarqError("no_slot", "slot b is empty (earq slots --b <profile>)")
         }
         stalled = false  // an explicit use retries after a watchdog detach
+        resetIOBackoff()
         var c = config; c.state = st
         if c == config { reconcile(); notify() } else { try commit(c) }
         return stateSummary()
@@ -1498,7 +1630,7 @@ final class EarqdDaemon: AudioBackendDelegate {
     private func configCmd(_ p: [String: JSONValue], method: String) throws -> JSONValue {
         guard let key = str(p["key"]) else {
             if method == "config.set" { throw EarqError("usage", "config.set requires key and value") }
-            return jsonValue(config)
+            return publicConfig()
         }
         guard Self.configKeys[key] != nil else {
             throw EarqError(
@@ -1509,16 +1641,26 @@ final class EarqdDaemon: AudioBackendDelegate {
             if method == "config.set" { throw EarqError("usage", "config.set requires a value") }
             return .object(["key": .string(key), "value": configValue(key)])
         }
+        if key == "headphone" {
+            // Same per-headphone slot save/restore as `earq headphone`.
+            _ = try headphoneCmd(["name": Self.coerce(value, like: .string(""))])
+            return .object(["key": .string(key), "value": configValue(key), "saved": .bool(true)])
+        }
         let new = try setting(key, to: value)
         if key == "state" {
             if new.state == .a && new.slots.a == nil || new.state == .b && new.slots.b == nil {
                 throw EarqError("no_slot", "slot \(new.state.rawValue) is empty")
             }
             stalled = false
+            resetIOBackoff()
         }
         if key == "slots.a", let n = new.slots.a { try checkProfile(n) }
         if key == "slots.b", let n = new.slots.b { try checkProfile(n) }
-        if new != config { try commit(new) }
+        if new != config {
+            try commit(new)
+        } else if key == "state" {
+            reconcile(); notify()  // same state after a watchdog detach: reattach, as `use` does
+        }
         return .object(["key": .string(key), "value": configValue(key), "saved": .bool(true)])
     }
 
@@ -1563,7 +1705,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             guard let cur = arming.token else { throw EarqError("no_output", "no output route to arm") }
             let t = RouteArming.Token(
                 route: str(p["route"]) ?? cur.route,
-                generation: num(p["generation"]).map { UInt64($0) } ?? cur.generation)
+                generation: try int(p["generation"], "generation", 0...UInt64.max) ?? cur.generation)
             try confirmArming(t)
             return toneJSON()
         case "debug.selfprocess":
@@ -1586,6 +1728,13 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "debug.sleep": handleSleep()
         case "debug.wake": handleWake(delay: 0)
         case "debug.stall": sim.simulateStall()
+        case "debug.badbuffers": sim.setBadBuffers(bool(p["on"]) ?? true)
+        case "debug.iofail":
+            sim.setIOFailures(start: try int(p["start"], "start", 0...1_000_000), stop: bool(p["stop"]))
+        case "debug.rebuild":
+            // The aggregate dies and is rebuilt for the same UID and rate within one event.
+            sim.killAggregate()
+            backendFormatChanged()
         case "debug.tcc": sim.setTCC(denied: bool(p["denied"]) ?? true)
         default: throw EarqError("unknown_method", "unknown debug method \(method)")
         }

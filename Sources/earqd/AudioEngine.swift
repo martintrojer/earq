@@ -43,6 +43,8 @@ struct AudioSnapshot: Equatable {
     var outputPresent = false
     var outputName: String?
     var aggregateReady = false
+    /// Bumped each time an aggregate is created: tone arming is bound to one route instance.
+    var aggregateInstance = 0
     var aggregateError: String?
     var tapSource: InputSource?
     var tapAttached = false
@@ -50,7 +52,13 @@ struct AudioSnapshot: Equatable {
     var tapPIDs: [Int32] = []
     var sourcePresent = false
     var sourceRunningOutput = false
+    /// IO may still be running: true until a stop succeeds (or the aggregate is torn down).
     var ioRunning = false
+    /// Last AudioDeviceStart failure (cleared by a successful start); not a format problem.
+    var ioStartError: String?
+    /// AudioDeviceStop failed: the gate stays closed and nothing that needs quiesced IO
+    /// (layout, engine reset, IOProc replacement) may happen until a stop succeeds.
+    var ioStopError: String?
     var sampleRate: Double = 0
     var formatGeneration = 0
     var formatError: String?
@@ -75,8 +83,11 @@ protocol AudioBackend: AnyObject {
     /// Build/tear down the private aggregate for `outputUID` and attach/detach the tap for `tapSource`
     /// (one app or all apps). Topology changes leave IO stopped; the daemon restarts it.
     func configure(outputUID: String?, tapSource: InputSource?)
-    /// Quiesce on a format-generation change and re-validate. Leaves IO stopped.
+    /// Quiesce on a format-generation change and re-validate. Leaves IO stopped, or does nothing
+    /// but close the gate if IO cannot be stopped (`snapshot.ioRunning` stays true).
     func revalidateFormat()
+    /// Start/stop the IOProc. A failed start sets `ioStartError`; a failed stop keeps the gate
+    /// closed, leaves `ioRunning` true and sets `ioStopError`.
     func setIO(_ on: Bool)
     func shutdown()
 }
@@ -334,6 +345,7 @@ final class CoreAudioBackend: AudioBackend {
         }
         procID = proc
         snapshot.aggregateReady = true; snapshot.aggregateError = nil
+        snapshot.aggregateInstance += 1
         snapshot.tapAttached = tapUUID != nil
         for (sel, scope) in [
             (kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),
@@ -364,6 +376,8 @@ final class CoreAudioBackend: AudioBackend {
         if let p = procID { AudioDeviceDestroyIOProcID(aggregateID, p); procID = nil }
         if aggregateID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregateID) }
         aggregateID = AudioObjectID(kAudioObjectUnknown); aggregateOutputUID = nil
+        // Teardown ends any IO, even if the stop above failed; only now may the layout change.
+        snapshot.ioRunning = false; snapshot.ioStopError = nil
         snapshot.aggregateReady = false; snapshot.aggregateError = nil
         snapshot.tapAttached = false; formatValid = false
         clearMaps()
@@ -412,6 +426,7 @@ final class CoreAudioBackend: AudioBackend {
     private func attachTap() {
         guard let uid = tapUUID else { return }
         setIO(false)
+        guard !snapshot.ioRunning else { snapshot.tapError = "IO could not be stopped to attach the tap"; return }
         var a = CA.addr(kAudioAggregateDevicePropertyTapList)
         var list = [uid] as CFArray
         let s = withUnsafePointer(to: &list) {
@@ -430,6 +445,7 @@ final class CoreAudioBackend: AudioBackend {
     private func detachTapFromAggregate() {
         guard aggregateID != kAudioObjectUnknown, snapshot.tapAttached else { return }
         setIO(false)
+        guard !snapshot.ioRunning else { return }  // torn down with the aggregate, or retried later
         var a = CA.addr(kAudioAggregateDevicePropertyTapList)
         var list = [] as CFArray
         _ = withUnsafePointer(to: &list) {
@@ -457,6 +473,8 @@ final class CoreAudioBackend: AudioBackend {
     @discardableResult
     private func validateFormat() -> Bool {
         setIO(false)
+        // A callback may still be in flight: never rewrite the layout under it.
+        guard !snapshot.ioRunning else { formatValid = false; return false }
         clearMaps()
         formatValid = false
         snapshot.formatGeneration += 1
@@ -501,14 +519,19 @@ final class CoreAudioBackend: AudioBackend {
             let s = AudioDeviceStart(aggregateID, p)
             snapshot.ioRunning = s == noErr
             if s == noErr {
+                snapshot.ioStartError = nil
                 earq_io_set_gate(io, true)
             } else {
-                snapshot.formatError = "AudioDeviceStart failed: \(CA.err(s))"
+                snapshot.ioStartError = "AudioDeviceStart failed: \(CA.err(s))"
             }
         } else if !on && snapshot.ioRunning {
             earq_io_set_gate(io, false)
-            AudioDeviceStop(aggregateID, p)  // returns once the IOProc is no longer running
-            snapshot.ioRunning = false
+            let s = AudioDeviceStop(aggregateID, p)  // returns once the IOProc is no longer running
+            guard s == noErr else {
+                snapshot.ioStopError = "AudioDeviceStop failed: \(CA.err(s)); output kept silent until it stops"
+                return
+            }
+            snapshot.ioRunning = false; snapshot.ioStopError = nil
         }
     }
 

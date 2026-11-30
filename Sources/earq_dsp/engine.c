@@ -49,8 +49,7 @@ struct earq_engine {
     /* Shared: only lock-free atomics. The mailbox's exchange transfers the
      * unread request to either render or control, never both. */
     _Atomic(request *) mailbox;
-    _Atomic(uint64_t) ack, clock, peak, stop_epoch;
-    _Atomic(bool) clipped;
+    _Atomic(uint64_t) ack, clock, peak, stop_epoch, music_clips, tone_limits;
 
     /* Serialized control context. */
     earq_chain *slots[2], *retired;
@@ -69,7 +68,19 @@ struct earq_engine {
     tone_render playing;
     tone_program queued_tone;
     uint32_t tone_tail_left, tone_tail_length;
+    /* Music gain around tones: ramps to 0 before a tone's first sample and
+     * back to 1 after it ends (or its hold is released). */
+    uint32_t music_level, music_ramp; /* gain = level / ramp */
+    bool music_was_zero;              /* the last music sample written was silent */
 };
+
+#define MUSIC_RAMP_S 0.010
+
+static void reset_music_ramp(earq_engine *e) {
+    e->music_ramp = (uint32_t)fmax(1, round(MUSIC_RAMP_S * e->sr));
+    e->music_level = e->music_ramp;
+    e->music_was_zero = true;
+}
 
 static const earq_chain *selected(const earq_engine *e) { return e->state < 2 ? e->slots[e->state] : NULL; }
 
@@ -84,11 +95,11 @@ static void reap_requests(earq_engine *e, uint64_t ack) {
     }
 }
 
-static void publish(earq_engine *e, request *p) {
+static void publish_fade(earq_engine *e, request *p, double fade_ms) {
     p->epoch = ++e->epoch;
     p->music = selected(e);
     p->flat_gain = e->state == 2 ? e->off_gain : 1;
-    p->fade = (uint32_t)ceil(e->sr * (e->fade_ms / 1000));
+    p->fade = (uint32_t)ceil(e->sr * (fade_ms / 1000));
     p->tone = e->tone;
     request *unread = atomic_exchange_explicit(&e->mailbox, p, memory_order_acq_rel);
     if (unread) {
@@ -102,6 +113,8 @@ static void publish(earq_engine *e, request *p) {
     reap_requests(e, atomic_load_explicit(&e->ack, memory_order_acquire));
 }
 
+static void publish(earq_engine *e, request *p) { publish_fade(e, p, e->fade_ms); }
+
 earq_engine *earq_engine_create(double sr, uint32_t max_frames) {
     if (!valid_rate(sr) || !max_frames) return NULL;
     earq_engine *e = calloc(1, sizeof *e);
@@ -112,14 +125,17 @@ earq_engine *earq_engine_create(double sr, uint32_t max_frames) {
     e->fade_ms = 10;
     e->off_gain = 1;
     e->paths[0].program.gain = e->wanted.gain = 1;
+    reset_music_ramp(e);
     atomic_init(&e->mailbox, NULL);
     atomic_init(&e->ack, 0);
     atomic_init(&e->clock, 0);
     atomic_init(&e->peak, 0);
     atomic_init(&e->stop_epoch, 0);
-    atomic_init(&e->clipped, false);
+    atomic_init(&e->music_clips, 0);
+    atomic_init(&e->tone_limits, 0);
     if (!atomic_is_lock_free(&e->mailbox) || !atomic_is_lock_free(&e->ack) || !atomic_is_lock_free(&e->clock) ||
-        !atomic_is_lock_free(&e->peak) || !atomic_is_lock_free(&e->stop_epoch) || !atomic_is_lock_free(&e->clipped)) {
+        !atomic_is_lock_free(&e->peak) || !atomic_is_lock_free(&e->stop_epoch) ||
+        !atomic_is_lock_free(&e->music_clips) || !atomic_is_lock_free(&e->tone_limits)) {
         free(e);
         return NULL;
     }
@@ -191,9 +207,11 @@ earq_status earq_engine_set_sample_rate(earq_engine *e, double sr) {
     e->active_path = e->warm_left = e->fade_left = 0;
     e->dirty = false;
     e->resuming = true;
+    reset_music_ramp(e);
     atomic_store_explicit(&e->clock, 0, memory_order_relaxed);
     atomic_store_explicit(&e->peak, 0, memory_order_relaxed);
-    atomic_store_explicit(&e->clipped, false, memory_order_relaxed);
+    atomic_store_explicit(&e->music_clips, 0, memory_order_relaxed);
+    atomic_store_explicit(&e->tone_limits, 0, memory_order_relaxed);
     publish(e, p);
     return EARQ_OK;
 }
@@ -216,15 +234,23 @@ earq_status earq_engine_publish(earq_engine *e, uint32_t slot, earq_chain *c) {
     return EARQ_OK;
 }
 
-earq_status earq_engine_set_state(earq_engine *e, uint32_t state, double ms) {
+static earq_status select_state(earq_engine *e, uint32_t state, double ms, bool keep_fade) {
     if (!e || state > 2 || !(ms >= 0 && ms <= 10000)) return EARQ_ERR_INVALID;
     request *p = malloc(sizeof *p);
     if (!p) return EARQ_ERR_BUSY;
     e->state = state;
-    e->fade_ms = ms;
+    if (!keep_fade) e->fade_ms = ms;
     if (state < 2) e->off_gain = selected(e) ? selected(e)->program.gain : 1;
-    publish(e, p);
+    publish_fade(e, p, ms);
     return EARQ_OK;
+}
+
+earq_status earq_engine_set_state(earq_engine *e, uint32_t state, double ms) {
+    return select_state(e, state, ms, false);
+}
+
+earq_status earq_engine_set_state_once(earq_engine *e, uint32_t state, double ms) {
+    return select_state(e, state, ms, true);
 }
 
 static bool same_section(const svf *a, const svf *b) {
@@ -549,11 +575,14 @@ earq_status earq_tone_mark(earq_engine *e, bool peak, double *raw) {
     return status;
 }
 
-static void tone_tick(tone_render *r, double sr, double y[2]) {
+/* One tone sample before the ceiling; *env is the burst/pulse envelope that the
+ * caller applies after limiting, so heavy boosts cannot flatten the soft edges. */
+static void tone_tick(tone_render *r, double sr, double y[2], double *env_out) {
     const tone_program *t = &r->program;
     uint32_t i = r->offset++;
     ++r->frame;
     y[0] = y[1] = 0;
+    *env_out = 0;
     if (i < t->burst) {
         double hz = burst_frequency(t, i), x;
         if (t->signal == EARQ_SIG_SINE || t->signal == EARQ_SIG_WARBLE) {
@@ -574,14 +603,15 @@ static void tone_tick(tone_render *r, double sr, double y[2]) {
             if (j + 1 < TONE_NORM_POINTS) gain += (t->gain[j + 1] - gain) * (pos - j);
             x *= gain;
         }
-        // Apply the identical envelope after each pinned EQ (including its
-        // ringing tail), so every burst reaches zero on its last sample.
+        // The identical envelope follows each pinned EQ (including its
+        // ringing tail) and the ceiling, so every burst reaches zero on its last sample.
         uint32_t edge = i < t->burst - 1 - i ? i : t->burst - 1 - i;
         double env = edge < t->envelope ? (double)edge / t->envelope : 1;
         if (t->pulse_period) env *= pulse_gate(t, i);
+        *env_out = env;
         earq_channel ch = t->channel[r->segment];
-        if (ch != EARQ_CH_RIGHT) y[0] = env * eq_tick(&r->path, 0, x);
-        if (ch != EARQ_CH_LEFT) y[1] = env * eq_tick(&r->path, 1, x);
+        if (ch != EARQ_CH_RIGHT) y[0] = eq_tick(&r->path, 0, x);
+        if (ch != EARQ_CH_LEFT) y[1] = eq_tick(&r->path, 1, x);
     }
     if (r->offset == t->burst + t->gap && r->frame < t->total) {
         ++r->segment;
@@ -595,7 +625,7 @@ static uint64_t peak_bits(double value) {
     return bits;
 }
 
-static void meter(earq_engine *e, double peak, bool clipped) {
+static void meter(earq_engine *e, double peak, bool clipped, bool limited) {
     uint64_t bits = peak_bits(peak);
     uint64_t old = atomic_load_explicit(&e->peak, memory_order_relaxed);
     if (bits > old &&
@@ -604,7 +634,9 @@ static void meter(earq_engine *e, double peak, bool clipped) {
         // zero; store our block's peak in the next window without retrying.
         atomic_store_explicit(&e->peak, bits, memory_order_relaxed);
     }
-    if (clipped) atomic_store_explicit(&e->clipped, true, memory_order_relaxed);
+    // Single producer: a relaxed read-modify-write is enough for these monotonic counts.
+    if (clipped) atomic_fetch_add_explicit(&e->music_clips, 1, memory_order_relaxed);
+    if (limited) atomic_fetch_add_explicit(&e->tone_limits, 1, memory_order_relaxed);
 }
 
 double earq_engine_read_peak(earq_engine *e) {
@@ -615,7 +647,13 @@ double earq_engine_read_peak(earq_engine *e) {
     return value;
 }
 
-bool earq_engine_clipped(const earq_engine *e) { return e && atomic_load_explicit(&e->clipped, memory_order_relaxed); }
+uint64_t earq_engine_music_clips(const earq_engine *e) {
+    return e ? atomic_load_explicit(&e->music_clips, memory_order_relaxed) : 0;
+}
+
+uint64_t earq_engine_tone_limits(const earq_engine *e) {
+    return e ? atomic_load_explicit(&e->tone_limits, memory_order_relaxed) : 0;
+}
 
 void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r, float *out_l, float *out_r,
                         uint32_t frames) {
@@ -623,13 +661,16 @@ void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r, fl
     receive_request(e);
     prepare_tone_handoff(e);
     const tone_program *t = &e->playing.program;
-    bool clipped = false;
+    bool clipped = false, limited = false;
     double peak = 0;
     for (uint32_t i = 0; i < frames; ++i) {
-        if (e->queued_tone.total && !e->tone_tail_left) start_queued_tone(e);
+        // A replacement follows a playing run once its fade-out tail is done;
+        // a first run waits below until the music has ramped out.
+        if (e->queued_tone.total && !e->tone_tail_left && e->playing.frame < t->total) start_queued_tone(e);
         bool tone_playing = e->playing.frame < t->total;
+        bool pending = !tone_playing && e->queued_tone.total;
         if (!tone_playing) {
-            prepare_transition(e);
+            if (!pending) prepare_transition(e);
         } else if (e->warm_left || e->fade_left) {
             // Keep the outgoing music path hot, but defer parallel music
             // work during the tone so at most two EQ paths run per sample.
@@ -658,10 +699,21 @@ void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r, fl
             e->active_path ^= 1;
             e->resuming = false;
         }
+        // Start once the music is out, or at once if it is already silent.
+        if (pending && (!e->music_level || (e->music_was_zero && y[0] == 0 && y[1] == 0))) {
+            start_queued_tone(e);
+            tone_playing = true;
+            pending = false;
+            if (e->warm_left || e->fade_left) {
+                e->warm_left = e->fade_left = 0;
+                e->dirty = true;
+            }
+        }
 
-        double ceiling = 1, tail_gain = 1;
+        double ceiling = 1, tail_gain = 1, env = 1;
         if (tone_playing) {
-            tone_tick(&e->playing, e->sr, y);
+            tone_tick(&e->playing, e->sr, y, &env);
+            e->music_level = 0;
             ceiling = TONE_CEILING;
             // Fade the limited waveform so heavy boosts cannot pin the tail
             // to the ceiling until its last sample.
@@ -669,27 +721,43 @@ void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r, fl
                 uint32_t left = --e->tone_tail_left;
                 tail_gain = left ? (double)left / (e->tone_tail_length - 1) : 0;
             }
-        } else if (t->hold_silence) {
-            y[0] = y[1] = 0;
+        } else {
+            if (!pending && t->hold_silence)
+                e->music_level = 0;
+            else if (!pending && e->music_level < e->music_ramp)
+                ++e->music_level; // ramp in after a run (or its hold) ends
+            double g = (double)e->music_level / e->music_ramp;
+            if (pending) --e->music_level; // ramp out before the first tone sample (level > 0 here)
+            y[0] *= g;
+            y[1] *= g;
         }
+        // The meter and clip count describe music only; ceiling hits on a tone are counted apart.
         for (unsigned ch = 0; ch < 2; ++ch) {
             if (!isfinite(y[ch])) {
-                clipped = true;
-                peak = INFINITY;
+                if (tone_playing) {
+                    limited = true;
+                } else {
+                    clipped = true;
+                    peak = INFINITY;
+                }
                 y[ch] = 0;
             } else {
                 double magnitude = fabs(y[ch]);
-                if (magnitude > peak) peak = magnitude;
+                if (!tone_playing && magnitude > peak) peak = magnitude;
                 if (magnitude > ceiling) {
-                    clipped = true;
+                    if (tone_playing)
+                        limited = true;
+                    else
+                        clipped = true;
                     y[ch] = copysign(ceiling, y[ch]);
                 }
             }
         }
-        if (out_l) out_l[i] = (float)(tail_gain * y[0]);
-        if (out_r) out_r[i] = (float)(tail_gain * y[1]);
+        e->music_was_zero = tone_playing || (y[0] == 0 && y[1] == 0);
+        if (out_l) out_l[i] = (float)(env * tail_gain * y[0]);
+        if (out_r) out_r[i] = (float)(env * tail_gain * y[1]);
     }
-    meter(e, peak, clipped);
+    meter(e, peak, clipped, limited);
     atomic_store_explicit(&e->clock, ((uint64_t)e->playing.program.serial << 32) | e->playing.frame,
                           memory_order_release);
 }

@@ -29,7 +29,10 @@ final class SimulatedBackend: AudioBackend {
     private let lock = NSLock()
     private var stalled = false  // guarded by lock
     private var feedInput = false  // guarded by lock
+    private var badBuffers = false  // guarded by lock: callbacks arrive with a mismatched output layout
     private var rate: Double = 48000  // guarded by lock
+    private var startFailures = 0  // injected AudioDeviceStart failures still to come
+    private var stopFails = false  // injected AudioDeviceStop failure
     private var framesDue: Double = 0
     private var lastTick: UInt64 = 0
     private var phase: Double = 0
@@ -37,18 +40,21 @@ final class SimulatedBackend: AudioBackend {
     private let chunk = 512
     private let inABL: UnsafeMutableAudioBufferListPointer
     private let outABL: UnsafeMutableAudioBufferListPointer
+    private let badOutABL: UnsafeMutableAudioBufferListPointer
 
     init(engine: OpaquePointer, maxFrames: UInt32) {
         io = makeIO(engine, maxFrames: maxFrames)
         inABL = AudioBufferList.allocate(maximumBuffers: 1)
         outABL = AudioBufferList.allocate(maximumBuffers: 1)
-        for abl in [inABL, outABL] {
+        badOutABL = AudioBufferList.allocate(maximumBuffers: 1)
+        for abl in [inABL, outABL, badOutABL] {
             let bytes = chunk * 2 * MemoryLayout<Float>.size
             abl[0] = AudioBuffer(
                 mNumberChannels: 2, mDataByteSize: UInt32(bytes),
                 mData: UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: 16))
             memset(abl[0].mData, 0, bytes)
         }
+        badOutABL[0].mNumberChannels = 1  // the validated layout is [2]
     }
 
     func start(queue: DispatchQueue) {}
@@ -69,11 +75,14 @@ final class SimulatedBackend: AudioBackend {
         snapshot.outputName = dev?.name
         if snapshot.aggregateReady && (dev == nil || aggregateUID != outputUID || snapshot.sampleRate != dev?.rate) {
             setIO(false)
-            snapshot.aggregateReady = false; snapshot.tapAttached = false; aggregateUID = nil
-            clearMaps()
+            if !snapshot.ioRunning {  // a failed stop leaves the aggregate (and layout) alone
+                snapshot.aggregateReady = false; snapshot.tapAttached = false; aggregateUID = nil
+                clearMaps()
+            }
         }
         if !snapshot.aggregateReady, let dev {
             snapshot.aggregateReady = true; aggregateUID = dev.uid
+            snapshot.aggregateInstance += 1
             snapshot.sampleRate = dev.rate
             lock.lock(); rate = dev.rate; lock.unlock()
             snapshot.formatGeneration += 1
@@ -91,6 +100,8 @@ final class SimulatedBackend: AudioBackend {
         }
         if attach != snapshot.tapAttached || (attach && snapshot.tapPIDs != m.map(\.pid)) {
             setIO(false)
+        }
+        if !snapshot.ioRunning && (attach != snapshot.tapAttached || (attach && snapshot.tapPIDs != m.map(\.pid))) {
             snapshot.tapAttached = attach
             snapshot.tapPIDs = attach && tapSource != .system ? m.map(\.pid) : []
         }
@@ -116,6 +127,7 @@ final class SimulatedBackend: AudioBackend {
     private func mapChannels() {
         let running = snapshot.ioRunning
         if running { setIO(false) }
+        guard !snapshot.ioRunning else { return }
         publishLayout(io, input: snapshot.tapAttached ? [2] : [], output: [2])
         if running { setIO(true) }
     }
@@ -124,9 +136,19 @@ final class SimulatedBackend: AudioBackend {
         lock.lock(); feedInput = snapshot.tapAttached && snapshot.sourceRunningOutput && !tccDenied; lock.unlock()
     }
 
+    /// Next revalidation finds the aggregate dead (like kAudioDevicePropertyDeviceIsAlive == 0).
+    private var aggregateDead = false
+    func killAggregate() { aggregateDead = true }
+
     func revalidateFormat() {
         setIO(false)
+        guard !snapshot.ioRunning else { return }  // cannot quiesce: keep layout and maps
         clearMaps()
+        if aggregateDead {
+            aggregateDead = false
+            snapshot.aggregateReady = false; snapshot.tapAttached = false; aggregateUID = nil
+            return
+        }
         guard snapshot.aggregateReady, let d = devices.first(where: { $0.uid == aggregateUID && $0.present }) else {
             snapshot.aggregateReady = false; snapshot.tapAttached = false; return
         }
@@ -138,6 +160,12 @@ final class SimulatedBackend: AudioBackend {
 
     func setIO(_ on: Bool) {
         if on && !snapshot.ioRunning && snapshot.aggregateReady {
+            if startFailures > 0 {
+                startFailures -= 1
+                snapshot.ioStartError = "AudioDeviceStart failed: simulated"
+                return
+            }
+            snapshot.ioStartError = nil
             lock.lock(); stalled = false; lock.unlock()
             snapshot.ioRunning = true
             lastTick = DispatchTime.now().uptimeNanoseconds; framesDue = 0
@@ -148,6 +176,11 @@ final class SimulatedBackend: AudioBackend {
             earq_io_set_gate(io, true)
         } else if !on && snapshot.ioRunning {
             earq_io_set_gate(io, false)
+            if stopFails {  // the simulated IOProc keeps being called, with the gate closed
+                snapshot.ioStopError = "AudioDeviceStop failed: simulated; output kept silent until it stops"
+                return
+            }
+            snapshot.ioStopError = nil
             timer?.cancel(); timer = nil
             renderQueue.sync {}  // quiesce: no render in flight after this returns
             snapshot.ioRunning = false
@@ -155,7 +188,7 @@ final class SimulatedBackend: AudioBackend {
     }
 
     private func renderTick() {
-        lock.lock(); let st = stalled, feed = feedInput, sr = rate; lock.unlock()
+        lock.lock(); let st = stalled, feed = feedInput, sr = rate, bad = badBuffers; lock.unlock()
         let now = DispatchTime.now().uptimeNanoseconds
         framesDue += Double(now - lastTick) * sr / 1e9; lastTick = now
         if st { framesDue = 0; return }  // IOProc hang: no heartbeat
@@ -168,7 +201,8 @@ final class SimulatedBackend: AudioBackend {
                 inp[2 * f] = v; inp[2 * f + 1] = v
             }
             if phase > 2 * .pi * 1000 { phase = fmod(phase, 2 * .pi) }
-            earq_io_render(io, UnsafePointer(inABL.unsafePointer), outABL.unsafeMutablePointer)
+            earq_io_render(
+                io, UnsafePointer(inABL.unsafePointer), (bad ? badOutABL : outABL).unsafeMutablePointer)
             framesDue -= Double(chunk)
         }
     }
@@ -181,6 +215,11 @@ final class SimulatedBackend: AudioBackend {
     // MARK: injected events (control queue)
 
     func simulateStall() { lock.lock(); stalled = true; lock.unlock() }
+    func setIOFailures(start: Int?, stop: Bool?) {
+        if let start { startFailures = start }
+        if let stop { stopFails = stop }
+    }
+    func setBadBuffers(_ on: Bool) { lock.lock(); badBuffers = on; lock.unlock() }
     func setDevice(uid: String, present: Bool, rate: Double?, name: String?) {
         if let i = devices.firstIndex(where: { $0.uid == uid }) {
             devices[i].present = present

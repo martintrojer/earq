@@ -99,3 +99,20 @@ struct WatcherTests {
         #expect(eventually { (try? d.status())?["slots"]["a"]["rev"].string == rev })
     }
 }
+
+extension WatcherTests {
+    @Test func rapidProfilesDirChangesEndWatchingTheLastDir() throws {
+        let d = try Daemon()
+        let alt = d.dir.appendingPathComponent("alt-profiles")
+        let altStore = ProfileStore(dir: alt)
+        _ = try altStore.apply(name: "x", json: Data(#"{"bands":[]}"#.utf8))
+        for i in 0..<40 {
+            try d.call("config", ["key": .string("profiles.dir"), "value": i % 2 == 0 ? .string(alt.path) : .null])
+        }
+        try d.call("config", ["key": .string("profiles.dir"), "value": .string(alt.path)])
+        try d.call("slots", ["a": .string("x")])
+        let rev = try altStore.apply(name: "x", json: Data(#"{"preamp_db":-2,"bands":[]}"#.utf8)).profile.rev
+        #expect(eventually { (try? d.status())?["slots"]["a"]["rev"].string == rev })
+        #expect(try d.call("ping")["pong"].bool == true)
+    }
+}

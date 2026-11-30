@@ -42,22 +42,25 @@ enum Bin {
     }
 }
 
-/// Polls `cond` until true or timeout.
+/// Polls `cond` until true or timeout (monotonic clock).
 func eventually(_ timeout: TimeInterval = 5, _ cond: () throws -> Bool) rethrows -> Bool {
-    let end = Date().addingTimeInterval(timeout)
+    let end = ProcessInfo.processInfo.systemUptime + timeout
     repeat {
         if try cond() { return true }
         usleep(25_000)
-    } while Date() < end
+    } while ProcessInfo.processInfo.systemUptime < end
     return try cond()
 }
 
 final class Daemon {
+    static let fastWatchdog = ["EARQD_WATCHDOG_MS": "500"]
+
     let dir: URL
     let paths: EarqPaths
     let client: IPCClient
-    let proc = Process()
+    private(set) var proc = Process()
     let logURL: URL
+    private var env: [String: String] = [:]
 
     init(env extra: [String: String] = [:], config: String? = nil) throws {
         var tmpl = Array("/tmp/eqd-XXXXXX".utf8CString)
@@ -68,19 +71,35 @@ final class Daemon {
         logURL = dir.appendingPathComponent("earqd.log")
         if let config { try config.write(to: paths.configURL, atomically: true, encoding: .utf8) }
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
-        proc.executableURL = try Bin.earqd()
-        proc.arguments = ["--headless", "--simulate"]
         var env = ProcessInfo.processInfo.environment
         env["EARQ_SUPPORT_DIR"] = dir.path
-        env["EARQD_WATCHDOG_MS"] = "500"
+        // Dozens of daemons run in parallel: a short watchdog would trip on scheduler pauses.
+        // Tests of the watchdog itself pass Daemon.fastWatchdog.
+        env["EARQD_WATCHDOG_MS"] = "2000"
         env["EARQD_TCC_ZERO_MS"] = "600"
         for (k, v) in extra { env[k] = v }
+        self.env = env
+        try launch()
+    }
+
+    private func launch() throws {
+        proc.executableURL = try Bin.earqd()
+        proc.arguments = ["--headless", "--simulate"]
         proc.environment = env
-        proc.standardError = try FileHandle(forWritingTo: logURL)
+        let h = try FileHandle(forWritingTo: logURL)
+        h.seekToEndOfFile()
+        proc.standardError = h
         proc.standardOutput = FileHandle.nullDevice
         try proc.run()
         let up = eventually(10) { (try? client.call("ping", timeout: 1)) != nil }
         guard up else { throw EarqError("daemon_start", "earqd did not come up: \(log)") }
+    }
+
+    /// Stops this earqd and starts a fresh one on the same support directory.
+    func restart() throws {
+        proc.terminate(); proc.waitUntilExit()
+        proc = Process()
+        try launch()
     }
 
     deinit {
@@ -125,4 +144,18 @@ final class Daemon {
     }
 
     func arm() throws { try call("debug.arm", ["armed": .bool(true)]) }
+
+    /// Runs the `earq` CLI in-process against this daemon. Stdout must be one JSON value and the
+    /// exit code must be `exit` (0 ok, 1 error, 2 usage); either failing is recorded as an issue.
+    @discardableResult
+    func cli(_ args: [String], exit: Int32 = 0, sourceLocation: SourceLocation = #_sourceLocation) -> JSONValue {
+        let r = runCLI(args, env: CLIEnv(paths: paths, appSearchPaths: []))
+        #expect(r.exit == exit, "earq \(args.joined(separator: " ")): \(r.stdout)", sourceLocation: sourceLocation)
+        guard let v = try? JSONDecoder().decode(JSONValue.self, from: Data(r.stdout.utf8)) else {
+            Issue.record(
+                "earq \(args.joined(separator: " ")) printed non-JSON: \(r.stdout)", sourceLocation: sourceLocation)
+            return .null
+        }
+        return v
+    }
 }

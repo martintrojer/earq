@@ -18,7 +18,7 @@ struct earq_io {
     uint32_t in_buffers, out_buffers;
     uint32_t in_layout[EARQ_IO_MAX_BUFFERS], out_layout[EARQ_IO_MAX_BUFFERS];
     _Atomic int gate;
-    _Atomic uint64_t heartbeat, zero_input, live_input, invalid_buffers;
+    _Atomic uint64_t heartbeat, zero_input, live_input, invalid_buffers, rendered;
 };
 
 earq_io *earq_io_create(earq_engine *engine, uint32_t max_frames) {
@@ -39,6 +39,7 @@ earq_io *earq_io_create(earq_engine *engine, uint32_t max_frames) {
     atomic_init(&io->zero_input, 0);
     atomic_init(&io->live_input, 0);
     atomic_init(&io->invalid_buffers, 0);
+    atomic_init(&io->rendered, 0);
     return io;
 }
 
@@ -99,6 +100,7 @@ void earq_io_read_stats(const earq_io *io, earq_io_stats *out) {
     out->zero_input_cycles = atomic_load_explicit(&m->zero_input, memory_order_acquire);
     out->live_input_cycles = atomic_load_explicit(&m->live_input, memory_order_acquire);
     out->invalid_buffer_cycles = atomic_load_explicit(&m->invalid_buffers, memory_order_acquire);
+    out->rendered_cycles = atomic_load_explicit(&m->rendered, memory_order_acquire);
 }
 
 /* The callback's list must match the validated layout exactly: buffer count, channels per
@@ -175,6 +177,7 @@ void earq_io_render(earq_io *io, const AudioBufferList *in, AudioBufferList *out
         done += n;
     }
     if (il) atomic_fetch_add_explicit(live ? &io->live_input : &io->zero_input, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&io->rendered, 1, memory_order_release);
 }
 
 OSStatus earq_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in,
@@ -184,7 +187,12 @@ OSStatus earq_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioB
     (void)now;
     (void)in_time;
     (void)out_time;
-    if (client) earq_io_render((earq_io *)client, in, out);
+    if (client) {
+        earq_io_render((earq_io *)client, in, out);
+    } else if (out) { /* no boundary to render through: silence, never stale buffer contents */
+        for (uint32_t b = 0; b < out->mNumberBuffers; ++b)
+            if (out->mBuffers[b].mData) memset(out->mBuffers[b].mData, 0, out->mBuffers[b].mDataByteSize);
+    }
     return 0;
 }
 #endif

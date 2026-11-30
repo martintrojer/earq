@@ -71,6 +71,9 @@ earq_status earq_engine_publish(earq_engine *engine, uint32_t slot, earq_chain *
  * then fades linearly. Zero switches immediately. Live edits use the last
  * configured fade time. Pending music transitions wait while a tone plays. */
 earq_status earq_engine_set_state(earq_engine *engine, uint32_t state, double crossfade_ms);
+/* Same selection, but transition_ms applies to this switch only: the live-edit
+ * fade configured by set_state is kept (e.g. an immediate switch at startup). */
+earq_status earq_engine_set_state_once(earq_engine *engine, uint32_t state, double transition_ms);
 /* Free retired chains not referenced by a pending or in-flight publication.
  * Can reclaim superseded chains even with IO stopped. Returns number freed. */
 uint32_t earq_engine_reclaim(earq_engine *engine);
@@ -80,8 +83,11 @@ uint32_t earq_engine_reclaim(earq_engine *engine);
 void earq_engine_render(earq_engine *engine, const float *in_l, const float *in_r, float *out_l, float *out_r,
                         uint32_t frames);
 
-/* Tone/sweep/audition control is sample-counted. Music is inaudible during
- * the run, and resumes after the final sample unless hold_silence is set.
+/* Tone/sweep/audition control is sample-counted. Music ramps out over 10 ms
+ * before the first tone sample (at once if it is already silent), is inaudible
+ * during the run, and ramps back in after the final sample unless hold_silence
+ * is set (then after the stop that releases it). Stop cuts the tone at once.
+ * Burst and pulse envelopes apply after the ceiling, so boosts keep soft edges.
  * A replacement fades the outgoing burst to zero (up to 50 ms), then starts
  * the latest requested run. Its mark clock starts with its first sample.
  * Fractional-octave requests are rejected if either upper edge reaches
@@ -167,10 +173,13 @@ typedef struct {
 
 earq_status earq_tone_start_audition(earq_engine *engine, const earq_audition_params *p, uint64_t run_id);
 
-/* Post-EQ, pre-ceiling peak (linear, reset-on-read). Clip is sticky until a
- * rate change and includes hits on the compiled tone ceiling. */
+/* Post-EQ, pre-guard music peak (linear, reset-on-read); tone samples are not metered. */
 double earq_engine_read_peak(earq_engine *engine);
-bool earq_engine_clipped(const earq_engine *engine);
+/* Monotonic counts of render calls, reset by a rate change: music_clips counts
+ * calls where music exceeded full scale or was non-finite; tone_limits counts
+ * calls where the compiled tone ceiling limited a tone. */
+uint64_t earq_engine_music_clips(const earq_engine *engine);
+uint64_t earq_engine_tone_limits(const earq_engine *engine);
 
 /* Curve evaluations include preamp. BOTH means the larger of L and R. */
 double earq_curve_db(const earq_chain_desc *desc, earq_channel channel, double freq_hz, double sample_rate);

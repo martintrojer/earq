@@ -219,7 +219,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .stop: self.daemon.perform("tone.stop")
             }
         }
-        daemon.onChange = { [weak self] in
+        daemon.setOnChange { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.refresh() } }
         }
         LoginItem.sync(enabled: daemon.menuModel().config.launchAtLogin)
@@ -430,7 +430,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ghost(aeq, "Form factor: \(c.autoeq.formFactor ?? "any")", "autoeq.form_factor")
         ghost(aeq, "Cache: \(c.autoeq.cacheDir ?? "default (in the earq support folder)")", "autoeq.cache_dir")
         let sw = submenu(menu, "Sweep")
-        ghost(sw, "Signal: \(c.sweep.signal)", "sweep.signal")
+        ghost(sw, "Signal: \(c.sweep.signal.rawValue)", "sweep.signal")
         ghost(sw, "Speed: \(fmt(c.sweep.octavesPerSecond)) oct/s", "sweep.octaves_per_second")
         ghost(sw, "Reaction: \(fmt(c.sweep.reactionMs)) ms", "sweep.reaction_ms")
         ghost(sw, "Audition width: \(fmt(c.sweep.auditionWidthOctaves)) oct", "sweep.audition_width_octaves")
