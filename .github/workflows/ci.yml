@@ -6,6 +6,18 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang-format
+        run: brew install clang-format
+      - name: Format check (swift format + clang-format)
+        run: |
+          swift format --version
+          clang-format --version
+          ./scripts/lint.sh
+
   test-and-bundle:
     runs-on: macos-15
     steps:

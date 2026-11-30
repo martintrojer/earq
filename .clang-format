@@ -1,0 +1,16 @@
+# earq C style (Sources/earq_dsp). Check: clang-format --dry-run -Werror
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 120
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Always
+AllowShortCaseLabelsOnASingleLine: true
+AlignConsecutiveMacros: Consecutive
+AlignTrailingComments: true
+SortIncludes: Never
+PointerAlignment: Right
+BreakBeforeBraces: Attach
+SpaceBeforeParens: ControlStatements
+IndentCaseLabels: false

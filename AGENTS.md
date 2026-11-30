@@ -19,12 +19,14 @@
 swift build --disable-sandbox
 swift test --disable-sandbox
 swift test --disable-sandbox --filter EarqDSPTests   # or EarqCoreTests / EarqdTests
+./scripts/lint.sh                                    # format check (swift format + clang-format); --fix rewrites
 ./scripts/bundle-earqd.sh                            # builds build/earqd.app + build/earq
 codesign --verify --verbose build/earqd.app
 ```
 
 ## Rules & gotchas
 
+- **Format before committing:** run `./scripts/lint.sh --fix`, then `./scripts/lint.sh`. Style lives in `.swift-format` (4-space indent, 120 columns, semicolons allowed) and `.clang-format`. CI fails on any difference.
 - **Use `swift-testing` (`import Testing`, `@Test`, `#expect`).** `XCTest` is unavailable on Command Line Tools.
 - **Pass `--disable-sandbox`** to `swift build` / `swift test` when running inside sandboxed agent harnesses.
 - **Hard real-time boundary:** Never call Swift, allocate, or take locks inside `earq_io_render` or `Sources/earq_dsp/` render paths. Publish chains via C11 atomics + epoch reclamation.
