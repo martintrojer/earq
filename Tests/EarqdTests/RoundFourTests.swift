@@ -180,3 +180,58 @@ struct IPCAdmissionTests {
         #expect(try w.result()["status"].string == "stopped")
     }
 }
+
+@Suite("waited responses")
+struct WaitedResponseTests {
+    /// The emitted `train next` commands, run against the simulator: the waited response keeps the
+    /// planned duration, and finished rounds are gradable.
+    @Test func recommendedCommandsKeepTheirPlannedDuration() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.profile("ar5000/main", gain: 0)
+        try d.arm()
+        try d.call("debug.render", ["manual": .bool(true)])
+        let rate = try #require(try d.status()["io"]["sample_rate"].number)
+        func emitted() throws -> [String] {
+            let cmd = try #require(d.cli(["train", "next", "ar5000/main"])["command"].string)
+            #expect(cmd.hasSuffix(" --wait"))
+            return Array(cmd.split(separator: " ").map(String.init).dropFirst())
+        }
+        // quiz: render the whole round
+        let quiz = BackgroundCLI(d, try emitted())
+        #expect(running(d))
+        let planned = try #require(try d.call("tone.status")["run"]["duration_s"].number)
+        try d.call("debug.render", ["frames": .number((planned * rate).rounded(.up) + 512)])
+        let q = try quiz.result()
+        #expect(q.exit == 0 && q.json["status"].string == "completed")
+        #expect(q.json["duration_s"].number == planned)
+        let qid = try #require(q.json["run_id"].string)
+        #expect(d.cli(["train", "result", qid])["result"].string == "awaiting_answer")
+        #expect(d.cli(["train", "answer", qid, "peak"])["mode"].string == "quiz")
+        #expect(d.cli(["listener"])["quiz"]["answered"].number == 1)
+        // hunt: a stopped round is graded
+        try ListenerStore(url: d.paths.listenerURL).update { $0.trials = quizDone() }
+        let hunt = BackgroundCLI(d, try emitted())
+        #expect(running(d))
+        let huntPlanned = try #require(try d.call("tone.status")["run"]["duration_s"].number)
+        try d.call("debug.render", ["frames": .number(rate)])
+        try d.call("tone.stop")
+        let h = try hunt.result()
+        #expect(h.exit == 0 && h.json["status"].string == "stopped")
+        #expect(h.json["duration_s"].number == huntPlanned)
+        let hid = try #require(h.json["run_id"].string)
+        #expect(d.cli(["train", "result", hid])["mode"].string == "hunt")
+    }
+}
+
+/// Quiz rounds that complete the quiz phase (both kinds named at 8 dB and below).
+private func quizDone() -> [Trial] {
+    [8.0, 8.0, 5.0].enumerated().flatMap { i, g in
+        [FaultKind.peak, .dip].map { k in
+            Trial(
+                runId: "q\(i)\(k)", date: "", headphone: nil, profile: nil, signal: .pinkOct, pulse: false, ops: 0,
+                fault: .band(fcHz: 1260, gainDb: k == .dip ? -g : g, q: 2), fromHz: 1260, toHz: 1260,
+                detected: false, stopHz: nil, reactionMs: nil, answer: k, mode: .quiz)
+        }
+    }
+}

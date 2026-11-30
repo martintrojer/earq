@@ -1529,7 +1529,8 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
     }
 
-    /// `--wait`: block this connection (never the control queue) until the run ends.
+    /// `--wait`: block this connection (never the control queue) until the run ends, then return
+    /// the start payload (planned duration and all) with the outcome and stops.
     /// Never reports success while the run is still active. A client that disconnects ends the
     /// wait, not the run.
     private func waitFor(
@@ -1543,10 +1544,10 @@ final class EarqdDaemon: AudioBackendDelegate {
             }
             if let r = queue.sync(execute: { () -> JSONValue? in
                 guard let o = outcomes[runId] else { return nil }
-                return .object([
-                    "run_id": .string(runId), "status": .string(o.text),
-                    "stops": .array(marks.filter { $0.runId == runId }.map { jsonValue($0) }),
-                ])
+                var out = start
+                out["status"] = .string(o.text)
+                out["stops"] = .array(marks.filter { $0.runId == runId }.map { jsonValue($0) })
+                return .object(out)
             }) {
                 return r
             }
