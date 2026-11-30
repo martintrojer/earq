@@ -416,6 +416,9 @@ static earq_status publish_tone(earq_engine *e, tone_program *t) {
     return EARQ_OK;
 }
 
+static bool overlay(eq_program *out, const earq_chain *base, double flat,
+                    const earq_band *candidate, double sr);
+
 earq_status earq_tone_start_sweep(earq_engine *e, const earq_sweep_params *p, uint64_t id) {
     if (!e || !p || !valid_base(p->base) || p->signal < EARQ_SIG_SINE || p->signal > EARQ_SIG_PINK_SIXTH ||
         p->channel < EARQ_CH_BOTH || p->channel > EARQ_CH_RIGHT ||
@@ -439,6 +442,7 @@ earq_status earq_tone_start_sweep(earq_engine *e, const earq_sweep_params *p, ui
     double flat;
     const earq_chain *base = tone_base(e, p->base, &flat);
     t.variants[0] = base ? base->program : (eq_program){.gain = flat};
+    if (p->has_inject && !overlay(&t.variants[0], base, flat, &p->inject, e->sr)) return EARQ_ERR_INVALID;
     return publish_tone(e, &t);
 }
 

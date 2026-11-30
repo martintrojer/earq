@@ -655,3 +655,104 @@ final class Locked<T>: @unchecked Sendable {
     #expect(out.exit == 0 && (out.obj["hints"] as? [[String: Any]])?.count == 2)
     #expect(cli(["profile", "hints", "ar5000/main", "--from", "9k", "--to", "2k"], sup).exit == 2)
 }
+
+// MARK: listener profile & training
+
+private func trial(_ kind: String, gain: Double, hit: Bool, signal: String = "pink-third", pulse: Bool = false,
+                   ops: Double = 0.12, reaction: Double = 700, answer: String? = nil, id: Int = 0) -> Trial {
+    let fc = 1500.0
+    let stop = hit ? fc * pow(2, ops * reaction / 1000) : nil
+    return Trial(runId: "run-\(id)", date: "2026-11-30T00:00:00Z", headphone: "h", profile: "h/main", signal: signal,
+                 pulse: pulse, ops: ops, kind: kind, gainDb: gain, q: 4, fcHz: kind == "none" ? nil : fc,
+                 fromHz: 1000, toHz: 2400, detected: hit, stopHz: kind == "none" ? (hit ? 1800 : nil) : stop,
+                 reactionMs: kind == "none" || !hit ? nil : reaction, answer: answer)
+}
+
+@Test func trialGradingUsesTheFaultPositionAndReactionWindow() {
+    // stop 0.6 s after passing 1500 Hz at 0.12 oct/s
+    let g = Trial.grade(kind: "peak", fcHz: 1500, fromHz: 1000, ops: 0.12, stopHz: 1500 * pow(2, 0.072))
+    #expect(g.detected && abs(g.reactionMs! - 600) < 1e-6)
+    #expect(Trial.grade(kind: "peak", fcHz: 1500, fromHz: 1000, ops: 0.12, stopHz: 1400).reactionMs == nil) // before the fault
+    #expect(Trial.grade(kind: "peak", fcHz: 1500, fromHz: 1000, ops: 0.12, stopHz: 1500 * pow(2, 0.12 * 5)).reactionMs == nil) // too late
+    #expect(Trial.grade(kind: "peak", fcHz: 1500, fromHz: 1000, ops: 0.12, stopHz: nil).detected == false)
+    #expect(Trial.grade(kind: "none", fcHz: nil, fromHz: 1000, ops: 0.12, stopHz: 1700) == (true, nil))
+}
+
+@Test func listenerSummaryLearnsReactionThresholdsAndBestStimulus() {
+    var p = ListenerProfile()
+    var i = 0
+    func add(_ t: Trial) { var t = t; t.runId = "run-\(i)"; i += 1; p.trials.append(t) }
+    for g in [9.0, 9.0, 6.0, 6.0, 3.0, 3.0, 3.0] { add(trial("peak", gain: g, hit: g >= 6, reaction: g == 9 ? 600 : 800, answer: "peak")) }
+    for g in [-9.0, -9.0, -6.0, -6.0] { add(trial("dip", gain: g, hit: g <= -9, signal: "warble", reaction: 900, answer: g <= -9 ? "dip" : nil)) }
+    add(trial("none", gain: 0, hit: false)); add(trial("none", gain: 0, hit: true))
+    let s = ListenerStats.summarize(p)
+    #expect(s.reactionMs == 800)                                       // median of 600,600,800,800,900,900
+    #expect(s.thresholdDb["peak"] == 6 && s.thresholdDb["dip"] == 9)
+    #expect(s.falseAlarmRate == 0.5 && s.catchTrials == 2)
+    #expect(s.identification == 1)
+    #expect(s.best?.key == "warble@0.12" || s.best?.key == "pink-third@0.12")
+    let pinkThird = s.stimuli.first { $0.key == "pink-third@0.12" }!
+    #expect(pinkThird.trials == 7 && pinkThird.hits == 4)
+    // after correcting with the listener's own 800 ms, the 800 ms hits localize exactly
+    let j = ListenerStats.json(s)
+    if case .object(let o) = j, case .object(let r)? = o["recommendations"] {
+        #expect(r["reaction_ms"] == .number(800) && r["hunt_peaks_from_db"] == .number(6))
+    } else { Issue.record("bad json") }
+}
+
+@Test func staircaseStartsBigStepsDownAfterTwoHitsUpAfterAMiss() {
+    let stim: [(signal: String, pulse: Bool)] = [("pink-third", false), ("warble", false)]
+    var p = ListenerProfile()
+    #expect(ListenerStats.next(p, stimuli: stim, ops: 0.12) == ("peak", 9, 4, "pink-third", false))
+    p.trials = [trial("peak", gain: 9, hit: true, id: 1), trial("peak", gain: 9, hit: true, id: 2)]
+    #expect(ListenerStats.next(p, stimuli: stim, ops: 0.12).gainDb == 6)
+    p.trials.append(trial("peak", gain: 6, hit: false, id: 3))
+    let n = ListenerStats.next(p, stimuli: stim, ops: 0.12)
+    // peaks have a threshold (9 dB heard 2/2), so odd trials interleave dips; pink-third has 3 trials: rotate stimulus
+    #expect(n.kind == "dip" && n.gainDb == -9 && n.signal == "warble")
+    var q = p; q.trials.removeLast(); q.trials.append(trial("peak", gain: 9, hit: true, id: 5))
+    q.trials.insert(trial("dip", gain: -9, hit: true, id: 6), at: 0)
+    #expect(ListenerStats.next(q, stimuli: stim, ops: 0.12).kind == "none")   // 4 trials so far -> 5th is a catch
+
+}
+
+@Test func trainingWindowsAvoidMeasuredFaultsAndEarGain() throws {
+    var p = Profile(name: "h/main")
+    #expect(AutoEq.trainingWindows(p).count == 2)                      // flat: one low, one high window
+    p.hints = [Band(id: "b5", type: .peak, fcHz: 1300, gainDb: -6, q: 3)]
+    let ws = AutoEq.trainingWindows(p)
+    #expect(!ws.isEmpty)
+    for w in ws {
+        #expect(!(w.fromHz < 1300 && w.toHz > 1300))                   // never over the measured fault
+        #expect(w.toHz <= 2500 || w.fromHz >= 3500)                    // never in the ear-gain region
+        #expect(w.maxDeviationDb <= 1.5)
+    }
+}
+
+@Test func realFixturesHaveTrainingWindowsClearOfTheirNarrowFaults() throws {
+    for name in ["aune-ar5000-kr0mka", "arya-organic-kr0mka"] {
+        let r = AutoEq.makeProfile(name: "h/main", parsed: try AutoEq.parse(try fixture(name)), source: "t", upTo: 1000)
+        let ws = AutoEq.trainingWindows(r.profile)
+        #expect(!ws.isEmpty, "\(name) should have a training window")
+        let faults = (r.profile.hints ?? []).filter { $0.type == .peak && $0.q >= 1 && abs($0.gainDb) >= 2 }
+        for w in ws {
+            // where an injected fault can land (2 s lead, 3 s tail at 0.12 oct/s)
+            let lo = w.fromHz * pow(2, 0.24), hi = w.toHz / pow(2, 0.36)
+            for b in faults { #expect(!(lo < b.fcHz && hi > b.fcHz), "\(name): window \(w.fromHz)-\(w.toHz) over \(b.fcHz) Hz \(b.gainDb) dB Q \(b.q)") }
+        }
+    }
+}
+
+@Test func listenerStoreRoundTripsAndCLIShowsAndResets() throws {
+    let dir = tmpDir()
+    let store = ListenerStore(url: EarqPaths(supportDir: dir).listenerURL)
+    try store.update { $0.trials.append(trial("peak", gain: 9, hit: true, id: 7)) }
+    #expect(try store.load().trials.count == 1)
+    let show = cli(["listener"], dir)
+    #expect(show.exit == 0 && show.obj["trials"] as? Double == 1)
+    #expect(cli(["listener", "reset"], dir).exit == 2)                 // needs --yes
+    #expect(cli(["listener", "reset", "--yes"], dir).exit == 0)
+    #expect(try store.load().trials.isEmpty)
+    let r = cli(["train", "result", "run-7"], dir)
+    #expect(r.exit == 1 && r.obj["error"] as? String == "trial_not_found")
+}

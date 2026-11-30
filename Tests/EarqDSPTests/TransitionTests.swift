@@ -143,7 +143,7 @@ func rateChangeFadesInImmediatelyEvenWithSlowBassFilter(_ interruptWithTone: Boo
         _ = dsp.render(1, left: [0.1]) // start the resume fade before interrupting it
         var tone = earq_sweep_params(signal: EARQ_SIG_SINE, channel: EARQ_CH_BOTH,
                                      from_hz: 1000, to_hz: 1000, octaves_per_second: 1,
-                                     level_dbfs: -45, hold_silence: false, base: EARQ_TONE_BASE_OFF, pulsed: false, loops: 1)
+                                     level_dbfs: -45, hold_silence: false, base: EARQ_TONE_BASE_OFF, pulsed: false, loops: 1, has_inject: false, inject: earq_band())
         try #require(earq_tone_start_sweep(dsp.e, &tone, 1) == EARQ_OK)
         _ = dsp.render(1)
         try #require(earq_tone_stop(dsp.e) == EARQ_OK)
@@ -164,7 +164,7 @@ func rateChangeFadesInImmediatelyEvenWithSlowBassFilter(_ interruptWithTone: Boo
     try #require(earq_engine_set_state(dsp.e, 0, 0) == EARQ_OK)
     var s = earq_sweep_params(signal: EARQ_SIG_SINE, channel: EARQ_CH_BOTH, from_hz: 1000,
                               to_hz: 1000, octaves_per_second: 1, level_dbfs: -45,
-                              hold_silence: true, base: EARQ_TONE_BASE_OFF, pulsed: false, loops: 1)
+                              hold_silence: true, base: EARQ_TONE_BASE_OFF, pulsed: false, loops: 1, has_inject: false, inject: earq_band())
     try #require(earq_tone_start_sweep(dsp.e, &s, 1) == EARQ_OK)
     _ = dsp.render(256)
     #expect(earq_engine_set_sample_rate(dsp.e, 96_000) == EARQ_OK)

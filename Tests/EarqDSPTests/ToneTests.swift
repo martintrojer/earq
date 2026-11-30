@@ -7,7 +7,7 @@ private func sweep(_ signal: earq_signal = EARQ_SIG_SINE, from: Double = 1000,
                    base: earq_tone_base = EARQ_TONE_BASE_OFF) -> earq_sweep_params {
     earq_sweep_params(signal: signal, channel: EARQ_CH_BOTH, from_hz: from,
                       to_hz: to, octaves_per_second: 1, level_dbfs: level,
-                      hold_silence: false, base: base, pulsed: false, loops: 1)
+                      hold_silence: false, base: base, pulsed: false, loops: 1, has_inject: false, inject: earq_band())
 }
 
 private func audition(_ candidate: earq_band? = nil, vs: earq_band? = nil,
@@ -343,4 +343,24 @@ func pinkRMSAndSpectrumAtDifferentSampleRates(_ rate: Double) throws {
     #expect(!earq_tone_active(dsp.e))
     p.loops = 9
     #expect(earq_tone_start_sweep(dsp.e, &p, 8) == EARQ_ERR_INVALID)
+}
+
+@Test func injectedTrainingFaultShapesOnlyTheSweep() throws {
+    let rate = 48_000.0
+    func render(_ inject: earq_band?) throws -> [Float] {
+        let dsp = try DSP(rate)
+        defer { earq_engine_destroy(dsp.e) }
+        try dsp.publish(chain([]))                       // music path: flat
+        var p = sweep(EARQ_SIG_SINE, from: 1000, to: 1000)
+        if let inject { p.has_inject = true; p.inject = inject }
+        try #require(earq_tone_start_sweep(dsp.e, &p, 1) == EARQ_OK)
+        let count = Int(rate), skip = count / 12
+        return Array(dsp.render(count + skip).0[skip...])
+    }
+    let plain = try render(nil)
+    let boosted = try render(band(EARQ_BAND_PEAK, 1000, 9, 4))
+    let elsewhere = try render(band(EARQ_BAND_PEAK, 4000, 9, 4))
+    #expect(abs(20 * log10(rms(boosted[...]) / rms(plain[...])) - 9) < 0.3)   // fault audible at its fc
+    #expect(abs(20 * log10(rms(elsewhere[...]) / rms(plain[...]))) < 0.3)     // inaudible 2 octaves away
+    #expect(boosted.allSatisfy { abs($0) <= 0.1 })                            // still under the tone ceiling
 }

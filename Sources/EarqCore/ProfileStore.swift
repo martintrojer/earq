@@ -26,6 +26,7 @@ public struct EarqPaths: Sendable {
     }
     public var configURL: URL { supportDir.appendingPathComponent("config.json") }
     public var socketURL: URL { supportDir.appendingPathComponent("earqd.sock") }
+    public var listenerURL: URL { supportDir.appendingPathComponent("listener.json") }
 
     public static func expand(_ p: String) -> String { (p as NSString).expandingTildeInPath }
 

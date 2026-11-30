@@ -59,6 +59,12 @@ The agent drives the CLI while you listen and answer short questions:
 
 ---
 
+### EQ school (optional)
+
+Before the first real scan, the agent can offer a few minutes of training. It hides artificial peaks and dips of known size in short sweeps through a smooth region of your headphone's measurement; you press **Esc** when you hear one, and the agent tells you afterwards what was there. Some sweeps have nothing hidden, to check for guessing.
+
+Everything is stored in your **listener profile** (`~/Library/Application Support/earq/listener.json`): your reaction time, the smallest peaks and dips you reliably hear, and which test sound and speed work best for you. It carries over to every headphone and future session, and the agent uses it to tune the real scans (for example your own reaction delay instead of a guess, and your easiest signal). Ask the agent "what have you learned about my hearing?" to see it, or "reset my listener profile" to start over.
+
 ## 4. Hearing safety during sweeps & auditions
 
 - **Music's volume slider does not attenuate tones.** Tones are generated inside `earqd` and sent directly to your DAC.

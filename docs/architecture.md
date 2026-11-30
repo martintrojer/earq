@@ -26,6 +26,7 @@
 2. **Private Core Audio objects:** Both the aggregate device (`kAudioAggregateDeviceIsPrivateKey = 1`) and process tap (`CATapDescription.privateTap = true`) are private, so a crash tears them down automatically with zero stale system devices.
 3. **Idle-sleep gating:** IOProc runs only while the tapped process reports `kAudioProcessPropertyIsRunningOutput == 1` or a tone/sweep is active, allowing the Mac to idle-sleep normally.
 4. **Hearing safety:** Tone playback requires explicit local arming bound to the current output route generation (reset on route change, sleep, or restart), starts at `-45 dBFS`, auto-stops by sample count inside `earq_dsp`, and passes through a compiled `-20 dBFS` post-DSP peak ceiling that neither the CLI nor `config.json` can raise.
-5. **Off vs Detach:** `Off` keeps the configured output route and applies the previously active slot's effective preamp for clickless linear-crossfade A/B/Off comparison. `Detach` releases the tap completely.
+5. **Listener profile:** `listener.json` (per user, shared across headphones) holds raw training trials; `earqd` appends graded trials, the CLI records answers. Both write under an flock with atomic rename. All statistics are derived on read (`Sources/EarqCore/Listener.swift`).
+6. **Off vs Detach:** `Off` keeps the configured output route and applies the previously active slot's effective preamp for clickless linear-crossfade A/B/Off comparison. `Detach` releases the tap completely.
 
 See [DSP design & tradeoffs](dsp.md) for filter topology, precision, Nyquist cramping, and headroom tradeoffs.

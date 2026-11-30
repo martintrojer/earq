@@ -255,6 +255,16 @@ The tone engine runs inside `earqd` on its persistent private output aggregate a
 | New peak candidate | -3 dB, Q 4 |
 | New dip candidate | +3 dB, Q 4 |
 
+## Listener profile and EQ school
+
+Dogfooding showed novices did not know what a peak sounds like and heard nothing on blind scans. earq therefore learns about the **listener**, separately from the headphone.
+
+- **Listener profile:** `<support>/listener.json`, one per user, shared across headphones. It stores every training trial raw (stimulus, injected fault, stop position, reaction time, the user's peak/dip answer). Statistics are derived on read (`earq listener`): median reaction time (3+ hits), per-kind threshold (smallest |gain| heard at least 2 of 3 times, 2+ trials at that level), false-alarm rate from catch trials, identification accuracy, and per-stimulus hit rate and localization error (after the listener's own reaction correction). The best stimulus (3+ trials) and reaction time feed `earq listener apply` (`sweep.reaction_ms`, `sweep.signal`, `sweep.pulse`, `sweep.octaves_per_second`).
+- **Training sweeps:** `tone.sweep` accepts a hidden `inject` band (applied to the sweep only, never to music, still under the -20 dBFS ceiling) and `trial` metadata. The daemon grades the run when it stops or completes and appends it to the listener profile. A stop counts as a hit if it lands 0.1-4 s after the fault; catch trials (`kind: none`) count stops as false alarms. Fault positions are never echoed back until `earq train result`.
+- **Training windows:** `earq train windows` picks 1.2-octave regions of the profile's unapplied measurement (`hints`) with no local bumps: no local feature (peaking, Q >= 1) of 2 dB or more where the fault can land (+/-1/4 octave), and the local features' response deviates at most 1.5 dB from a straight line over log-frequency (broad shelves and tilts are ignored; they do not mask a narrow fault). Windows avoid 2.5-3.5 kHz and stay below 10 kHz. On the real kr0mka fixtures this gives AR5000 785-1803 Hz and Arya Organic 831-1910 Hz.
+- **Curriculum:** `earq train next` runs a 1-up/2-down staircase per fault kind (start +9 dB, 3 dB steps, 2-12 dB), introduces dips once a peak threshold exists, makes every 5th trial a catch trial, and rotates stimuli (`pink-third`, `pink-oct`, `warble`, `pink-third --pulse`) until each has 3 trials. Faults land at least 2 s into the sweep with 3 s left to react.
+- **Use in real scans:** the skill applies the listener's reaction time and easiest stimulus, skips hunting for faults far below their threshold (auditioning those instead), and confirms every stop with an OFF-vs-ON audition when the false-alarm rate is high.
+
 ## Guided setup (agent skill)
 
 earq ships with an agent skill, `skills/earq-setup/SKILL.md`, that walks a user through setting up a pair of headphones. The skill walks through a four-step setup process. The user only talks to the agent. The agent runs the CLI.
@@ -419,6 +429,13 @@ earq profile apply <name> <json-or-stdin> [--if-rev <rev>] [--unlock] # validate
 earq profile export <name> [--raw] [--allow-lossy]  # AutoEq ParametricEQ.txt (JSON-wrapped by default)
 earq profile curve <name> [--at 60,200,1k,3k,8k,16k]# combined L/R response + peak boost + steady-state preamp
 earq profile hints <name> [--min-q 2] [--max 4]     # measurement-guided scan windows from filters --up-to dropped
+
+# Listener training & profile
+earq train windows|next [<profile>]                 # flat training windows; next adaptive trial
+earq train trial [<profile>] [--kind peak|dip|none] [--gain DB] [--q Q] [--signal S] [--pulse] [--speed OPS] [--wait]
+earq train answer <run_id> peak|dip|none            # record what the user said; reveals the trial
+earq train result <run_id>                          # graded trial (hit / miss / false alarm, reaction time)
+earq listener [show] | apply | reset --yes          # stats + recommendations; write them to sweep config
 earq autoeq search <query>                          # search AutoEq index
 earq autoeq import <name-or-file-or-url> --name <profile> [--measurer <m>] [--up-to <hz>] [--overwrite]
 
@@ -454,6 +471,7 @@ Before implementing the full app, build a minimal prototype to validate the Core
 3. How to verify DSP without listening: offline impulse/sine loopback tests to check filter gain, L1 peak behavior, and crossfade clicklessness at known frequencies.
 4. Sweep reaction delay: is 1500 ms a good default at `0.12 oct/s`, or should upward + downward passes be offered to cancel reaction bias? To be tuned by ear.
 5. Hotkey: confirm Carbon `RegisterEventHotKey` for a bare `escape` works without Accessibility/Input Monitoring permission on macOS 14.4+ (while a sweep plays).
-6. Signal variants: verify by listening whether `pink-oct`, `warble` or `--pulse` actually make peaks easier for novices to hear.
+6. Signal variants: verify by listening whether `pink-oct`, `warble` or `--pulse` actually make peaks easier for novices to hear (EQ school now measures this per listener).
+7. EQ school calibration: are +9 dB / Q 4 starting faults and the 4 s hit window right for novices? Does training transfer to finding real faults?
 6. AutoEq search: use the repository's index file (`results/INDEX.md`, to be verified), the GitHub API, or a local clone? The index is the simplest and works with `autoeq.source` pointing at a clone.
 7. Skill format: the skill is a `SKILL.md` that any agent can follow. Decide whether it also needs agent-specific packaging, and how it gets installed alongside the CLI.

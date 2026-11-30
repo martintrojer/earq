@@ -77,6 +77,8 @@ private let usageText = """
 earq version | status | doctor | devices | headphone [name] | use a|b|off|detach | slots [--a P] [--b P] | config [key [value]]
 earq profile list [--headphone H]|show <n>|apply <n> [json|-] [--headphone H] [--if-rev R] [--unlock]|export <n> [--raw] [--allow-lossy]|curve <n> [--at ..]|hints <n> [--min-q Q] [--max N] [--from HZ] [--to HZ]
 earq autoeq search <q> | import <name|file|url> --name P [--headphone H] [--measurer M] [--up-to HZ] [--overwrite]
+earq train windows|next [profile] | trial [profile] [--kind peak|dip|none] [--gain DB] [--q Q] [--signal S] [--pulse] [--speed OPS] [--window N] [--wait] | answer <run> peak|dip|none | result <run>
+earq listener [show] | apply | reset --yes
 earq tone sweep|audition [--signal pink-third|pink-sixth|pink-oct|sine|warble|pink] [--pulse] [--loops N] | stop | status
 """
 
@@ -150,6 +152,8 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
     case "profile": return try profileCmd(rest, env, client)
     case "autoeq": return try autoeqCmd(rest, env)
     case "tone": return try toneCmd(rest, client)
+    case "train": return try trainCmd(rest, env, client)
+    case "listener": return try listenerCmd(rest, env, client)
     default: throw EarqError("usage", "unknown command \(cmd)\n" + usageText)
     }
 }
@@ -329,6 +333,170 @@ private func autoeqCmd(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
         if let u = r.upTo { o["up_to"] = u }
         return .object(o)
     default: throw EarqError("usage", "unknown autoeq subcommand \(sub)")
+    }
+}
+
+// MARK: training ("EQ school") and the listener profile
+
+private let trainingStimuli: [(signal: String, pulse: Bool)] =
+    [("pink-third", false), ("pink-oct", false), ("warble", false), ("pink-third", true)]
+
+private func trainingProfile(_ a: Args, _ st: ProfileStore, _ cfg: Config) throws -> Profile {
+    guard let raw = a.pos.dropFirst().first ?? cfg.slots.a else {
+        throw EarqError("usage", "name a profile (or assign slot A): earq train <sub> <headphone>/<profile>") }
+    return try st.load(st.resolve(raw, activeHeadphone: cfg.headphone))
+}
+
+private func reveal(_ t: Trial) -> JSONValue {
+    var o: [String: JSONValue] = [
+        "run_id": .string(t.runId), "kind": .string(t.kind), "gain_db": .number(t.gainDb), "q": .number(t.q),
+        "signal": .string(t.signal), "pulse": .bool(t.pulse), "octaves_per_second": .number(t.ops),
+        "fc_hz": t.fcHz.map { .number($0) } ?? .null, "stopped": .bool(t.detected),
+        "stop_hz": t.stopHz.map { .number($0) } ?? .null, "reaction_ms": t.reactionMs.map { .number($0) } ?? .null,
+        "hit": .bool(t.hit), "answer": t.answer.map { .string($0) } ?? .null,
+    ]
+    o["result"] = .string(t.kind == "none" ? (t.detected ? "false_alarm" : "correct_rejection")
+                          : t.hit ? "hit" : t.detected ? "stopped_outside_window" : "miss")
+    if let ans = t.answer { o["named_correctly"] = .bool(ans == t.kind) }
+    return .object(o)
+}
+
+private func findTrial(_ env: CLIEnv, _ runId: String) throws -> Trial {
+    guard let t = try ListenerStore(url: env.paths.listenerURL).load().trials.last(where: { $0.runId == runId }) else {
+        throw EarqError("trial_not_found", "no graded training trial \(runId) (it may still be running: poll earq tone status)") }
+    return t
+}
+
+private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
+    guard let sub = argv.first else { throw EarqError("usage", "train windows|next|trial|answer|result") }
+    let a: Args
+    switch sub {
+    case "windows", "next": a = try Args(argv, maxPos: 2)
+    case "trial": a = try Args(argv, opts: ["kind", "gain", "q", "signal", "speed", "window", "fc", "seed"],
+                               flags: ["pulse", "wait"], maxPos: 2)
+    case "answer": a = try Args(argv, maxPos: 3)
+    case "result": a = try Args(argv, maxPos: 2)
+    default: throw EarqError("usage", "unknown train subcommand \(sub)")
+    }
+    let (st, cfg) = try store(env)
+    let listener = ListenerStore(url: env.paths.listenerURL)
+    switch sub {
+    case "windows":
+        let p = try trainingProfile(a, st, cfg)
+        return .object(["profile": .string(p.name), "windows": .array(AutoEq.trainingWindows(p).map { w in .object([
+            "from_hz": .number(w.fromHz), "to_hz": .number(w.toHz), "center_hz": .number(w.centerHz),
+            "max_deviation_db": .number(w.maxDeviationDb)]) })])
+    case "next":
+        let n = ListenerStats.next(try listener.load(), stimuli: trainingStimuli, ops: cfg.sweep.octavesPerSecond)
+        var argvOut = ["earq", "train", "trial", "--kind", n.kind, "--signal", n.signal]
+        if n.kind != "none" { argvOut += ["--gain", fmt(n.gainDb), "--q", fmt(n.q)] }
+        if n.pulse { argvOut.append("--pulse") }
+        return .object(["kind": .string(n.kind), "gain_db": .number(n.gainDb), "q": .number(n.q),
+                        "signal": .string(n.signal), "pulse": .bool(n.pulse),
+                        "command": .string(argvOut.joined(separator: " "))])
+    case "trial":
+        let p = try trainingProfile(a, st, cfg)
+        let windows = AutoEq.trainingWindows(p)
+        guard !windows.isEmpty else {
+            throw EarqError("no_training_window", "\(p.name) has no flat enough region for training (try another profile)") }
+        let wi = try a.num("window").map { Int($0) } ?? 0
+        guard windows.indices.contains(wi) else { throw EarqError("usage", "--window must be 0…\(windows.count - 1)") }
+        let w = windows[wi]
+        let kind = try a.choice("kind", ["peak", "dip", "none"]) ?? "peak"
+        let ops = try a.num("speed") ?? cfg.sweep.octavesPerSecond
+        guard ops > 0, ops <= 1 else { throw EarqError("usage", "--speed must be in (0, 1] octaves per second") }
+        // Fault lands at least 2 s into the sweep and leaves 3 s afterwards to react.
+        let lo = w.fromHz * pow(2, ops * 2), hi = w.toHz / pow(2, ops * 3)
+        guard lo < hi else { throw EarqError("usage", "window too narrow at \(fmt(ops)) oct/s; use a slower --speed") }
+        var fc = try a.hz("fc") ?? {
+            var rng: any RandomNumberGenerator = SystemRandomNumberGenerator()
+            if let s = try a.num("seed") { rng = SeededRNG(seed: UInt64(abs(s))) }
+            return lo * pow(hi / lo, Double.random(in: 0...1, using: &rng))
+        }()
+        fc = min(max(fc, lo), hi)
+        let signal = try a.choice("signal", ["pink-third", "pink-sixth", "pink-oct", "sine", "warble"]) ?? cfg.sweep.signal
+        var params: [String: JSONValue] = [
+            "from_hz": .number(w.fromHz), "to_hz": .number(w.toHz), "signal": .string(signal),
+            "octaves_per_second": .number(ops), "pulse": .bool(a.flags.contains("pulse")), "on": .string("off"),
+        ]
+        let (hp, _) = ProfileStore.splitName(p.name)
+        var trial: [String: JSONValue] = ["kind": .string(kind), "profile": .string(p.name)]
+        if let h = hp ?? cfg.headphone { trial["headphone"] = .string(h) }
+        params["trial"] = .object(trial)
+        var gain = 0.0, q = 0.0
+        if kind != "none" {
+            let mag = abs(try a.num("gain") ?? 9)
+            guard mag >= 0.5, mag <= 12 else { throw EarqError("usage", "--gain must be within 0.5…12 dB") }
+            gain = kind == "dip" ? -mag : mag
+            q = try a.num("q") ?? 4
+            guard q >= 0.5, q <= 20 else { throw EarqError("usage", "--q must be within 0.5…20") }
+            params["inject"] = .object(["type": .string("peak"), "fc_hz": .number(fc), "gain_db": .number(gain), "q": .number(q)])
+        }
+        if a.flags.contains("wait") { params["wait"] = .bool(true) }
+        let r = try client.call("tone.sweep", params, timeout: a.flags.contains("wait") ? 330 : nil)
+        let ro: [String: JSONValue] = { if case .object(let o) = r { return o } else { return [:] } }()
+        // The fault position stays hidden until `earq train result` / `answer`.
+        return .object(["run_id": ro["run_id"] ?? .null, "status": ro["status"] ?? .null, "duration_s": ro["duration_s"] ?? .null,
+                        "kind": .string(kind), "gain_db": .number(gain), "q": .number(q), "signal": .string(signal),
+                        "pulse": .bool(a.flags.contains("pulse")), "octaves_per_second": .number(ops),
+                        "window": .object(["from_hz": .number(w.fromHz), "to_hz": .number(w.toHz)]),
+                        "note": .string("blind trial: fault position hidden; the user presses Esc when they hear it")])
+    case "answer":
+        guard a.pos.count == 3, ["peak", "dip", "none"].contains(a.pos[2]) else {
+            throw EarqError("usage", "train answer <run_id> peak|dip|none") }
+        let id = a.pos[1]
+        _ = try findTrial(env, id)
+        try listener.update { l in
+            if let i = l.trials.lastIndex(where: { $0.runId == id }) { l.trials[i].answer = a.pos[2] }
+        }
+        return reveal(try findTrial(env, id))
+    case "result":
+        guard a.pos.count == 2 else { throw EarqError("usage", "train result <run_id>") }
+        return reveal(try findTrial(env, a.pos[1]))
+    default: throw EarqError("usage", "unknown train subcommand \(sub)")
+    }
+}
+
+private func listenerCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
+    let sub = argv.first ?? "show"
+    let a = try Args(Array(argv.dropFirst()), flags: ["yes"])
+    let store = ListenerStore(url: env.paths.listenerURL)
+    let cfg = try env.paths.loadConfig()
+    switch sub {
+    case "show":
+        var j = ListenerStats.json(ListenerStats.summarize(try store.load(), defaultReactionMs: cfg.sweep.reactionMs))
+        if case .object(var m) = j { m["path"] = .string(store.url.path); j = .object(m) }
+        return j
+    case "apply":
+        let s = ListenerStats.summarize(try store.load(), defaultReactionMs: cfg.sweep.reactionMs)
+        var applied: [String: JSONValue] = [:]
+        func set(_ k: String, _ v: JSONValue) throws { _ = try client.call("config", ["key": .string(k), "value": v]); applied[k] = v }
+        if let r = s.reactionMs { try set("sweep.reaction_ms", .number((r / 50).rounded() * 50)) }
+        if let b = s.best {
+            try set("sweep.signal", .string(b.signal))
+            try set("sweep.pulse", .bool(b.pulse))
+            try set("sweep.octaves_per_second", .number(b.ops))
+        }
+        return .object(["applied": .object(applied),
+                        "note": applied.isEmpty ? .string("not enough training yet (needs 3+ hits for reaction time, 3+ trials per stimulus)") : .null])
+    case "reset":
+        guard a.flags.contains("yes") else { throw EarqError("usage", "listener reset --yes (deletes all training history)") }
+        try store.update { $0 = ListenerProfile() }
+        return .object(["reset": .bool(true)])
+    default: throw EarqError("usage", "listener show|apply|reset --yes")
+    }
+}
+
+/// Deterministic generator for reproducible training trials (`--seed`).
+struct SeededRNG: RandomNumberGenerator {
+    var state: UInt64
+    init(seed: UInt64) { state = seed &+ 0x9E37_79B9_7F4A_7C15 }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }
 

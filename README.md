@@ -14,6 +14,7 @@
 - **Zero dependencies.** Pure Swift + a small C11 DSP engine built against system frameworks.
 - **64-bit TPT-SVF DSP.** Lock-free C11 IOProc (no Swift/ARC on the audio thread) with clickless linear crossfading on preset switches and live edits.
 - **Low-fatigue by-ear tuning.** Uses a 4-step method: AutoEq bass (`--up-to 1000`), measurement-guided short sweeps with a single Esc stop key, and auto-stopping OFF-vs-ON audition bursts so you reply in silence.
+- **Learns how you listen.** Optional EQ school hides known peaks and dips for you to find, then remembers your reaction time, what you can hear, and which test sounds suit you, and tunes every later session to you.
 - **Hearing safety built in.** Tones start at `-45 dBFS`, require local menubar arming per output route, abort on sleep/unplug, and pass a hard `-20 dBFS` post-DSP ceiling the agent cannot raise.
 - **Plain, git-native profiles.** Readable JSON files in `~/Library/Application Support/earq/profiles/`, with AutoEq `ParametricEQ.txt` import/export.
 

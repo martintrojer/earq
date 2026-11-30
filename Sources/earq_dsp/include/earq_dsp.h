@@ -130,6 +130,8 @@ typedef struct {
     earq_tone_base base;
     bool pulsed;                  /* 2 Hz on/off gating with soft ramps */
     uint32_t loops;               /* repeat the sweep 1..8 times (0 = 1) with 1 s silence between */
+    bool has_inject;              /* training: hidden fault band added to this sweep only (never music) */
+    earq_band inject;
 } earq_sweep_params;
 
 earq_status earq_tone_start_sweep(earq_engine *engine, const earq_sweep_params *p, uint64_t run_id);

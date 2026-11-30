@@ -165,18 +165,19 @@ public struct Config: Codable, Equatable, Sendable {
         public var auditionWidthOctaves: Double
         public var levelDbfs: Double
         public var stopHotkey: String
+        public var pulse: Bool
         public init(signal: String = "pink-third", octavesPerSecond: Double = 0.12,
                     reactionMs: Double = 1500, auditionWidthOctaves: Double = 0.67,
-                    levelDbfs: Double = -45, stopHotkey: String = "escape") {
+                    levelDbfs: Double = -45, stopHotkey: String = "escape", pulse: Bool = false) {
             self.signal = signal; self.octavesPerSecond = octavesPerSecond
             self.reactionMs = reactionMs; self.auditionWidthOctaves = auditionWidthOctaves
-            self.levelDbfs = levelDbfs; self.stopHotkey = stopHotkey
+            self.levelDbfs = levelDbfs; self.stopHotkey = stopHotkey; self.pulse = pulse
         }
         enum CodingKeys: String, CodingKey {
             case signal
             case octavesPerSecond = "octaves_per_second", reactionMs = "reaction_ms"
             case auditionWidthOctaves = "audition_width_octaves", levelDbfs = "level_dbfs"
-            case stopHotkey = "stop_hotkey"
+            case stopHotkey = "stop_hotkey", pulse
         }
 
         /// Omitted keys fall back to documented defaults.
@@ -189,6 +190,7 @@ public struct Config: Codable, Equatable, Sendable {
             auditionWidthOctaves = c.contains(.auditionWidthOctaves) ? try c.decode(Double.self, forKey: .auditionWidthOctaves) : d.auditionWidthOctaves
             levelDbfs = c.contains(.levelDbfs) ? try c.decode(Double.self, forKey: .levelDbfs) : d.levelDbfs
             stopHotkey = c.contains(.stopHotkey) ? try c.decode(String.self, forKey: .stopHotkey) : d.stopHotkey
+            pulse = c.contains(.pulse) ? try c.decode(Bool.self, forKey: .pulse) : d.pulse
         }
     }
     public struct Log: Codable, Equatable, Sendable {

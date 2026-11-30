@@ -176,6 +176,50 @@ struct IPCTests {
         try d.call("tone.stop")
     }
 
+    @Test func blindTrainingTrialIsGradedRecordedAndApplied() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.profile("ar5000/main")
+        try d.arm()
+        let env = CLIEnv(paths: d.paths, appSearchPaths: [])
+        func run(_ a: [String]) -> JSONValue {
+            (try? JSONDecoder().decode(JSONValue.self, from: Data(runCLI(a, env: env).stdout.utf8))) ?? .null
+        }
+        let w = run(["train", "windows", "ar5000/main"])
+        #expect(w["windows"].array.count == 2)
+
+        // hit: fault at 1 kHz in window 0, stop ~0.6 s after passing it
+        let t = run(["train", "trial", "ar5000/main", "--kind", "peak", "--gain", "9", "--speed", "0.2", "--fc", "1000"])
+        let id = try #require(t["run_id"].string)
+        #expect(t["status"].string == "running" && t["fc_hz"] == .null)        // position stays hidden
+        #expect(eventually(8) { (try? d.call("tone.status"))?["current_hz"].number ?? 0 > 1000 * pow(2, 0.2 * 0.6) })
+        let stop = try d.call("tone.stop")
+        #expect(stop["stopped"].bool == true)
+        let res = run(["train", "result", id])
+        #expect(res["result"].string == "hit" && res["fc_hz"].number == 1000)
+        let rt = try #require(res["reaction_ms"].number)
+        #expect(rt > 400 && rt < 2500)
+        #expect(run(["train", "answer", id, "peak"])["named_correctly"].bool == true)
+
+        // catch trial: stopping without a fault is a false alarm
+        let c = run(["train", "trial", "ar5000/main", "--kind", "none", "--speed", "0.2"])
+        let cid = try #require(c["run_id"].string)
+        #expect(eventually { (try? d.call("tone.status"))?["current_hz"].number ?? 0 > 0 })
+        try d.call("tone.stop")
+        #expect(run(["train", "result", cid])["result"].string == "false_alarm")
+
+        let show = run(["listener"])
+        #expect(show["trials"].number == 2 && show["false_alarm_rate"].number == 1)
+        #expect(run(["train", "next"])["kind"].string == "peak")
+        // not enough data yet: apply changes nothing
+        #expect(run(["listener", "apply"])["applied"] == .object([:]))
+        // a training sweep never echoes its fault, and refuses mismatched specs
+        #expect(d.error("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000),
+                                       "trial": .object(["kind": .string("peak")])]) == "usage")
+        #expect(d.error("tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000),
+                                       "inject": .object(["fc_hz": .number(5000), "gain_db": .number(9)])]) == "usage")
+    }
+
     @Test func auditionRunsAndAutoStops() throws {
         let d = try Daemon()
         try d.setUpPresetA()

@@ -144,6 +144,13 @@ final class EarqdDaemon: AudioBackendDelegate {
         var started: Date
         var durationS: Double
         var outcome: String?      // nil while running
+        var trial: TrialSpec? = nil   // training sweep: graded and recorded when it ends
+    }
+    struct TrialSpec {
+        var kind: String          // peak | dip | none
+        var band: earq_band?      // the hidden fault (nil for catch trials)
+        var headphone: String?, profile: String?
+        var pulse: Bool
     }
     private var tone: ToneRun?
     private var nextRun: UInt64 = 0
@@ -740,9 +747,24 @@ final class EarqdDaemon: AudioBackendDelegate {
     private func finishCurrent(_ outcome: String) {
         guard var t = tone, t.outcome == nil else { return }
         t.outcome = outcome; tone = t
+        if let spec = t.trial, outcome == "completed" || outcome == "stopped" { recordTrial(t, spec, stopped: outcome == "stopped") }
         outcomes[t.runId] = outcome
         if outcomes.count > 256, let k = outcomes.keys.min(by: { $0.count == $1.count ? $0 < $1 : $0.count < $1.count }) { outcomes[k] = nil }
         ioGraceUntil = Date().addingTimeInterval(0.2)   // let the 50 ms fade-out render
+    }
+
+    /// Grades a training sweep against its hidden fault and appends it to listener.json.
+    private func recordTrial(_ t: ToneRun, _ spec: TrialSpec, stopped: Bool) {
+        let stop = stopped ? marks.last(where: { $0.runId == t.runId && $0.kind == .stop })?.rawHz : nil
+        let fc = spec.band.map(\.fc_hz)
+        let g = Trial.grade(kind: spec.kind, fcHz: fc, fromHz: t.fromHz, ops: t.ops, stopHz: stop)
+        let trial = Trial(runId: t.runId, date: ISO8601DateFormatter().string(from: Date()), headphone: spec.headphone,
+                          profile: spec.profile, signal: t.signal, pulse: spec.pulse, ops: t.ops, kind: spec.kind,
+                          gainDb: spec.band?.gain_db ?? 0, q: spec.band?.q ?? 0, fcHz: fc, fromHz: t.fromHz, toHz: t.toHz,
+                          detected: g.detected, stopHz: stop, reactionMs: g.reactionMs)
+        do { try ListenerStore(url: paths.listenerURL).update { $0.trials.append(trial) } }
+        catch { log("warn", "could not record training trial \(t.runId): \(error)") }
+        log("info", "training \(t.runId): \(spec.kind) \(g.detected ? "stopped" : "not stopped")")
     }
 
     private func finish(_ outcome: String) {
@@ -827,7 +849,24 @@ final class EarqdDaemon: AudioBackendDelegate {
         let lvl = try level(p)
         let hold = bool(p["hold_silence"]) ?? false
         let base = try toneBase(p)
-        let ops = config.sweep.octavesPerSecond
+        let ops = num(p["octaves_per_second"]) ?? config.sweep.octavesPerSecond
+        guard ops.isFinite, ops > 0, ops <= 20 else { throw EarqError("usage", "octaves_per_second must be in (0, 20]") }
+        let pulse = bool(p["pulse"]) ?? config.sweep.pulse
+        var inject: earq_band?
+        if case .object? = p["inject"] {
+            guard let b = try parseBand(p["inject"], defaultFc: nil, inherit: nil) else { throw EarqError("usage", "inject must be a band") }
+            guard b.fc_hz > min(from, to), b.fc_hz < max(from, to) else {
+                throw EarqError("usage", "inject.fc_hz must lie inside the sweep range") }
+            inject = b
+        }
+        var trial: TrialSpec?
+        if case .object(let tr)? = p["trial"] {
+            let kind = str(tr["kind"]) ?? (inject == nil ? "none" : (inject!.gain_db < 0 ? "dip" : "peak"))
+            guard ["peak", "dip", "none"].contains(kind), (kind == "none") == (inject == nil) else {
+                throw EarqError("usage", "trial.kind must match inject (peak/dip need inject, none must not have it)") }
+            guard from < to else { throw EarqError("usage", "training sweeps must go upward (from_hz < to_hz)") }
+            trial = TrialSpec(kind: kind, band: inject, headphone: str(tr["headphone"]), profile: str(tr["profile"]), pulse: pulse)
+        }
         let loops = num(p["loops"]).map { Int($0) } ?? 1
         guard (1...8).contains(loops) else { throw EarqError("usage", "loops must be 1…8") }
         let once = from == to ? 2.5 : abs(log2(to / from)) / ops
@@ -840,18 +879,19 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         try checkWait(p, duration: dur)
         var sp = earq_sweep_params(signal: sig, channel: ch, from_hz: from, to_hz: to, octaves_per_second: ops,
-                                   level_dbfs: lvl, hold_silence: hold, base: base, pulsed: bool(p["pulse"]) ?? false,
-                                   loops: UInt32(loops))
+                                   level_dbfs: lvl, hold_silence: hold, base: base, pulsed: pulse,
+                                   loops: UInt32(loops), has_inject: inject != nil, inject: inject ?? earq_band())
         let (id, runId) = newRunID()
         let st = earq_tone_start_sweep(engine, &sp, id)
         guard st == EARQ_OK else { throw EarqError("invalid_tone", "earq_dsp rejected the sweep (status \(st.rawValue))") }
         begin(ToneRun(id: id, runId: runId, kind: "sweep", signal: sigName, channel: chName, fromHz: from, toHz: to,
                       ops: ops, reactionMs: config.sweep.reactionMs, levelDbfs: lvl, hold: hold, started: Date(),
-                      durationS: dur, outcome: nil))
+                      durationS: dur, outcome: nil, trial: trial))
         return .object(["run_id": .string(runId), "status": .string("running"), "kind": .string("sweep"),
                         "from_hz": .number(from), "to_hz": .number(to), "signal": .string(sigName),
                         "channel": .string(chName), "level_dbfs": .number(lvl), "duration_s": .number(dur),
-                        "loops": .number(Double(loops)), "pulse": .bool(bool(p["pulse"]) ?? false),
+                        "loops": .number(Double(loops)), "pulse": .bool(pulse), "octaves_per_second": .number(ops),
+                        "training": .bool(trial != nil),
                         "hold_silence": .bool(hold), "route": opt(arming.currentRoute)])
     }
 
@@ -928,7 +968,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         if let b { ap.has_band_b = true; ap.band_b = b }
         ap.order = order; ap.channel = ch
         ap.signal = audSig
-        ap.pulsed = bool(p["pulse"]) ?? false
+        ap.pulsed = bool(p["pulse"]) ?? config.sweep.pulse
         ap.width_octaves = width; ap.level_dbfs = lvl; ap.hold_silence = hold
         ap.base = try toneBase(p)
         let (id, runId) = newRunID()

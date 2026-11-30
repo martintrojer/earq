@@ -5,7 +5,7 @@
 ## Layout
 
 - `Sources/earq_dsp/` — C11 real-time DSP + direct Core Audio IOProc (`earq_io_render`). No `_Atomic` in public headers (`include/`).
-- `Sources/EarqCore/` — shared models, `ProfileStore`, `AutoEq`, `IPCClient`, CLI dispatch.
+- `Sources/EarqCore/` — shared models, `ProfileStore`, `AutoEq`, `Listener` (training trials, stats, staircase), `IPCClient`, CLI dispatch, `Version.swift` (single version source).
 - `Sources/earq/` — CLI entrypoint (JSON-only stdout; non-zero exit + JSON error on failure).
 - `Sources/earqd/` — Core Audio private aggregate/tap engine, Unix socket `IPCServer`, `MenubarApp`.
 - `Tests/` — `EarqDSPTests`, `EarqCoreTests`, `EarqdTests`, upstream `Fixtures/`.
