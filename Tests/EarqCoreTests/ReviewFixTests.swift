@@ -387,3 +387,29 @@ private func band(fc: Double = 1000, gain: Double = 1, q: Double = 1, type: Stri
     #expect(bare.exit == 0 && bare.obj["profile"] is NSNull)
     #expect((bare.obj["command"] as? String)?.hasPrefix("earq train quiz --kind ") == true)
 }
+
+// MARK: 10. lossy export drops what the format cannot hold, as help says
+
+@Test func lossyExportDropsPerEarBands() throws {
+    let p = Profile(
+        name: "p", preampDb: -3, tilt: Tilt(db: 1),
+        bands: [
+            Band(id: "b1", type: .peak, fcHz: 1000, gainDb: -3, q: 4, channel: .left),
+            Band(id: "b2", type: .peak, fcHz: 2000, gainDb: -2, q: 2),
+            Band(id: "b3", type: .highshelf, fcHz: 8000, gainDb: 1, q: 0.7, channel: .right),
+        ])
+    let ex = try AutoEq.export(p, allowLossy: true)
+    #expect(ex.text == "Preamp: -3 dB\nFilter 1: ON PK Fc 2000 Hz Gain -2 dB Q 2\n", "\(ex.text)")
+    #expect(ex.lossy.contains { $0.contains("b1,b3") })
+    // through the CLI: both flags, JSON and raw
+    let dir = tmpDir()
+    _ = try ProfileStore(dir: dir.appendingPathComponent("profiles")).create(p, overwrite: false)
+    let refused = cli(["profile", "export", "p"], dir)
+    #expect(refused.exit == 1 && refused.obj["error"] as? String == "lossy_export")
+    for flag in ["--allow-lossy", "--flatten"] {
+        let r = cli(["profile", "export", "p", flag], dir)
+        #expect(r.exit == 0 && r.obj["text"] as? String == ex.text && (r.obj["lossy"] as? [String])?.count == 2)
+        let raw = cli(["profile", "export", "p", flag, "--raw"], dir, json: false)
+        #expect(raw.exit == 0 && raw.raw == ex.text)
+    }
+}

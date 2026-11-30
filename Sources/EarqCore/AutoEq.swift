@@ -226,7 +226,7 @@ public enum AutoEq {
         var r: [String] = []
         if p.tilt.db != 0 { r.append("tilt (\(fmt(p.tilt.db)) dB) cannot be represented") }
         let ch = p.bands.filter { $0.channel != .both }.map(\.id)
-        if !ch.isEmpty { r.append("per-ear channel bands: \(ch.joined(separator: ","))") }
+        if !ch.isEmpty { r.append("per-ear channel bands dropped: \(ch.joined(separator: ","))") }
         return r
     }
 
@@ -253,7 +253,9 @@ public enum AutoEq {
                 details: ["lossy": .array(lossy.map { .string($0) })])
         }
         var lines = ["Preamp: \(try exact(p.preampDb)) dB"]
-        for (i, b) in p.bands.sorted(by: { $0.fcHz < $1.fcHz }).enumerated() {
+        // the format has no channels: per-ear bands are dropped (listed in `lossy`), never widened to both ears
+        let both = p.bands.filter { $0.channel == .both }
+        for (i, b) in both.sorted(by: { $0.fcHz < $1.fcHz }).enumerated() {
             let t = b.type == .peak ? "PK" : b.type == .lowshelf ? "LSC" : "HSC"
             lines.append(
                 "Filter \(i + 1): \(b.enabled ? "ON" : "OFF") \(t) Fc \(try exact(b.fcHz)) Hz Gain \(try exact(b.gainDb)) dB Q \(try exact(b.q))"
