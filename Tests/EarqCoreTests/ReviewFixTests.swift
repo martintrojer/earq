@@ -63,9 +63,9 @@ private func trainingSupport(_ cfg: [String: Any] = [:]) throws -> URL {
 private let huntStimuli: [(signal: Signal, pulse: Bool)] =
     [(.pinkOct, false), (.pinkThird, false), (.warble, false), (.pinkThird, true)]
 
-/// Six correct quiz rounds at 8/8/5 dB for both kinds: the quiz phase is done.
+/// Both quiz kinds have passed at the bottom rung.
 func quizDone() -> [Trial] {
-    [8.0, 8.0, 5.0].enumerated().flatMap { i, g in
+    [1.0, 1.0].enumerated().flatMap { i, g in
         [FaultKind.peak, .dip].map { k in
             Trial(
                 runId: "q\(i)\(k)", date: "", headphone: nil, profile: nil, signal: .pinkOct, pulse: false, ops: 0,
@@ -212,9 +212,10 @@ func num(_ v: JSONValue?) -> Double? { if case .number(let d)? = v { return d } 
             ["--signal", "pink-oct", "--q", "2", "--speed", "0.15", "--fc", "1"],
         ] + (0..<20).map { ["--signal", "pink-oct", "--q", "2", "--seed", "\($0)"] }
     for extra in cases {
-        // Broad signals at low Q need lead padding that does not fit before the upper window.
-        for window in extra.contains("pink-oct") ? ["0"] : ["0", "1"] {
-            let r = cli(["train", "trial", "--window", window] + extra, rec.dir)
+        // Wide signals may need a lower window to keep the entire signal out of ear gain.
+        let selections = extra.contains("pink-oct") ? [[]] : [["--window", "0"], ["--window", "1"]]
+        for selection in selections {
+            let r = cli(["train", "trial"] + selection + extra, rec.dir)
             guard r.exit == 0 else {
                 Issue.record("\(extra): \(r.raw)")
                 continue

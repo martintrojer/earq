@@ -331,9 +331,76 @@ struct WaitedResponseTests {
     }
 }
 
-/// Quiz rounds that complete the quiz phase (both kinds named at 8 dB and below).
+@Test func tournamentRunsBlindRoundsAndAppliesItsWinnerOverIPC() throws {
+    let d = try Daemon()
+    try d.setUpPresetA()
+    try d.call("debug.render", ["manual": .bool(true)])
+    let rate = try #require(try d.status()["io"]["sample_rate"].number)
+    let base = ["train", "tournament"]
+    let plan = d.cli(base + ["start", "--signals", "sine", "--trials", "2"])
+    #expect(plan["size"].number == 3)
+    let first = try #require(d.cli(base + ["next"])["command"].string)
+    #expect(!first.contains("--kind"))
+    let firstArgs = first.split(separator: " ").dropFirst().map(String.init)
+    #expect(d.cli(firstArgs, exit: 1)["error"].string == "not_armed")
+    #expect(d.cli(base + ["result", "--apply"], exit: 1)["error"].string == "tournament_incomplete")
+    try d.arm()
+    for i in 0..<3 {
+        let cmd = try #require(d.cli(base + ["next"])["command"].string)
+        let round = BackgroundCLI(d, cmd.split(separator: " ").dropFirst().map(String.init))
+        try #require(running(d))
+        let during = d.cli(base + ["status"])
+        #expect(during["finished"].number == Double(i))
+        #expect(during["signals"].array.first?["trials"].number == (i == 0 ? nil : Double(i)))
+        if i == 0 {
+            try d.call("debug.render", ["frames": .number(rate)])
+            try d.call("tone.stop")
+        } else {
+            let duration = try #require(try d.call("tone.status")["run"]["duration_s"].number)
+            try d.call("debug.render", ["frames": .number((duration * rate).rounded(.up) + 512)])
+        }
+        let report = try round.result()
+        #expect(report.exit == 0 && report.json["status"].string == (i == 0 ? "stopped" : "completed"))
+        #expect(report.json["kind"].isNull && report.json["gain_db"].isNull && report.json["fc_hz"].isNull)
+        let id = try #require(report.json["run_id"].string)
+        if i == 0 {
+            let beforeAnswer = d.cli(base + ["status"])
+            #expect(beforeAnswer["finished"].number == 1 && beforeAnswer["scored"].number == 0)
+            #expect(beforeAnswer["signals"].array.isEmpty)
+            #expect(d.cli(["train", "answer", id, "none"])["mode"].string == "hunt")
+        } else {
+            #expect(d.cli(["train", "result", id])["mode"].string == "hunt")
+        }
+    }
+    #expect(d.cli(base + ["next"])["done"].bool == true)
+    let result = d.cli(base + ["result", "--apply"])
+    let score = try #require(result["signals"].array.first)
+    #expect(score["trials"].number == 3 && score["catch_trials"].number == 1 && score["hit_rate"].number == 0)
+    #expect(result["recommended_signal"].string == "sine")
+    #expect(result["applied"]["sweep.signal"].string == "sine")
+    #expect(try d.call("config", ["key": .string("sweep.signal")])["value"].string == "sine")
+    #expect(d.cli(base + ["abort"])["aborted"].bool == true)
+    #expect(d.cli(["listener", "show"])["trials"].number == 3)
+}
+
+@Test func simplifyReloadsAnActiveProfileButPreviewDoesNot() throws {
+    let d = try Daemon()
+    try d.setUpPresetA()
+    let body =
+        #"{"bands":[{"type":"peak","fc_hz":7000,"gain_db":-3,"q":4},{"type":"peak","fc_hz":8400,"gain_db":-3,"q":4}]}"#
+    let initial = d.cli(["profile", "apply", "p1", body])
+    let preview = d.cli(["profile", "simplify", "p1", "--dry-run"])
+    #expect(preview["saved"].bool == false && preview["merges"].array.count == 1)
+    #expect(try d.store.load("p1").rev == initial["rev"].string)
+    let saved = d.cli(["profile", "simplify", "p1"])
+    #expect(saved["active"].bool == true)
+    #expect(saved["rev"].string == preview["rev"].string)
+    #expect(saved["rev"].string == (try d.store.load("p1")).rev)
+}
+
+/// Quiz rounds that complete the quiz phase (both kinds passed at the bottom rung).
 private func quizDone() -> [Trial] {
-    [8.0, 8.0, 5.0].enumerated().flatMap { i, g in
+    [1.0, 1.0].enumerated().flatMap { i, g in
         [FaultKind.peak, .dip].map { k in
             Trial(
                 runId: "q\(i)\(k)", date: "", headphone: nil, profile: nil, signal: .pinkOct, pulse: false, ops: 0,

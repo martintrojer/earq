@@ -142,6 +142,10 @@ private func dispatch(_ argv: [String], _ env: CLIEnv) throws -> JSONValue {
             _ = try Args(Array(rest), opts: s.optionNames, flags: s.flagNames, maxPos: s.maxPositional)
             return Commands.json(s)
         }
+        for count in stride(from: words.count, through: 1, by: -1) {
+            let path = Array(words.prefix(count))
+            if Commands.all.contains(where: { $0.path.starts(with: path) }) { return try Commands.help(path) }
+        }
         return try Commands.help(Array(words.prefix(1)))
     }
     if cmd == "help" { return try Commands.help(try Commands.args(["help"], Array(argv.dropFirst())).pos) }
@@ -250,30 +254,35 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
             input = env.readStdin()
         }
         let r = try st.apply(name: n, json: input, ifRev: a.opts["if-rev"], unlock: a.flags.contains("unlock"))
-        let curve = ProfileStore.curve(r.profile, at: [])
-        var o: [String: JSONValue] = [
-            "saved": .bool(true), "name": .string(n), "rev": .string(r.profile.rev),
-            "previous_rev": r.previousRev.map { .string($0) } ?? .null, "changed": .bool(r.changed),
-            "peak_boost_db": .number(curve.peakBoostDb), "steady_state_preamp_db": .number(curve.steadyStatePreampDb),
-            "warnings": .array(curve.warning.map { [.string($0)] } ?? []),
-        ]
-        if r.changed {
-            // Single reload notification; saved != active.
-            // `active` only on explicit daemon evidence: result {"active": true}. A bare ack means saved only.
-            do {
-                let res = try client.call("profile.reload", ["name": .string(n), "rev": .string(r.profile.rev)])
-                var active = false
-                if case .object(let ro) = res, case .bool(true)? = ro["active"] { active = true }
-                o["active"] = .bool(active); o["daemon"] = res
-            } catch let e as EarqError where e.code == "daemon_not_running" {
-                o["active"] = .bool(false); o["daemon"] = .string("not_running")
-            } catch let e as EarqError {
-                o["active"] = .bool(false); o["daemon"] = .string("\(e.code): \(e.message)")
-            }
-        } else {
-            o["active"] = .null
+        return .object(profileWriteReport(r, name: n, saved: true, client: client))
+    case "simplify":
+        let n = try name()
+        let maxError = try a.num("max-error-db") ?? 0.5, within = try a.num("within-octaves") ?? 0.33
+        guard maxError > 0, within > 0 else {
+            throw EarqError("usage", "--max-error-db and --within-octaves must be positive")
         }
-        return .object(o)
+        let original = try st.load(n)
+        guard !original.locked else { throw EarqError("locked", "profile \(n) is locked") }
+        if let want = a.opts["if-rev"], want != original.rev {
+            throw EarqError(
+                "rev_mismatch", "expected rev \(want) but profile is at \(original.rev)",
+                details: ["current_rev": .string(original.rev)])
+        }
+        var p = try ProfileStore.normalize(original)
+        let merges = ProfileStore.simplify(&p, maxError: maxError, withinOctaves: within)
+        let dryRun = a.flags.contains("dry-run"), save = !dryRun && !merges.isEmpty
+        if !merges.isEmpty {
+            p.name = n
+            p = try ProfileStore.normalize(p)
+        }
+        var r = ProfileStore.ApplyResult(profile: p, previousRev: original.rev, changed: !merges.isEmpty)
+        if save {
+            r = try st.apply(name: n, json: JSONEncoder().encode(p), ifRev: original.rev)
+        }
+        var report = profileWriteReport(r, name: n, saved: save, client: client)
+        report["dry_run"] = .bool(dryRun)
+        report["merges"] = jsonValue(merges)
+        return .object(report)
     case "export":
         let p = try st.load(try name())
         let ex = try AutoEq.export(p, allowLossy: a.flags.contains("allow-lossy") || a.flags.contains("flatten"))
@@ -336,6 +345,36 @@ private func profileCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) th
         ])
     default: throw EarqError("usage", "unknown profile subcommand \(sub)")
     }
+}
+
+private func profileWriteReport(
+    _ r: ProfileStore.ApplyResult, name: String, saved: Bool, client: IPCClient
+) -> [String: JSONValue] {
+    let curve = ProfileStore.curve(r.profile, at: [])
+    var o: [String: JSONValue] = [
+        "saved": .bool(saved), "name": .string(name), "rev": .string(r.profile.rev),
+        "previous_rev": r.previousRev.map { .string($0) } ?? .null, "changed": .bool(r.changed),
+        "peak_boost_db": .number(curve.peakBoostDb), "steady_state_preamp_db": .number(curve.steadyStatePreampDb),
+        "warnings": .array(curve.warning.map { [.string($0)] } ?? []), "active": .null,
+    ]
+    if saved && r.changed {
+        // A bare reload acknowledgement means saved only, not active.
+        do {
+            let res = try client.call("profile.reload", ["name": .string(name), "rev": .string(r.profile.rev)])
+            if case .object(let ro) = res {
+                o["active"] = .bool(ro["active"] == .bool(true))
+            } else {
+                o["active"] = .bool(false)
+            }
+            o["daemon"] = res
+        } catch let e as EarqError {
+            o["active"] = .bool(false)
+            o["daemon"] = .string(e.code == "daemon_not_running" ? "not_running" : "\(e.code): \(e.message)")
+        } catch {
+            o["active"] = .bool(false); o["daemon"] = .string("\(error)")
+        }
+    }
+    return o
 }
 
 /// `profile export --raw` prints plain text rather than JSON.
@@ -525,8 +564,59 @@ private func unfinishedNote(_ status: JSONValue?) -> String? {
     return "this round did not finish (\(s)) and was not recorded: nothing to answer; run it again"
 }
 
-private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
+private func huntSettings(_ a: Args, _ cfg: Config) throws -> (ops: Double, mag: Double, q: Double) {
+    let ops = try a.num("speed") ?? cfg.sweep.octavesPerSecond
+    guard ops > 0, ops <= 1 else { throw EarqError("usage", "--speed must be in (0, 1] octaves per second") }
+    let mag = abs(try a.num("gain") ?? 9)
+    guard mag >= 0.5, mag <= 12 else { throw EarqError("usage", "--gain must be within 0.5…12 dB") }
+    // catch trials are placed with the same Q, so their sweep is indistinguishable
+    let q = try a.num("q") ?? 4
+    guard q >= 0.5, q <= 20 else { throw EarqError("usage", "--q must be within 0.5…20") }
+    return (ops, mag, q)
+}
+
+private func huntPlacement(_ p: Profile, _ a: Args, signal: Signal, q: Double, ops: Double) throws
+    -> (AutoEq.TrainingWindow, TrainingTiming.Placement)
+{
+    let windows = AutoEq.trainingWindows(p)
+    guard !windows.isEmpty else {
+        throw EarqError(
+            "no_training_window", "\(p.name) has no flat enough region for training (try another profile)")
+    }
+    let pinned = try a.int("window", range: 0...(windows.count - 1))
+    // The fault's audible onset never lands in the first seconds and leaves time afterwards to react, and
+    // the whole sweep stays clear of measured corrections and the excluded regions. The first window that
+    // fits wins; the choice never depends on the fault (kind or position).
+    func firstPlacement(in candidates: [AutoEq.TrainingWindow]) -> (
+        AutoEq.TrainingWindow, TrainingTiming.Placement
+    )? {
+        candidates.lazy.compactMap { w in
+            AutoEq.trainingPlacement(p, window: w, signal: signal, q: q, ops: ops).map { (w, $0) }
+        }.first
+    }
+    let selected = pinned.map { [windows[$0]] } ?? windows
+    guard
+        let (w, place) = firstPlacement(in: selected)
+            ?? (pinned == nil ? firstPlacement(in: AutoEq.trainingWindowCandidates(p)) : nil)
+            // Some headphones only have room below the usual window finder range once the broad
+            // signal's edges are taken into account. Apply the same flatness tests there.
+            ?? (pinned == nil ? firstPlacement(in: AutoEq.trainingWindowCandidates(p, minimumHz: 300)) : nil)
+    else {
+        let which = pinned.map { "window \($0)" } ?? "the available windows"
+        let alternatives = pinned == nil ? "or use another profile" : "or remove --window to search other regions"
+        throw EarqError(
+            "usage",
+            "could not fit a sweep in \(which) at \(fmt(ops)) oct/s with this signal and Q; "
+                + "try a narrower --signal (such as sine), \(alternatives)")
+    }
+    return (w, place)
+}
+
+private func trainCmd(
+    _ argv: [String], _ env: CLIEnv, _ client: IPCClient, tournamentProfile: Profile? = nil
+) throws -> JSONValue {
     guard let sub = argv.first else { throw EarqError("usage", "train needs a subcommand; run `earq help train`") }
+    if sub == "tournament" { return try tournamentCmd(Array(argv.dropFirst()), env, client) }
     let a = try Commands.args(["train", sub], Array(argv.dropFirst()))
     let (st, cfg) = try store(env)
     let listener = ListenerStore(url: env.paths.listenerURL)
@@ -557,6 +647,7 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
         argvOut.append("--wait")  // returns when the round ends, so the answer and result can follow
         return .object([
             "mode": .string(n.mode.rawValue), "kind": .string(n.kind.rawValue), "gain_db": .number(n.gainDb),
+            "quiz_threshold_db": .object(ListenerStats.byKind(n.quizThresholdDb.mapValues { .number($0) })),
             "q": .number(n.q), "signal": .string(n.signal.rawValue), "pulse": .bool(n.pulse),
             "profile": profile.map { .string($0) } ?? .null,
             "command": .string(argvOut.joined(separator: " ")),
@@ -608,45 +699,19 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
                     + "earq train answer \(runId) peak|dip once the round has ended (do not reveal the answer first)"),
         ])
     case "trial":
-        let p = try trainingProfile(a, st, cfg)
-        let windows = AutoEq.trainingWindows(p)
-        guard !windows.isEmpty else {
-            throw EarqError(
-                "no_training_window", "\(p.name) has no flat enough region for training (try another profile)")
+        if let token = a.opts["tournament-round"] {
+            guard a.opts.count == 1, a.pos.isEmpty, a.flags == ["wait"] else {
+                throw EarqError("usage", "--tournament-round must be used with --wait and no other arguments")
+            }
+            return try tournamentRound(token, env, client)
         }
-        let pinned = try a.int("window", range: 0...(windows.count - 1))
+        let p = try tournamentProfile ?? trainingProfile(a, st, cfg)
         let kind = try a.pick("kind", FaultKind.allCases) ?? .peak
-        let ops = try a.num("speed") ?? cfg.sweep.octavesPerSecond
-        guard ops > 0, ops <= 1 else { throw EarqError("usage", "--speed must be in (0, 1] octaves per second") }
-        let mag = abs(try a.num("gain") ?? 9)
-        guard mag >= 0.5, mag <= 12 else { throw EarqError("usage", "--gain must be within 0.5…12 dB") }
-        // catch trials are placed with the same Q, so their sweep is indistinguishable
-        let q = try a.num("q") ?? 4
-        guard q >= 0.5, q <= 20 else { throw EarqError("usage", "--q must be within 0.5…20") }
+        let (ops, mag, q) = try huntSettings(a, cfg)
         // Grading needs a stop frequency, so never fall back to broadband pink.
         let signal = try a.pick("signal", Signal.auditionCases) ?? cfg.sweep.signal.withFrequency
         let seed = try a.int("seed", range: -(1 << 53)...(1 << 53))
-        // The fault's audible onset never lands in the first seconds and leaves time afterwards to react, and
-        // the whole sweep stays clear of measured corrections and the excluded regions. The first window that
-        // fits wins; the choice never depends on the fault (kind or position).
-        func firstPlacement(in candidates: [AutoEq.TrainingWindow]) -> (
-            AutoEq.TrainingWindow, TrainingTiming.Placement
-        )? {
-            candidates.lazy.compactMap { w in
-                AutoEq.trainingPlacement(p, window: w, signal: signal, q: q, ops: ops).map { (w, $0) }
-            }.first
-        }
-        let selected = pinned.map { [windows[$0]] } ?? windows
-        guard
-            let (w, place) = firstPlacement(in: selected)
-                ?? (pinned == nil ? firstPlacement(in: AutoEq.trainingWindowCandidates(p)) : nil)
-        else {
-            let which = pinned.map { "window \($0)" } ?? "the available windows"
-            throw EarqError(
-                "usage",
-                "could not fit a sweep in \(which) at \(fmt(ops)) oct/s with this signal and Q; "
-                    + "try a slower --speed or higher --q")
-        }
+        let (w, place) = try huntPlacement(p, a, signal: signal, q: q, ops: ops)
         let lo = place.fcRange.lowerBound, hi = place.fcRange.upperBound
         var fc =
             try a.hz("fc")
@@ -698,6 +763,129 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
     case "result":
         return reveal(try findTrial(env, a.pos[0]))
     default: throw EarqError("usage", "unknown train subcommand \(sub)")
+    }
+}
+
+private func tournamentCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
+    guard let sub = argv.first else {
+        throw EarqError("usage", "train tournament needs a subcommand; run `earq help train tournament`")
+    }
+    let a = try Commands.args(["train", "tournament", sub], Array(argv.dropFirst()))
+    let tournament = TournamentStore(dir: env.paths.supportDir)
+    switch sub {
+    case "start":
+        let (st, cfg) = try store(env)
+        let p = try trainingProfile(a, st, cfg)
+        let names = (a.opts["signals"] ?? "").components(separatedBy: ",").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        let signals = names.compactMap(Signal.init(rawValue:)).filter(\.hasFrequency)
+        guard signals.count == names.count, Set(signals).count == signals.count else {
+            throw EarqError(
+                "usage",
+                "--signals needs a comma-separated list of distinct signals: "
+                    + Signal.auditionCases.map(\.rawValue).joined(separator: ","))
+        }
+        let trials = try a.int("trials", range: 2...64) ?? 4
+        let (speed, gain, q) = try huntSettings(a, cfg)
+        for signal in signals {
+            let (_, place) = try huntPlacement(p, a, signal: signal, q: q, ops: speed)
+            guard log2(place.toHz / place.fromHz) / speed <= 300 else {
+                throw EarqError("usage", "\(signal.rawValue) sweep would exceed 300 seconds; raise --speed")
+            }
+        }
+        return try tournament.locked {
+            guard try tournament.load()?.next == nil else {
+                throw EarqError("tournament_in_progress", "finish or abort the existing plan before starting a new one")
+            }
+            var rng = SystemRandomNumberGenerator()
+            let plan = TournamentPlan(
+                id: UUID().uuidString, profile: p.name, profileRev: p.rev,
+                signals: signals, gain: gain, q: q,
+                speed: speed, rounds: TournamentPlan.schedule(signals: signals, trials: trials, rng: &rng))
+            try tournament.save(plan)
+            return .object(plan.progress)
+        }
+    case "next":
+        let plan = try tournament.requirePlan()
+        var report = plan.progress
+        report["command"] =
+            plan.next.map { .string("earq train trial --tournament-round \(plan.token($0)) --wait") }
+            ?? .null
+        return .object(report)
+    case "status", "result":
+        func report() throws -> JSONValue {
+            let plan = try tournament.requirePlan()
+            let history = try ListenerStore(url: env.paths.listenerURL).load()
+            let scores = plan.scores(history)
+            let scored = scores.reduce(0) { $0 + $1.trials }
+            var report = plan.progress
+            report["signals"] = jsonValue(scores)
+            report["scored"] = .number(Double(scored))
+            if sub == "result" {
+                let signal = TournamentPlan.recommend(scores)
+                report["recommended_signal"] = signal.map { .string($0.rawValue) } ?? .null
+                var applied: [String: JSONValue] = [:]
+                if a.flags.contains("apply") {
+                    guard plan.next == nil, scored == plan.rounds.count, let signal else {
+                        throw EarqError(
+                            "tournament_incomplete",
+                            "finish all rounds, answer every stopped round, and keep their listener history before applying"
+                        )
+                    }
+                    let value = JSONValue.string(signal.rawValue)
+                    _ = try client.call("config", ["key": .string("sweep.signal"), "value": value])
+                    applied["sweep.signal"] = value
+                }
+                report["applied"] = .object(applied)
+            }
+            return .object(report)
+        }
+        return try a.flags.contains("apply") ? tournament.locked(report) : report()
+    case "abort":
+        return try tournament.locked { .object(["aborted": .bool(try tournament.abort())]) }
+    default: throw EarqError("usage", "unknown tournament subcommand \(sub)")
+    }
+}
+
+private func tournamentRound(_ token: String, _ env: CLIEnv, _ client: IPCClient) throws -> JSONValue {
+    let tournament = TournamentStore(dir: env.paths.supportDir)
+    return try tournament.locked {
+        var plan = try tournament.requirePlan()
+        guard let index = plan.next, token == plan.token(index) else {
+            throw EarqError("stale_tournament_round", "get the current command with earq train tournament next")
+        }
+        let (st, _) = try store(env)
+        var profile = try st.load(plan.profile)
+        guard profile.rev == plan.profileRev else {
+            throw EarqError("rev_mismatch", "the profile changed during the tournament; abort and start a new plan")
+        }
+        profile.name = plan.profile
+        let round = plan.rounds[index]
+        let result = try trainCmd(
+            [
+                "trial", "--wait", "--kind", round.kind.rawValue,
+                "--signal", round.signal.rawValue, "--gain", String(plan.gain),
+                "--q", String(plan.q), "--speed", String(plan.speed),
+            ], env, client, tournamentProfile: profile)
+        guard case .object(var report) = result, case .string(let runId)? = report["run_id"] else {
+            throw EarqError("internal", "tournament trial returned no run_id")
+        }
+        if report["status"] == .string("completed") || report["status"] == .string("stopped") {
+            _ = try findTrial(env, runId)
+            plan.rounds[index].runId = runId
+            try tournament.save(plan)
+        }
+        // Normal train answer/result can reveal this round after the user has responded.
+        for key in ["kind", "gain_db", "q"] { report.removeValue(forKey: key) }
+        if report["status"] == .string("stopped") {
+            report["note"] = .string(
+                "blind round: record the user's answer with earq train answer \(runId) peak|dip|none")
+        } else if report["status"] == .string("completed") {
+            report["note"] = .string("blind round finished without a stop; no answer is needed")
+        }
+        report["plan_id"] = .string(plan.id)
+        return .object(report)
     }
 }
 

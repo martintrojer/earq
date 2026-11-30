@@ -123,6 +123,19 @@ public enum Commands {
                 OptSpec(name: "unlock", kind: .flag, help: "allow editing a locked profile"),
             ]),
         CommandSpec(
+            path: ["profile", "simplify"], summary: "Fit adjacent EQ bands into fewer bands within an error budget.",
+            args: [profileArg()],
+            options: [
+                OptSpec(
+                    name: "max-error-db", kind: .number, help: "per-ear response error budget in dB",
+                    defaultValue: "0.5"),
+                OptSpec(
+                    name: "within-octaves", kind: .number, help: "maximum separation between band centres",
+                    defaultValue: "0.33"),
+                OptSpec(name: "dry-run", kind: .flag, help: "report the fit without writing or reloading"),
+                OptSpec(name: "if-rev", kind: .string, help: "refuse unless the stored rev matches"),
+            ]),
+        CommandSpec(
             path: ["profile", "export"], summary: "Export as AutoEq ParametricEQ.txt (JSON-wrapped unless --raw).",
             args: [profileArg()],
             options: [
@@ -263,6 +276,9 @@ public enum Commands {
                     defaultValue: "first window that fits"),
                 OptSpec(name: "fc", kind: .hz, help: "fix the fault frequency (testing only)"),
                 OptSpec(name: "seed", kind: .int, help: "reproducible random fault position"),
+                OptSpec(
+                    name: "tournament-round", kind: .string,
+                    help: "opaque round token from tournament next; use only with --wait"),
                 pulse, wait,
             ], daemon: true),
         CommandSpec(
@@ -275,6 +291,37 @@ public enum Commands {
             path: ["train", "result"],
             summary: "Graded trial: hit / miss / false alarm, fault position, reaction time.",
             args: [ArgSpec(name: "run_id", help: "training run id")]),
+
+        CommandSpec(
+            path: ["train", "tournament", "start"], summary: "Plan a blind, balanced comparison of test signals.",
+            args: [profileArg("profile (default: slot A)", required: false)],
+            options: [
+                OptSpec(
+                    name: "signals", kind: .string, help: "distinct frequency-bearing signals, comma-separated",
+                    required: true),
+                OptSpec(
+                    name: "trials", kind: .int, help: "fault trials per signal (2-64); catches are additional",
+                    defaultValue: "4"),
+                OptSpec(name: "gain", kind: .number, help: "fault size in dB (0.5-12)", defaultValue: "9"),
+                OptSpec(name: "q", kind: .number, help: "fault and sweep placement Q (0.5-20)", defaultValue: "4"),
+                OptSpec(
+                    name: "speed", kind: .number, help: "octaves per second (0-1]",
+                    defaultValue: "sweep.octaves_per_second"),
+            ]),
+        CommandSpec(
+            path: ["train", "tournament", "next"], summary: "Get the next blind command without playing it, or done."),
+        CommandSpec(
+            path: ["train", "tournament", "status"],
+            summary: "Show progress and scored rounds (stopped rounds need an answer)."),
+        CommandSpec(
+            path: ["train", "tournament", "result"], summary: "Compare scores and recommend a signal.",
+            options: [
+                OptSpec(
+                    name: "apply", kind: .flag,
+                    help: "set sweep.signal through earqd after all rounds finish and stops are answered")
+            ]),
+        CommandSpec(
+            path: ["train", "tournament", "abort"], summary: "Clear the plan without deleting listener history."),
 
         CommandSpec(
             path: ["listener", "show"],
@@ -295,7 +342,7 @@ public enum Commands {
 
     /// Longest command path matching the leading words of argv.
     public static func match(_ argv: [String]) -> CommandSpec? {
-        for n in stride(from: min(argv.count, 2), through: 1, by: -1) {
+        for n in stride(from: min(argv.count, all.map { $0.path.count }.max() ?? 0), through: 1, by: -1) {
             if let s = spec(Array(argv.prefix(n))) { return s }
         }
         return nil
@@ -310,7 +357,11 @@ public enum Commands {
     /// Parse argv (after the command path) strictly against the command's spec.
     static func args(_ path: [String], _ argv: [String]) throws -> Args {
         guard let s = spec(path) else {
-            let subs = all.filter { $0.path.first == path.first && $0.path.count > 1 }.map { $0.path[1] }
+            let prefix = path.dropLast()
+            let subs = Set(
+                all.filter { $0.path.starts(with: prefix) && $0.path.count >= path.count }
+                    .map { $0.path[path.count - 1] }
+            ).sorted()
             throw EarqError(
                 "usage",
                 "unknown command \(path.joined(separator: " "))"
