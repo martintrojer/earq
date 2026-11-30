@@ -1,0 +1,274 @@
+import Foundation
+@_exported import earq_dsp
+
+// MARK: - Profile
+
+public enum BandType: String, Codable, Sendable { case peak, lowshelf, highshelf }
+public enum BandChannel: String, Codable, Sendable { case both, left, right }
+
+public struct Band: Codable, Equatable, Sendable {
+    public var id: String
+    public var type: BandType
+    public var fcHz: Double
+    public var gainDb: Double
+    public var q: Double
+    public var channel: BandChannel
+    public var enabled: Bool
+
+    public init(id: String, type: BandType, fcHz: Double, gainDb: Double, q: Double,
+                channel: BandChannel = .both, enabled: Bool = true) {
+        self.id = id; self.type = type; self.fcHz = fcHz; self.gainDb = gainDb
+        self.q = q; self.channel = channel; self.enabled = enabled
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, type, q, channel, enabled
+        case fcHz = "fc_hz", gainDb = "gain_db"
+    }
+}
+
+public struct Tilt: Codable, Equatable, Sendable {
+    public var db: Double
+    public var excludeMid: Bool
+    public init(db: Double = 0, excludeMid: Bool = false) { self.db = db; self.excludeMid = excludeMid }
+    enum CodingKeys: String, CodingKey { case db, excludeMid = "exclude_mid" }
+}
+
+public struct Profile: Codable, Equatable, Sendable {
+    public var name: String
+    public var preampDb: Double
+    public var locked: Bool
+    public var rev: String
+    public var tilt: Tilt
+    public var bands: [Band]
+    public var source: String?
+
+    public init(name: String, preampDb: Double = 0, locked: Bool = false, rev: String = "0",
+                tilt: Tilt = Tilt(), bands: [Band] = [], source: String? = nil) {
+        self.name = name; self.preampDb = preampDb; self.locked = locked; self.rev = rev
+        self.tilt = tilt; self.bands = bands; self.source = source
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, locked, rev, tilt, bands, source
+        case preampDb = "preamp_db"
+    }
+}
+
+// MARK: - Config
+
+public enum EarqState: String, Codable, Sendable { case a, b, off, detached }
+public enum HeadroomMode: String, Codable, Sendable { case profile, auto }
+
+public struct Config: Codable, Equatable, Sendable {
+    public struct Slots: Codable, Equatable, Sendable {
+        public var a: String?
+        public var b: String?
+        public init(a: String? = nil, b: String? = nil) { self.a = a; self.b = b }
+    }
+    public struct Output: Codable, Equatable, Sendable {
+        public var device: String?
+        public init(device: String? = nil) { self.device = device }
+    }
+    public struct Input: Codable, Equatable, Sendable {
+        public var source: String
+        public init(source: String = "com.apple.Music") { self.source = source }
+    }
+    public struct Switch: Codable, Equatable, Sendable {
+        public var crossfadeMs: Double
+        public init(crossfadeMs: Double = 10) { self.crossfadeMs = crossfadeMs }
+        enum CodingKeys: String, CodingKey { case crossfadeMs = "crossfade_ms" }
+    }
+    public struct Headroom: Codable, Equatable, Sendable {
+        public var mode: HeadroomMode
+        public init(mode: HeadroomMode = .profile) { self.mode = mode }
+    }
+    public struct Profiles: Codable, Equatable, Sendable {
+        public var dir: String
+        public init(dir: String = "~/Library/Application Support/earq/profiles") { self.dir = dir }
+    }
+    public struct AutoEq: Codable, Equatable, Sendable {
+        public var source: String
+        public var measurers: [String]
+        public var formFactor: String?
+        public var cacheDir: String
+        public init(source: String = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results",
+                    measurers: [String] = [], formFactor: String? = nil,
+                    cacheDir: String = "~/Library/Application Support/earq/autoeq-cache") {
+            self.source = source; self.measurers = measurers
+            self.formFactor = formFactor; self.cacheDir = cacheDir
+        }
+        enum CodingKeys: String, CodingKey {
+            case source, measurers
+            case formFactor = "form_factor", cacheDir = "cache_dir"
+        }
+    }
+    public struct Sweep: Codable, Equatable, Sendable {
+        public var signal: String
+        public var octavesPerSecond: Double
+        public var reactionMs: Double
+        public var auditionWidthOctaves: Double
+        public var levelDbfs: Double
+        public var peakHotkey: String
+        public var dipHotkey: String
+        public var stopHotkey: String
+        public init(signal: String = "pink-third", octavesPerSecond: Double = 0.12,
+                    reactionMs: Double = 1500, auditionWidthOctaves: Double = 0.67,
+                    levelDbfs: Double = -45, peakHotkey: String = "ctrl+opt+cmd+p",
+                    dipHotkey: String = "ctrl+opt+cmd+d", stopHotkey: String = "ctrl+opt+cmd+x") {
+            self.signal = signal; self.octavesPerSecond = octavesPerSecond
+            self.reactionMs = reactionMs; self.auditionWidthOctaves = auditionWidthOctaves
+            self.levelDbfs = levelDbfs; self.peakHotkey = peakHotkey
+            self.dipHotkey = dipHotkey; self.stopHotkey = stopHotkey
+        }
+        enum CodingKeys: String, CodingKey {
+            case signal
+            case octavesPerSecond = "octaves_per_second", reactionMs = "reaction_ms"
+            case auditionWidthOctaves = "audition_width_octaves", levelDbfs = "level_dbfs"
+            case peakHotkey = "peak_hotkey", dipHotkey = "dip_hotkey", stopHotkey = "stop_hotkey"
+        }
+    }
+    public struct Log: Codable, Equatable, Sendable {
+        public var level: String
+        public init(level: String = "info") { self.level = level }
+    }
+
+    public var state: EarqState
+    public var slots: Slots
+    public var output: Output
+    public var input: Input
+    public var `switch`: Switch
+    public var headroom: Headroom
+    public var profiles: Profiles
+    public var autoeq: AutoEq
+    public var sweep: Sweep
+    public var log: Log
+    public var launchAtLogin: Bool
+
+    public init(state: EarqState = .detached, slots: Slots = .init(), output: Output = .init(),
+                input: Input = .init(), switch sw: Switch = .init(), headroom: Headroom = .init(),
+                profiles: Profiles = .init(), autoeq: AutoEq = .init(), sweep: Sweep = .init(),
+                log: Log = .init(), launchAtLogin: Bool = true) {
+        self.state = state; self.slots = slots; self.output = output; self.input = input
+        self.switch = sw; self.headroom = headroom; self.profiles = profiles
+        self.autoeq = autoeq; self.sweep = sweep; self.log = log; self.launchAtLogin = launchAtLogin
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case state, slots, output, input, `switch`, headroom, profiles, autoeq, sweep, log
+        case launchAtLogin = "launch_at_login"
+    }
+
+    /// Missing keys fall back to defaults so hand-edited partial configs load.
+    public init(from decoder: Decoder) throws {
+        let d = Config()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        state = try c.decodeIfPresent(EarqState.self, forKey: .state) ?? d.state
+        slots = try c.decodeIfPresent(Slots.self, forKey: .slots) ?? d.slots
+        output = try c.decodeIfPresent(Output.self, forKey: .output) ?? d.output
+        input = try c.decodeIfPresent(Input.self, forKey: .input) ?? d.input
+        `switch` = try c.decodeIfPresent(Switch.self, forKey: .switch) ?? d.switch
+        headroom = try c.decodeIfPresent(Headroom.self, forKey: .headroom) ?? d.headroom
+        profiles = try c.decodeIfPresent(Profiles.self, forKey: .profiles) ?? d.profiles
+        autoeq = try c.decodeIfPresent(AutoEq.self, forKey: .autoeq) ?? d.autoeq
+        sweep = try c.decodeIfPresent(Sweep.self, forKey: .sweep) ?? d.sweep
+        log = try c.decodeIfPresent(Log.self, forKey: .log) ?? d.log
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
+    }
+}
+
+// MARK: - Tone / marks
+
+public struct Mark: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable { case peak, dip }
+    public var runId: String
+    public var kind: Kind
+    public var rawHz: Double
+    public var adjustedHz: Double
+    public var timestampMs: Double
+    public init(runId: String, kind: Kind, rawHz: Double, adjustedHz: Double, timestampMs: Double) {
+        self.runId = runId; self.kind = kind; self.rawHz = rawHz
+        self.adjustedHz = adjustedHz; self.timestampMs = timestampMs
+    }
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case runId = "run_id", rawHz = "raw_hz", adjustedHz = "adjusted_hz", timestampMs = "timestamp_ms"
+    }
+}
+
+public struct ToneStatus: Codable, Equatable, Sendable {
+    public var runId: String?
+    public var status: String   // idle | running | armed_required
+    public var currentHz: Double?
+    public var holdSilence: Bool
+    public var marks: [Mark]
+    public init(runId: String? = nil, status: String = "idle", currentHz: Double? = nil,
+                holdSilence: Bool = false, marks: [Mark] = []) {
+        self.runId = runId; self.status = status; self.currentHz = currentHz
+        self.holdSilence = holdSilence; self.marks = marks
+    }
+    enum CodingKeys: String, CodingKey {
+        case status, marks
+        case runId = "run_id", currentHz = "current_hz", holdSilence = "hold_silence"
+    }
+}
+
+// MARK: - IPC
+
+/// Minimal JSON value for free-form IPC params/results.
+public enum JSONValue: Codable, Equatable, Sendable {
+    case null, bool(Bool), number(Double), string(String)
+    case array([JSONValue]), object([String: JSONValue])
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let v = try? c.decode(Bool.self) { self = .bool(v) }
+        else if let v = try? c.decode(Double.self) { self = .number(v) }
+        else if let v = try? c.decode(String.self) { self = .string(v) }
+        else if let v = try? c.decode([JSONValue].self) { self = .array(v) }
+        else { self = .object(try c.decode([String: JSONValue].self)) }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .null: try c.encodeNil()
+        case .bool(let v): try c.encode(v)
+        case .number(let v): try c.encode(v)
+        case .string(let v): try c.encode(v)
+        case .array(let v): try c.encode(v)
+        case .object(let v): try c.encode(v)
+        }
+    }
+}
+
+public struct IPCRequest: Codable, Equatable, Sendable {
+    public var id: String
+    public var method: String            // e.g. "use", "slots", "config", "tone.sweep", "status"
+    public var params: [String: JSONValue]
+    public init(id: String = UUID().uuidString, method: String, params: [String: JSONValue] = [:]) {
+        self.id = id; self.method = method; self.params = params
+    }
+}
+
+public struct IPCError: Codable, Equatable, Sendable {
+    public var code: String              // e.g. "daemon_not_running", "locked", "rev_mismatch"
+    public var message: String
+    public init(code: String, message: String) { self.code = code; self.message = message }
+}
+
+public struct IPCResponse: Codable, Equatable, Sendable {
+    public var id: String
+    public var ok: Bool
+    public var result: JSONValue?
+    public var error: IPCError?
+    public init(id: String, ok: Bool, result: JSONValue? = nil, error: IPCError? = nil) {
+        self.id = id; self.ok = ok; self.result = result; self.error = error
+    }
+    public static func success(id: String, _ result: JSONValue? = nil) -> IPCResponse {
+        .init(id: id, ok: true, result: result)
+    }
+    public static func failure(id: String, code: String, message: String) -> IPCResponse {
+        .init(id: id, ok: false, error: IPCError(code: code, message: message))
+    }
+}
