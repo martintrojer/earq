@@ -77,6 +77,7 @@ final class SimulatedBackend: AudioBackend {
         if snapshot.aggregateReady && (dev == nil || aggregateUID != outputUID) {
             guard destroyAggregate() else { return false }
         }
+        if snapshot.aggregateReady { resumeRetainedIOProc(&snapshot) }
         let create = !snapshot.aggregateReady && dev != nil
         let m = tapSource.map(matching) ?? []
         var attach = dev != nil && tapSource != nil && (tapSource == .system || !m.isEmpty)

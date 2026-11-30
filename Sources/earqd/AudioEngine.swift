@@ -184,6 +184,13 @@ func destroyQuiescingIOProc(_ snapshot: inout AudioSnapshot, _ destroy: () -> OS
     return true
 }
 
+/// A route teardown was canceled (the desired route is the retained aggregate again) after the
+/// stop was confirmed but before the IOProc could be destroyed. That IOProc is quiesced and still
+/// valid, so clear the teardown error and let the daemon resume it; nothing else would retry it.
+func resumeRetainedIOProc(_ snapshot: inout AudioSnapshot) {
+    if !snapshot.ioRunning && snapshot.ioStopError != nil { snapshot.ioStopError = nil }
+}
+
 // MARK: - Core Audio backend
 
 /// Persistent private aggregate (clock master = output.device) + dynamic private process tap.
@@ -320,6 +327,7 @@ final class CoreAudioBackend: AudioBackend {
             aggregateID != kAudioObjectUnknown
             && (dev == nil || snapshot.aggregateError != nil || outputUID != aggregateOutputUID)
         if aggregateStale && !destroyAggregate() { return false }
+        if aggregateID != kAudioObjectUnknown { resumeRetainedIOProc(&snapshot) }
         snapshot.outputUID = outputUID
         snapshot.outputPresent = dev != nil
         snapshot.outputName = dev.flatMap { CA.string($0, kAudioObjectPropertyName) }
