@@ -123,6 +123,42 @@ func sweepSamplesAndMarksFollowRenderedClock(_ downward: Bool) throws {
     #expect(output.max()! < 0.01)
 }
 
+@Test func replacingToneFadesItsLimitedWaveformThenStartsTheLatestRun() throws {
+    let dsp = try DSP(8000), reference = try DSP(8000)
+    defer { earq_engine_destroy(dsp.e); earq_engine_destroy(reference.e) }
+    var old = sweep(level: -20)
+    for engine in [dsp, reference] {
+        try #require(earq_tone_start_sweep(engine.e, &old, 1) == EARQ_OK)
+        _ = engine.render(403) // next sample remains near the positive ceiling
+    }
+    var new = sweep(from: 700, to: 700)
+    try #require(earq_tone_start_sweep(dsp.e, &new, 2) == EARQ_OK)
+    let first = dsp.render(150, block: 79).0
+    var mark = earq_mark()
+    #expect(earq_tone_mark_at(dsp.e, true, &mark) == EARQ_ERR_INVALID)
+    new.from_hz = 600; new.to_hz = 600
+    try #require(earq_tone_start_sweep(dsp.e, &new, 3) == EARQ_OK)
+    let next = dsp.render(480, block: 113).0
+    let tail = first + Array(next.prefix(250))
+    let original = reference.render(400).0
+    let error = zip(tail, original).enumerated().map { i, pair in
+        abs(pair.0 - pair.1 * Float(399 - i) / 399)
+    }.max()!
+    #expect(error < 1e-7)
+    try #require(earq_tone_stop(reference.e) == EARQ_OK)
+    try #require(earq_tone_start_sweep(reference.e, &new, 3) == EARQ_OK)
+    let restarted = Array(next.dropFirst(250)) == reference.render(230, block: 17).0
+    #expect(restarted)
+    try #require(earq_tone_mark_at(dsp.e, true, &mark) == EARQ_OK)
+    #expect(mark.run_id == 3 && mark.raw_hz == 600 && mark.timestamp_ms == 28.625)
+
+    try #require(earq_tone_start_sweep(dsp.e, &old, 4) == EARQ_OK)
+    _ = dsp.render(10) // begin another handoff, then emergency-stop both runs
+    try #require(earq_tone_stop(dsp.e) == EARQ_OK)
+    #expect(dsp.render(512).0.allSatisfy { $0 == 0 })
+    #expect(!earq_tone_active(dsp.e))
+}
+
 @Test func selectedToneBaseIsPinnedAndDoesNotChangeMusicPreset() throws {
     let dsp = try DSP(8000)
     defer { earq_engine_destroy(dsp.e) }
@@ -140,16 +176,17 @@ func sweepSamplesAndMarksFollowRenderedClock(_ downward: Bool) throws {
     p.base = EARQ_TONE_BASE_CURRENT
     try #require(earq_tone_start_sweep(dsp.e, &p, 2) == EARQ_OK)
     let current = dsp.render(4000).0
-    #expect(abs(20 * log10(rms(current[500..<3500])) + 51) < 1e-5)
+    // While replacing a live tone, the first 400 frames are its fade-out.
+    #expect(abs(20 * log10(rms(current[900..<3900])) + 51) < 1e-5)
     var a = audition()
     a.base = EARQ_TONE_BASE_B
     try #require(earq_tone_start_audition(dsp.e, &a, 3) == EARQ_OK)
     let auditionB = dsp.render(4000).0
-    #expect(abs(20 * log10(rms(auditionB[500..<3500])) + 63) < 1e-5)
+    #expect(abs(20 * log10(rms(auditionB[900..<3900])) + 63) < 1e-5)
     a.base = EARQ_TONE_BASE_OFF
     try #require(earq_tone_start_audition(dsp.e, &a, 4) == EARQ_OK)
     let flat = dsp.render(4000).0
-    #expect(abs(20 * log10(rms(flat[500..<3500])) + 45) < 1e-5)
+    #expect(abs(20 * log10(rms(flat[900..<3900])) + 45) < 1e-5)
     try #require(earq_tone_stop(dsp.e) == EARQ_OK)
     let music = dsp.render(1, left: [0.5]).0[0]
     #expect(abs(Double(music) - 0.5 * pow(10, -6.0 / 20)) < 1e-7)

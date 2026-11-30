@@ -70,7 +70,8 @@ void earq_chain_destroy(earq_chain *chain);
 /* One serialized control context per engine for all calls except render and
  * the atomic peak/clip queries. Render has exactly one consumer. Destroy and
  * set_sample_rate require quiesced IO; a successful rate change rebuilds both
- * slots, reinitializes render state and cancels any tone/hold. */
+ * slots, reinitializes render state and cancels any tone/hold. Playback fades
+ * in on resume without waiting for the new filter state to settle. */
 earq_engine *earq_engine_create(double sample_rate, uint32_t max_frames);
 void earq_engine_destroy(earq_engine *engine);
 earq_status earq_engine_set_sample_rate(earq_engine *engine, double sample_rate);
@@ -83,7 +84,8 @@ earq_status earq_engine_publish(earq_engine *engine, uint32_t slot, earq_chain *
  * then fades linearly. Zero switches immediately. Live edits use the last
  * configured fade time. Pending music transitions wait while a tone plays. */
 earq_status earq_engine_set_state(earq_engine *engine, uint32_t state, double crossfade_ms);
-/* Free retired chains the IOProc has advanced past. Returns number freed. */
+/* Free retired chains not referenced by a pending or in-flight publication.
+ * Can reclaim superseded chains even with IO stopped. Returns number freed. */
 uint32_t earq_engine_reclaim(earq_engine *engine);
 
 /* Real-time render of up to max_frames planar float32 frames. NULL input
@@ -94,6 +96,8 @@ void earq_engine_render(earq_engine *engine,
 
 /* Tone/sweep/audition control is sample-counted. Music is inaudible during
  * the run, and resumes after the final sample unless hold_silence is set.
+ * A replacement fades the outgoing burst to zero (up to 50 ms), then starts
+ * the latest requested run. Its mark clock starts with its first sample.
  * Fractional-octave requests are rejected if either upper edge reaches
  * Nyquist. Sweep duration is limited to 300 s (fixed frequency: 2.5 s). */
 typedef enum {

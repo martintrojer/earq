@@ -64,8 +64,10 @@ struct earq_engine {
     eq_program wanted;
     unsigned active_path;
     uint32_t wanted_fade, warm_left, fade_left, fade_total;
-    bool dirty;
+    bool dirty, resuming;
     tone_render playing;
+    tone_program queued_tone;
+    uint32_t tone_tail_left, tone_tail_length;
 };
 
 static const earq_chain *selected(const earq_engine *e) {
@@ -125,15 +127,22 @@ earq_engine *earq_engine_create(double sr, uint32_t max_frames) {
     return e;
 }
 
-static uint32_t reap_chains(earq_engine *e, uint64_t ack) {
-    earq_chain **p = &e->retired;
-    while (*p && (*p)->retired_at > ack) p = &(*p)->next_retired;
+static uint32_t reap_chains(earq_engine *e) {
     uint32_t freed = 0;
+    earq_chain **p = &e->retired;
     while (*p) {
         earq_chain *old = *p;
-        *p = old->next_retired;
-        earq_chain_destroy(old);
-        ++freed;
+        // Unread superseded snapshots were dropped by publish; consumed
+        // snapshots may still be in flight until their epoch is acknowledged.
+        const request *r = e->requests;
+        while (r && r->music != old) r = r->next;
+        if (r) {
+            p = &old->next_retired;
+        } else {
+            *p = old->next_retired;
+            earq_chain_destroy(old);
+            ++freed;
+        }
     }
     return freed;
 }
@@ -142,13 +151,13 @@ uint32_t earq_engine_reclaim(earq_engine *e) {
     if (!e) return 0;
     uint64_t ack = atomic_load_explicit(&e->ack, memory_order_acquire);
     reap_requests(e, ack);
-    return reap_chains(e, ack);
+    return reap_chains(e);
 }
 
 static void discard_requests(earq_engine *e) { // IO quiesced
     atomic_store_explicit(&e->mailbox, NULL, memory_order_relaxed);
     reap_requests(e, UINT64_MAX);
-    reap_chains(e, UINT64_MAX);
+    reap_chains(e);
 }
 
 void earq_engine_destroy(earq_engine *e) {
@@ -176,10 +185,13 @@ earq_status earq_engine_set_sample_rate(earq_engine *e, double sr) {
     }
     e->tone = (tone_program){0};
     e->playing = (tone_render){0};
+    e->queued_tone = (tone_program){0};
+    e->tone_tail_left = 0;
     memset(e->paths, 0, sizeof e->paths);
     e->wanted = (eq_program){0};
     e->active_path = e->warm_left = e->fade_left = 0;
     e->dirty = false;
+    e->resuming = true;
     atomic_store_explicit(&e->clock, 0, memory_order_relaxed);
     atomic_store_explicit(&e->peak, 0, memory_order_relaxed);
     atomic_store_explicit(&e->clipped, false, memory_order_relaxed);
@@ -188,7 +200,7 @@ earq_status earq_engine_set_sample_rate(earq_engine *e, double sr) {
 }
 
 earq_status earq_engine_publish(earq_engine *e, uint32_t slot, earq_chain *c) {
-    if (!e || slot > 1 || (c && (c->sample_rate != e->sr || c->retired_at || c == e->slots[1 - slot])))
+    if (!e || slot > 1 || (c && (c->sample_rate != e->sr || c->retired || c == e->slots[1 - slot])))
         return EARQ_ERR_INVALID;
     earq_chain *old = e->slots[slot];
     if (c == old) return EARQ_OK;
@@ -198,7 +210,7 @@ earq_status earq_engine_publish(earq_engine *e, uint32_t slot, earq_chain *c) {
     if (e->state == slot) e->off_gain = c ? c->program.gain : 1;
     publish(e, p);
     if (old) {
-        old->retired_at = e->epoch;
+        old->retired = true;
         old->next_retired = e->retired;
         e->retired = old;
     }
@@ -248,9 +260,14 @@ static void prepare_transition(earq_engine *e) {
         for (uint32_t i = prefix; i < new->program.count[ch]; ++i)
             if (new->program.settle[ch][i] > e->warm_left) e->warm_left = new->program.settle[ch][i];
     }
+    // After a rate change there is no audible old path to preserve. Start
+    // the fade-in immediately, and keep that policy until a path takes over
+    // in case a tone interrupts this fade and it must restart.
+    if (e->resuming) e->warm_left = 0;
     e->fade_total = e->wanted_fade;
     if (!e->fade_total) {
         e->active_path ^= 1;
+        e->resuming = false;
         e->warm_left = 0;
     } else if (!e->warm_left) {
         e->fade_left = e->fade_total;
@@ -288,14 +305,37 @@ static void receive_request(earq_engine *e) {
         e->dirty = true;
     }
     e->wanted_fade = p->fade;
-    tone_render *r = &e->playing;
-    if (r->program.serial != p->tone.serial) {
-        r->program = p->tone;
-        r->segment = r->frame = 0;
-        if (r->program.total) reset_segment(r);
-    }
+    if (p->tone.total && p->tone.start_epoch != e->playing.program.start_epoch &&
+        p->tone.start_epoch != e->queued_tone.start_epoch) e->queued_tone = p->tone;
     // Release only after the last dereference of the request and its chain.
     atomic_store_explicit(&e->ack, p->epoch, memory_order_release);
+}
+
+static void prepare_tone_handoff(earq_engine *e) {
+    uint64_t stop = atomic_load_explicit(&e->stop_epoch, memory_order_acquire);
+    tone_render *r = &e->playing;
+    if (r->program.start_epoch <= stop) {
+        r->program.total = 0;
+        r->program.hold_silence = false;
+        e->tone_tail_left = 0;
+    }
+    if (e->queued_tone.start_epoch <= stop) e->queued_tone.total = 0;
+    if (e->queued_tone.total && !e->tone_tail_left && r->frame < r->program.total &&
+        r->offset > 0 && r->offset < r->program.burst) {
+        // Keep the current generator/filters running; don't extend the fade
+        // past the current burst or restart it when a newer request arrives.
+        uint32_t remaining = r->program.burst - r->offset;
+        uint32_t limit = r->program.envelope;
+        e->tone_tail_left = e->tone_tail_length = remaining < limit ? remaining : limit;
+    }
+}
+
+static void start_queued_tone(earq_engine *e) {
+    tone_render *r = &e->playing;
+    r->program = e->queued_tone;
+    e->queued_tone.total = 0;
+    r->segment = r->frame = 0;
+    reset_segment(r);
 }
 
 static const earq_chain *tone_base(const earq_engine *e, earq_tone_base base, double *flat) {
@@ -541,14 +581,12 @@ void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r,
                         float *out_l, float *out_r, uint32_t frames) {
     if (!e || frames > e->max_frames || !frames) return;
     receive_request(e);
-    tone_program *t = &e->playing.program;
-    if (t->start_epoch <= atomic_load_explicit(&e->stop_epoch, memory_order_acquire)) {
-        t->total = 0;
-        t->hold_silence = false;
-    }
+    prepare_tone_handoff(e);
+    const tone_program *t = &e->playing.program;
     bool clipped = false;
     double peak = 0;
     for (uint32_t i = 0; i < frames; ++i) {
+        if (e->queued_tone.total && !e->tone_tail_left) start_queued_tone(e);
         bool tone_playing = e->playing.frame < t->total;
         if (!tone_playing) {
             prepare_transition(e);
@@ -574,12 +612,21 @@ void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r,
             }
         }
         if (e->warm_left && !--e->warm_left) e->fade_left = e->fade_total;
-        else if (e->fade_left && !--e->fade_left) e->active_path ^= 1;
+        else if (e->fade_left && !--e->fade_left) {
+            e->active_path ^= 1;
+            e->resuming = false;
+        }
 
-        double ceiling = 1;
+        double ceiling = 1, tail_gain = 1;
         if (tone_playing) {
             tone_tick(&e->playing, e->sr, y);
             ceiling = TONE_CEILING;
+            // Fade the limited waveform so heavy boosts cannot pin the tail
+            // to the ceiling until its last sample.
+            if (e->tone_tail_left) {
+                uint32_t left = --e->tone_tail_left;
+                tail_gain = left ? (double)left / (e->tone_tail_length - 1) : 0;
+            }
         } else if (t->hold_silence) {
             y[0] = y[1] = 0;
         }
@@ -597,8 +644,8 @@ void earq_engine_render(earq_engine *e, const float *in_l, const float *in_r,
                 }
             }
         }
-        if (out_l) out_l[i] = (float)y[0];
-        if (out_r) out_r[i] = (float)y[1];
+        if (out_l) out_l[i] = (float)(tail_gain * y[0]);
+        if (out_r) out_r[i] = (float)(tail_gain * y[1]);
     }
     meter(e, peak, clipped);
     atomic_store_explicit(&e->clock, ((uint64_t)e->playing.program.serial << 32) | e->playing.frame,

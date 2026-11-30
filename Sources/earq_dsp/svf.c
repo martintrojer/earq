@@ -116,7 +116,7 @@ earq_chain *earq_chain_create(const earq_chain_desc *d, double sr) {
         c->sample_rate = sr;
         c->desc = *d;
         c->next_retired = NULL;
-        c->retired_at = 0;
+        c->retired = false;
         build_program(&c->program, d, sr);
     }
     return c;

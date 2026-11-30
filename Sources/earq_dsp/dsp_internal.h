@@ -22,7 +22,7 @@ struct earq_chain {
     earq_chain_desc desc;
     eq_program program;
     struct earq_chain *next_retired;
-    uint64_t retired_at;
+    bool retired;
 };
 
 bool valid_rate(double sr);

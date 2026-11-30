@@ -52,9 +52,9 @@ import earq_dsp
     let first = dsp.render(80, left: ones).0
     #expect(earq_engine_reclaim(dsp.e) == 1)
     for db in [-18.0, -20, -26, -12] { try dsp.publish(chain(preamp: db)) }
-    #expect(earq_engine_reclaim(dsp.e) == 0)
-    let rest = dsp.render(880, left: ones, block: 300).0
     #expect(earq_engine_reclaim(dsp.e) == 4)
+    let rest = dsp.render(880, left: ones, block: 300).0
+    #expect(earq_engine_reclaim(dsp.e) == 0)
     let gains = [1.0, pow(10, -6.0 / 20), pow(10, -12.0 / 20)]
     let expected = (0..<960).map { i -> Float in
         let phase = i / 480, fraction = Double(i % 480 + 1) / 480
@@ -63,6 +63,20 @@ import earq_dsp
     #expect(zip(first + rest, expected).map { abs($0 - $1) }.max()! < 1e-7)
     try #require(earq_engine_set_state(dsp.e, 2, 10) == EARQ_OK)
     #expect(dsp.render(1, left: ones).0 == [expected.last!])
+}
+
+@Test(arguments: [false, true])
+func idleReclaimFreesSupersededChainsWithoutRender(_ activeSlot: Bool) throws {
+    let dsp = try DSP()
+    defer { earq_engine_destroy(dsp.e) }
+    if activeSlot { try #require(earq_engine_set_state(dsp.e, 1, 0) == EARQ_OK) }
+    try dsp.publish(chain(preamp: -1), slot: 1)
+    _ = dsp.render(1)
+    for db in 2...100 { try dsp.publish(chain(preamp: -Double(db % 30)), slot: 1) }
+    #expect(earq_engine_reclaim(dsp.e) == 99)
+    let resumed = dsp.render(1, left: [0.5]).0[0]
+    #expect(abs(Double(resumed) - (activeSlot ? 0.5 * pow(10, -10.0 / 20) : 0.5)) < 1e-7)
+    #expect(earq_engine_reclaim(dsp.e) == 0)
 }
 
 @Test func concurrentPublicationAndReclaimDuringRender() throws {
@@ -115,6 +129,30 @@ import earq_dsp
     #expect(abs(earq_engine_read_peak(dsp.e) - 0.9 * pow(10, 6.0 / 20)) < 1e-7)
     #expect(earq_engine_read_peak(dsp.e) == 0)
     #expect(earq_engine_clipped(dsp.e))
+}
+
+@Test(arguments: [false, true])
+func rateChangeFadesInImmediatelyEvenWithSlowBassFilter(_ interruptWithTone: Bool) throws {
+    let dsp = try DSP()
+    defer { earq_engine_destroy(dsp.e) }
+    try dsp.publish(chain([band(EARQ_BAND_PEAK, 30, 12, 4)]))
+    try #require(earq_engine_set_state(dsp.e, 0, 10) == EARQ_OK)
+    _ = dsp.render(48_000, left: (0..<48_000).map { Float(0.1 * cos(Double($0) * .pi / 800)) })
+    try #require(earq_engine_set_sample_rate(dsp.e, 96_000) == EARQ_OK)
+    if interruptWithTone {
+        _ = dsp.render(1, left: [0.1]) // start the resume fade before interrupting it
+        var tone = earq_sweep_params(signal: EARQ_SIG_SINE, channel: EARQ_CH_BOTH,
+                                     from_hz: 1000, to_hz: 1000, octaves_per_second: 1,
+                                     level_dbfs: -45, hold_silence: false, base: EARQ_TONE_BASE_OFF)
+        try #require(earq_tone_start_sweep(dsp.e, &tone, 1) == EARQ_OK)
+        _ = dsp.render(1)
+        try #require(earq_tone_stop(dsp.e) == EARQ_OK)
+    }
+    let input = (0..<1920).map { Float(0.1 * cos(Double($0) * .pi / 1600)) }
+    let resumed = dsp.render(input.count, left: input).0
+    #expect(abs(resumed[0]) > 0 && abs(resumed[0]) < 0.001)
+    #expect(abs(resumed[240]) > 0.015)
+    #expect(abs(resumed[1600]) > 0.08)
 }
 
 @Test func sampleRateChangeRebuildsSlotsAndAbortsTone() throws {
