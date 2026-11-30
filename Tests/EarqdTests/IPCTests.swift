@@ -337,6 +337,7 @@ struct IPCTests {
         let lines = data.split(separator: 0x0A).map { try? JSONDecoder().decode(IPCResponse.self, from: Data($0)) }
         #expect(lines.count == 2)
         #expect(lines.first??.error?.code == "bad_request")
+        #expect(lines.first??.id == nil)  // no id to echo: omitted, not ""
         #expect(lines.last??.ok == true && lines.last??.id == "7")
         #expect(d.error("frobnicate") == "unknown_method")
     }

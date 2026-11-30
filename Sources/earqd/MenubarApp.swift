@@ -369,19 +369,25 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let hpMenu = submenu(menu, "Headphone: \(m.headphone ?? "none")")
         if m.headphones.isEmpty { _ = add(hpMenu, "No headphones yet", enabled: false) }
         for h in m.headphones {
-            _ = add(hpMenu, h, #selector(selectHeadphone(_:)), rep: h, on: m.headphone == h)
+            _ = add(hpMenu, h, #selector(selectHeadphone(_:)), rep: HeadphoneChoice(name: h), on: m.headphone == h)
         }
         hpMenu.addItem(.separator())
-        _ = add(hpMenu, "None (all profiles)", #selector(selectHeadphone(_:)), rep: "", on: m.headphone == nil)
+        _ = add(
+            hpMenu, "None (all profiles)", #selector(selectHeadphone(_:)), rep: HeadphoneChoice(name: nil),
+            on: m.headphone == nil)
 
         for (i, label) in [(0, "Slot A profile"), (1, "Slot B profile")] {
             let sub = submenu(menu, label + (m.slotErrors[i] != nil ? " ⚠︎" : ""))
             if m.profiles.isEmpty { _ = add(sub, "No profiles in \(m.profilesDir)", enabled: false) }
             for p in m.profiles {
-                _ = add(sub, disp(p), #selector(assignSlot(_:)), rep: [i == 0 ? "a" : "b", p], on: m.slotNames[i] == p)
+                _ = add(
+                    sub, disp(p), #selector(assignSlot(_:)), rep: SlotChoice(slot: i == 0 ? "a" : "b", profile: p),
+                    on: m.slotNames[i] == p)
             }
             sub.addItem(.separator())
-            _ = add(sub, "None", #selector(assignSlot(_:)), rep: [i == 0 ? "a" : "b", ""], on: m.slotNames[i] == nil)
+            _ = add(
+                sub, "None", #selector(assignSlot(_:)), rep: SlotChoice(slot: i == 0 ? "a" : "b", profile: nil),
+                on: m.slotNames[i] == nil)
             if let e = m.slotErrors[i] { _ = add(sub, "Error: \(e)", enabled: false) }
         }
         let out = submenu(menu, "Output: \(m.outputName ?? m.outputUID ?? "not set")")
@@ -447,13 +453,17 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let st = s.representedObject as? String else { return }
         report(daemon.perform("use", ["state": .string(st)]))
     }
+    /// Menu payloads: nil means "None" and is sent as JSON null.
+    private struct HeadphoneChoice { var name: String? }
+    private struct SlotChoice { var slot: String; var profile: String? }
+
     @objc private func selectHeadphone(_ s: NSMenuItem) {
-        guard let h = s.representedObject as? String else { return }
-        report(daemon.perform("headphone", ["name": .string(h)]))
+        guard let c = s.representedObject as? HeadphoneChoice else { return }
+        report(daemon.perform("headphone", ["name": c.name.map { .string($0) } ?? .null]))
     }
     @objc private func assignSlot(_ s: NSMenuItem) {
-        guard let r = s.representedObject as? [String], r.count == 2 else { return }
-        report(daemon.perform("slots", [r[0]: .string(r[1])]))
+        guard let c = s.representedObject as? SlotChoice else { return }
+        report(daemon.perform("slots", [c.slot: c.profile.map { .string($0) } ?? .null]))
     }
     @objc private func selectOutput(_ s: NSMenuItem) {
         guard let uid = s.representedObject as? String else { return }
@@ -476,7 +486,7 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func stopTone() { daemon.perform("tone.stop") }
     @objc private func openConfigFolder() {
         NSWorkspace.shared.open(
-            URL(fileURLWithPath: model.supportDir.isEmpty ? daemon.paths.supportDir.path : model.supportDir))
+            daemon.paths.supportDir)
     }
     @objc private func quit() { NSApp.terminate(nil) }
 

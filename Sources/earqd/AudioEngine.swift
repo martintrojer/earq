@@ -221,13 +221,13 @@ final class CoreAudioBackend: AudioBackend {
         }
     }
 
-    private struct ProcessInfo_ { var id: AudioObjectID; var pid: Int32; var bundleID: String; var running: Bool }
+    private struct ProcessInfo_ { var id: AudioObjectID; var pid: Int32; var bundleID: String?; var running: Bool }
 
     private func processes() -> [ProcessInfo_] {
         CA.ids(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList).map { id in
             ProcessInfo_(
                 id: id, pid: CA.scalar(id, kAudioProcessPropertyPID, pid_t(-1)) ?? -1,
-                bundleID: CA.string(id, kAudioProcessPropertyBundleID) ?? "",
+                bundleID: CA.string(id, kAudioProcessPropertyBundleID).flatMap { $0.isEmpty ? nil : $0 },
                 running: (CA.scalar(id, kAudioProcessPropertyIsRunningOutput, UInt32(0)) ?? 0) != 0)
         }
     }
@@ -245,9 +245,9 @@ final class CoreAudioBackend: AudioBackend {
     func apps() -> [AppProcess] {
         var seen = Set<String>()
         return processes().compactMap { p in
-            guard !p.bundleID.isEmpty, p.pid != getpid(), seen.insert(p.bundleID).inserted else { return nil }
-            let name = NSRunningApplication(processIdentifier: p.pid)?.localizedName ?? p.bundleID
-            return AppProcess(bundleID: p.bundleID, name: name, pid: p.pid, runningOutput: p.running)
+            guard let bundleID = p.bundleID, p.pid != getpid(), seen.insert(bundleID).inserted else { return nil }
+            let name = NSRunningApplication(processIdentifier: p.pid)?.localizedName ?? bundleID
+            return AppProcess(bundleID: bundleID, name: name, pid: p.pid, runningOutput: p.running)
         }
     }
 

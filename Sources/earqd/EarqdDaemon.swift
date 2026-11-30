@@ -96,7 +96,6 @@ struct MenuModel {
     var sampleRate: Double = 0
     var statusLine = ""
     var smStatus = LoginItemStatus.notFound
-    var supportDir = ""
     var profilesDir = ""
 }
 
@@ -1305,7 +1304,6 @@ final class EarqdDaemon: AudioBackendDelegate {
             m.sampleRate = engineRate
             m.statusLine = statusLine(eff, reason)
             m.smStatus = smAppServiceStatus()
-            m.supportDir = paths.supportDir.path
             m.profilesDir = store.dir.path
             return m
         }

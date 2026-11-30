@@ -168,7 +168,8 @@ public struct Config: Codable, Equatable, Sendable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             source = c.contains(.source) ? try c.decode(String.self, forKey: .source) : d.source
             measurers = c.contains(.measurers) ? try c.decode([String].self, forKey: .measurers) : d.measurers
-            formFactor = try c.decodeIfPresent(String.self, forKey: .formFactor) ?? d.formFactor
+            // "" and null both mean "any form factor"
+            formFactor = try c.decodeIfPresent(String.self, forKey: .formFactor).flatMap { $0.isEmpty ? nil : $0 }
             let cd = try c.decodeIfPresent(String.self, forKey: .cacheDir)
             cacheDir = cd == "~/Library/Application Support/earq/autoeq-cache" ? nil : cd  // legacy explicit default
         }
@@ -361,17 +362,17 @@ public struct IPCError: Codable, Equatable, Sendable {
 }
 
 public struct IPCResponse: Codable, Equatable, Sendable {
-    public var id: String
+    public var id: String?  // nil when the request could not be parsed far enough to read its id
     public var ok: Bool
     public var result: JSONValue?
     public var error: IPCError?
-    public init(id: String, ok: Bool, result: JSONValue? = nil, error: IPCError? = nil) {
+    public init(id: String?, ok: Bool, result: JSONValue? = nil, error: IPCError? = nil) {
         self.id = id; self.ok = ok; self.result = result; self.error = error
     }
     public static func success(id: String, _ result: JSONValue? = nil) -> IPCResponse {
         .init(id: id, ok: true, result: result)
     }
-    public static func failure(id: String, code: String, message: String) -> IPCResponse {
+    public static func failure(id: String?, code: String, message: String) -> IPCResponse {
         .init(id: id, ok: false, error: IPCError(code: code, message: message))
     }
 }

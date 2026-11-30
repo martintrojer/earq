@@ -286,16 +286,11 @@ public struct ProfileStore {
             throw EarqError("invalid_profile", "preamp_db/tilt must be finite")
         }
         var used = Set<String>()
-        for b in p.bands where !b.id.isEmpty {
+        for b in p.bands {
+            guard !b.id.isEmpty else { throw EarqError("invalid_profile", "band id must not be empty") }
             if !used.insert(b.id).inserted { throw EarqError("invalid_profile", "duplicate band id \(b.id)") }
         }
-        var next = 1
-        for i in p.bands.indices {
-            if p.bands[i].id.isEmpty {
-                while used.contains("b\(next)") { next += 1 }
-                p.bands[i].id = "b\(next)"; used.insert(p.bands[i].id)
-            }
-            let b = p.bands[i]
+        for b in p.bands {
             guard b.fcHz.isFinite, b.fcHz > 0, b.fcHz < EQMath.referenceRate / 2 else {
                 throw EarqError("invalid_profile", "band \(b.id): fc_hz must be in (0, 24000)")
             }
@@ -334,8 +329,17 @@ public struct ProfileStore {
         if obj["bands"] != nil && !(obj["bands"] is [[String: Any]]) {
             throw EarqError("invalid_profile", "bands must be an array of objects")
         }
+        // Bands without an id get the next free b<n>; an explicit empty id is a mistake, not a request.
+        var used = Set(bands.compactMap { $0["id"] as? String })
+        if used.contains("") {
+            throw EarqError("invalid_profile", "band id must not be empty (omit \"id\" to have one assigned)")
+        }
+        var next = 1
         for i in bands.indices {
-            if bands[i]["id"] == nil { bands[i]["id"] = "" }
+            if bands[i]["id"] == nil {
+                while used.contains("b\(next)") { next += 1 }
+                bands[i]["id"] = "b\(next)"; used.insert("b\(next)")
+            }
             if bands[i]["channel"] == nil { bands[i]["channel"] = "both" }
             if bands[i]["enabled"] == nil { bands[i]["enabled"] = true }
         }

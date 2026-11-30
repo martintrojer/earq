@@ -1027,3 +1027,22 @@ private func quiz(_ kind: FaultKind, gain: Double, correct: Bool, id: Int) -> Tr
         #expect(again.contains(key), "\(key)")
     }
 }
+
+@Test func emptyStringsAreNotSentinels() throws {
+    // band ids: omitted ones get the next free b<n>; an explicit "" is rejected, not silently renamed
+    let p = try ProfileStore.parseInput(
+        Data(
+            #"{"bands":[{"id":"b1","type":"peak","fc_hz":100,"gain_db":1,"q":1},{"type":"peak","fc_hz":200,"gain_db":1,"q":1}]}"#
+                .utf8),
+        name: "x")
+    #expect(p.bands.map(\.id) == ["b1", "b2"])
+    #expect(throws: EarqError.self) {
+        try ProfileStore.parseInput(
+            Data(#"{"bands":[{"id":"","type":"peak","fc_hz":100,"gain_db":1,"q":1}]}"#.utf8), name: "x")
+    }
+    var bad = p; bad.bands[0].id = ""
+    #expect(throws: EarqError.self) { try ProfileStore.normalize(bad) }
+    // form_factor "" is the same as null: any
+    let c = try JSONDecoder().decode(Config.self, from: Data(#"{"autoeq":{"form_factor":""}}"#.utf8))
+    #expect(c.autoeq.formFactor == nil)
+}

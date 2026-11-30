@@ -108,7 +108,7 @@ final class IPCServer {
                 guard write(c, respond(Data(line))) else { return }
             }
             if buf.count > Self.maxLine {
-                _ = write(c, encode(.failure(id: "", code: "bad_request", message: "request line too long"))); return
+                _ = write(c, encode(.failure(id: nil, code: "bad_request", message: "request line too long"))); return
             }
             let n = read(c, &chunk, chunk.count)
             if n <= 0 {
@@ -122,7 +122,8 @@ final class IPCServer {
     private func respond(_ line: Data) -> Data {
         guard let req = try? JSONDecoder().decode(IPCRequest.self, from: line) else {
             return encode(
-                .failure(id: "", code: "bad_request", message: "malformed IPC request (expected {id, method, params})"))
+                .failure(id: nil, code: "bad_request", message: "malformed IPC request (expected {id, method, params})")
+            )
         }
         return encode(handler(req))
     }

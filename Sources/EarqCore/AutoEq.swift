@@ -383,7 +383,7 @@ public enum AutoEq {
         return entries.filter { e in
             let n = e.name.lowercased()
             return toks.allSatisfy { n.contains($0) }
-                && (formFactor.map { $0.isEmpty || e.formFactor.lowercased() == $0.lowercased() } ?? true)
+                && (formFactor.map { e.formFactor.lowercased() == $0.lowercased() } ?? true)
                 && (measurer.map { e.measurer.lowercased() == $0.lowercased() } ?? true)
         }.sorted { (rank($0), $0.name.count, $0.name, $0.measurer) < (rank($1), $1.name.count, $1.name, $1.measurer) }
     }
