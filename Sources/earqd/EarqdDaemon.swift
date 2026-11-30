@@ -66,6 +66,15 @@ func bool(_ v: JSONValue?) -> Bool? {
     default: return nil
     }
 }
+/// An optional integer parameter: finite, integral and inside `range`, else a usage error.
+/// Never converts an out-of-range Double (that traps).
+func int<T: FixedWidthInteger>(_ v: JSONValue?, _ name: String, _ range: ClosedRange<T>) throws -> T? {
+    guard let v, v != .null else { return nil }
+    guard let d = num(v), d.isFinite, let i = T(exactly: d), range.contains(i) else {
+        throw EarqError("usage", "\(name) must be an integer in \(range.lowerBound)…\(range.upperBound)")
+    }
+    return i
+}
 func opt(_ s: String?) -> JSONValue { s.map { .string($0) } ?? .null }
 func opt(_ d: Double?) -> JSONValue { d.map { .number($0) } ?? .null }
 
@@ -952,8 +961,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             guard from < to else { throw EarqError("usage", "training sweeps must go upward (from_hz < to_hz)") }
             trial = TrialSpec(fault: fault, headphone: str(tr["headphone"]), profile: str(tr["profile"]), pulse: pulse)
         }
-        let loops = num(p["loops"]).map { Int($0) } ?? 1
-        guard (1...8).contains(loops) else { throw EarqError("usage", "loops must be 1…8") }
+        let loops = try int(p["loops"], "loops", 1...8) ?? 1
         let once = from == to ? 2.5 : abs(log2(to / from)) / ops
         let dur = once * Double(loops) + Double(loops - 1)
         guard dur <= 300 else {
@@ -1563,7 +1571,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             guard let cur = arming.token else { throw EarqError("no_output", "no output route to arm") }
             let t = RouteArming.Token(
                 route: str(p["route"]) ?? cur.route,
-                generation: num(p["generation"]).map { UInt64($0) } ?? cur.generation)
+                generation: try int(p["generation"], "generation", 0...UInt64.max) ?? cur.generation)
             try confirmArming(t)
             return toneJSON()
         case "debug.selfprocess":
