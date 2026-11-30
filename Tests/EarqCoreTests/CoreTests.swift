@@ -13,10 +13,27 @@ func tmpDir() -> URL {
     try! FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
     return u
 }
-func cli(_ args: [String], _ dir: URL, stdin: String = "") -> (obj: [String: Any], raw: String, exit: Int32) {
+/// Runs the CLI in-process. Unless `json` is false (raw-output commands), stdout must be one JSON object,
+/// and errors must carry `error` + `message` with exit 1 (2 for usage).
+func cli(
+    _ args: [String], _ dir: URL, stdin: String = "", json: Bool = true, sourceLocation: SourceLocation = #_sourceLocation
+) -> (obj: [String: Any], raw: String, exit: Int32) {
     let r = runCLI(args, env: CLIEnv(paths: EarqPaths(supportDir: dir), readStdin: { Data(stdin.utf8) }))
-    let o = (try? JSONSerialization.jsonObject(with: Data(r.stdout.utf8))) as? [String: Any] ?? [:]
-    return (o, r.stdout, r.exit)
+    let parsed = (try? JSONSerialization.jsonObject(with: Data(r.stdout.utf8))) as? [String: Any]
+    if json {
+        if let o = parsed {
+            if let code = o["error"] as? String {
+                #expect(
+                    r.exit == (code == "usage" ? 2 : 1) && o["message"] is String,
+                    "\(args): error \(code) exited \(r.exit)", sourceLocation: sourceLocation)
+            } else {
+                #expect(r.exit == 0, "\(args): success exited \(r.exit)", sourceLocation: sourceLocation)
+            }
+        } else {
+            Issue.record("\(args): stdout is not a JSON object: \(r.stdout)", sourceLocation: sourceLocation)
+        }
+    }
+    return (parsed ?? [:], r.stdout, r.exit)
 }
 
 // MARK: config regression
@@ -308,7 +325,7 @@ func makeClone() throws -> URL {
     r = cli(["profile", "export", "ar"], dir)
     #expect(
         r.obj["format"] as? String == "autoeq-parametric-eq" && (r.obj["text"] as? String)?.hasPrefix("Preamp") == true)
-    r = cli(["profile", "export", "ar", "--raw"], dir)
+    r = cli(["profile", "export", "ar", "--raw"], dir, json: false)
     #expect(r.raw.hasPrefix("Preamp: -3.9 dB"))
 
     // apply via stdin, stale rev, saved-but-not-active
