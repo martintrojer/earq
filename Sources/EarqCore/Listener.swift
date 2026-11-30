@@ -117,7 +117,11 @@ public struct Trial: Codable, Equatable, Sendable {
         return correct ? .correct : .wrong
     }
     /// Stimulus key used to compare test-tone styles, e.g. "pink-third@0.12" or "warble+pulse@0.06".
-    public var stimulus: String { "\(signal.rawValue)\(pulse ? "+pulse" : "")@\(fmt(ops))" }
+    public var stimulus: String { Self.stimulusKey(signal: signal, pulse: pulse, ops: ops) }
+    /// The one place stimulus keys are built (trials and the training curriculum must agree).
+    public static func stimulusKey(signal: Signal, pulse: Bool, ops: Double) -> String {
+        "\(signal.rawValue)\(pulse ? "+pulse" : "")@\(fmt(ops))"
+    }
 
     /// Half-width in octaves of the region where the fault is audible in this signal: the
     /// fault's -3 dB half-bandwidth plus the signal's own half-width, halved (the edge of that
@@ -349,7 +353,7 @@ public enum ListenerStats {
         let faults = hunt.filter { $0.kind != .none }
         let stim: (signal: Signal, pulse: Bool) = {
             for s in stimuli {
-                let k = "\(s.signal)\(s.pulse ? "+pulse" : "")@\(fmt(ops))"
+                let k = Trial.stimulusKey(signal: s.signal, pulse: s.pulse, ops: ops)
                 if faults.filter({ $0.stimulus == k }).count < 3 { return s }
             }
             if let b = sum.best { return (b.signal, b.pulse) }

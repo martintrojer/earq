@@ -54,3 +54,100 @@ private func trainingSupport(_ cfg: [String: Any] = [:]) throws -> URL {
     }
     #expect(throws: EarqError.self) { try a.int("n", range: 4...8) }
 }
+
+// MARK: 2. hunt progression (stimulus rotation, catch trials, Q, peak/dip mixing)
+
+private let huntStimuli: [(signal: Signal, pulse: Bool)] =
+    [(.pinkOct, false), (.pinkThird, false), (.warble, false), (.pinkThird, true)]
+
+/// Six correct quiz rounds at 8/8/5 dB for both kinds: the quiz phase is done.
+private func quizDone() -> [Trial] {
+    [8.0, 8.0, 5.0].enumerated().flatMap { i, g in
+        [FaultKind.peak, .dip].map { k in
+            Trial(
+                runId: "q\(i)\(k)", date: "", headphone: nil, profile: nil, signal: .pinkOct, pulse: false, ops: 0,
+                fault: .band(fcHz: 1260, gainDb: k == .dip ? -g : g, q: 2), fromHz: 1260, toHz: 1260,
+                detected: false, stopHz: nil, reactionMs: nil, answer: k, mode: .quiz)
+        }
+    }
+}
+
+/// A blind sweep from 1 kHz with a fault at 2 kHz, stopped 0.7 s after its audible onset (hit) or never.
+private func hunt(
+    _ signal: Signal, pulse: Bool = false, kind: FaultKind = .peak, gain: Double = 12, q: Double = 2,
+    hit: Bool, id: Int
+) -> Trial {
+    let fault: Fault = kind == .none ? .none : .band(fcHz: 2000, gainDb: kind == .dip ? -gain : gain, q: q)
+    let onset = 2000 / pow(2, Trial.spreadOctaves(signal: signal, q: q))
+    return Trial(
+        runId: "h\(id)", date: "", headphone: nil, profile: nil, signal: signal, pulse: pulse, ops: 0.12,
+        fault: fault, fromHz: 1000, toHz: 4000, detected: hit, stopHz: hit && kind != .none ? onset * pow(2, 0.084) : nil,
+        reactionMs: nil)
+}
+
+@Test func stimulusKeyIsSharedByTrialsAndTheCurriculum() {
+    #expect(Trial.stimulusKey(signal: .pinkOct, pulse: false, ops: 0.12) == "pink-oct@0.12")
+    #expect(Trial.stimulusKey(signal: .pinkThird, pulse: true, ops: 0.06) == "pink-third+pulse@0.06")
+    #expect(hunt(.pinkOct, hit: true, id: 0).stimulus == "pink-oct@0.12")
+}
+
+@Test func huntRotatesStimuliCatchesTightensQAndMixesKinds() {
+    var p = ListenerProfile(trials: quizDone())
+    var id = 0
+    func add(_ t: Trial) { p.trials.append(t); id += 1 }
+    func next() -> ListenerStats.Next { ListenerStats.next(p, stimuli: huntStimuli, ops: 0.12) }
+
+    // first hunt: wide Q 2 peak in pink-oct
+    var n = next()
+    #expect(n.mode == .hunt && n.kind == .peak && n.q == 2 && n.signal == .pinkOct && !n.pulse)
+    // one hit is not a threshold yet: still Q 2, still peaks only
+    add(hunt(.pinkOct, hit: true, id: id))
+    n = next()
+    #expect(n.q == 2 && n.kind == .peak && n.signal == .pinkOct)
+    add(hunt(.pinkOct, hit: true, id: id))
+    add(hunt(.pinkOct, hit: true, id: id))
+    // three pink-oct trials: rotate to the next stimulus; the 12 dB peak threshold now tightens Q to 4
+    n = next()
+    #expect(n.signal == .pinkThird && !n.pulse && n.q == 4)
+    #expect(ListenerStats.summarize(p).thresholdDb[.peak] == 12)
+    // the 5th hunt trial (index 4) is a catch trial
+    add(hunt(.pinkThird, q: 4, hit: true, id: id))
+    n = next()
+    #expect(n.kind == .none && n.gainDb == 0 && n.signal == .pinkThird)
+    add(hunt(.pinkThird, kind: .none, hit: false, id: id))
+    n = next()
+    #expect(n.kind != .none && n.signal == .pinkThird)
+    add(hunt(.pinkThird, q: 4, hit: true, id: id))
+    add(hunt(.pinkThird, q: 4, hit: false, id: id))
+    #expect(next().signal == .warble)
+    for _ in 0..<3 { add(hunt(.warble, q: 4, hit: false, id: id)) }
+    n = next()
+    #expect(n.signal == .pinkThird && n.pulse)
+    for _ in 0..<3 { add(hunt(.pinkThird, pulse: true, q: 4, hit: true, id: id)) }
+    // every stimulus has 3 trials: fall back to the best one (pink-third+pulse, 3 of 3)
+    #expect(ListenerStats.summarize(p).best?.key == "pink-third+pulse@0.12")
+    n = next()
+    #expect(n.signal == .pinkThird && n.pulse)
+
+    // with a peak threshold, the kind mixes peaks and dips over the following trials
+    var kinds = Set<FaultKind>()
+    for _ in 0..<12 {
+        let k = next().kind
+        kinds.insert(k)
+        add(hunt(.pinkThird, kind: k, q: 4, hit: true, id: id))
+    }
+    #expect(kinds.isSuperset(of: [.peak, .dip, .none]))
+}
+
+@Test func huntStaysOnPeaksUntilAThresholdOrSixPeaks() {
+    var p = ListenerProfile(trials: quizDone())
+    for i in 0..<3 { p.trials.append(hunt(.pinkOct, hit: false, id: i)) }  // three misses at 12 dB: no threshold
+    var kinds: [FaultKind] = []
+    for i in 3..<7 {  // trial index 4 is the catch trial; peaks stay below six
+        let n = ListenerStats.next(p, stimuli: huntStimuli, ops: 0.12)
+        kinds.append(n.kind)
+        #expect(n.q == 2)
+        p.trials.append(hunt(n.signal, pulse: n.pulse, kind: n.kind, hit: false, id: i))
+    }
+    #expect(kinds == [.peak, .none, .peak, .peak])
+}
