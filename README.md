@@ -20,16 +20,19 @@
 ## Quick start
 
 1. Download the latest `.dmg` from [GitHub Releases](../../releases), open it, and drag **`earqd.app`** to **Applications**.
-2. Clear Gatekeeper quarantine (ad-hoc signed release), link the CLI, and launch:
+2. Clear Gatekeeper quarantine (ad-hoc signed release), link the CLI, install the agent skill, and launch:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/earqd.app
 ln -sf /Applications/earqd.app/Contents/MacOS/earq /usr/local/bin/earq
+mkdir -p ~/.agents/skills/earq-setup
+cp /Volumes/earq*/skill/SKILL.md ~/.agents/skills/earq-setup/SKILL.md
 open /Applications/earqd.app
-earq doctor && earq devices
 ```
 
-Point your agent at `skills/earq-setup/SKILL.md` (also inside the DMG) and say *"set up my headphones"*. See [Building & signing](docs/building.md) to build from source or optionally sign with a local certificate.
+3. Open your coding agent (**Claude Code**, **Codex**, **Cursor**, **pi**, etc.) and say *"set up my headphones with earq"*. *(If your agent reads skills from another folder such as `~/.claude/skills/`, copy `SKILL.md` there instead.)*
+
+See [Usage guide](docs/usage.md) for daily listening and [Building & signing](docs/building.md) to build from source or optionally sign with a local certificate.
 
 ## Menubar & CLI
 
