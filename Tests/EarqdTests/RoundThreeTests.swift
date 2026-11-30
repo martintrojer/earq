@@ -270,3 +270,58 @@ struct IPCCapacityTests {
         #expect(try w.result()["status"].string == "stopped")
     }
 }
+
+@Suite("tone options on the real IPC wire")
+struct ToneWireOptionTests {
+    @Test func sweepConsumesAllForwardedOptions() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        try d.fastSweeps(20)
+        let args = [
+            "tone", "sweep", "--from", "1000", "--to", "1020", "--on", "b", "--signal", "warble",
+            "--level", "-31", "--channel", "left", "--hold-silence", "--pulse", "--loops", "3",
+        ]
+        #expect(d.cli(args, exit: 1)["error"].string == "no_slot")  // --on b reaches the daemon
+        try d.profile("b")
+        try d.call("slots", ["b": .string("b")])
+        let r = d.cli(args)
+        #expect(r["from_hz"].number == 1000 && r["to_hz"].number == 1020)
+        #expect(r["signal"].string == "warble" && r["channel"].string == "left")
+        #expect(r["level_dbfs"].number == -31 && r["hold_silence"].bool == true && r["pulse"].bool == true)
+        #expect(r["loops"].number == 3)
+        #expect(abs((r["duration_s"].number ?? 0) - (2 + 3 * log2(1.02) / 20)) < 1e-9)
+        #expect(d.cli(args + ["--wait"])["status"].string == "completed")
+        #expect(try d.call("tone.status")["hold_silence"].bool == true)
+        try d.call("tone.stop")
+    }
+
+    @Test func auditionConsumesAllForwardedOptions() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let args = [
+            "tone", "audition", "--at", "1200", "--on", "b", "--signal", "sine", "--level", "-32", "--channel",
+            "alt-lr", "--hold-silence", "--pulse", "--width", "0.25", "--burst", "0.6", "--order", "abab",
+            "--band", #"{"type":"peak","fc_hz":1250,"gain_db":5,"q":2}"#,
+            "--vs", #"{"type":"peak","fc_hz":1150,"gain_db":-3,"q":3}"#,
+        ]
+        #expect(d.cli(args, exit: 1)["error"].string == "no_slot")  // --on b reaches the daemon
+        try d.profile("b")
+        try d.call("slots", ["b": .string("b")])
+        try d.call("debug.render", ["manual": .bool(true)])
+        let r = d.cli(args)
+        #expect(r["at_hz"].number == 1200 && r["signal"].string == "sine" && r["channel"].string == "alt-lr")
+        #expect(r["width_octaves"].number == 0.25 && r["level_dbfs"].number == -32 && r["hold_silence"].bool == true)
+        #expect(r["has_band"].bool == true && r["has_vs"].bool == true && r["order"].string == "abab")
+        #expect(abs((r["duration_s"].number ?? 0) - 6.9) < 1e-9)  // 8 × 0.6-second bursts and 7 × 0.3-second gaps
+        // Audition doesn't echo --pulse. During the first burst at 48 kHz, 0–250 ms is
+        // audible; 250–500 ms must be silent before the next pulse.
+        #expect((try d.call("debug.render", ["frames": .number(14_400)])["peak"].number ?? 0) > 0.01)
+        #expect(try d.call("debug.render", ["frames": .number(4_800)])["peak"].number == 0)
+        try d.call("tone.stop")
+        try d.call("debug.render", ["manual": .bool(false)])
+        let w = d.cli(["tone", "audition", "--at", "1200", "--burst", "0.5", "--wait"])
+        #expect(w["status"].string == "completed")
+    }
+}
