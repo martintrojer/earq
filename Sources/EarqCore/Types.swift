@@ -42,6 +42,9 @@ public enum Signal: String, Codable, CaseIterable, Sendable {
 
     public static var auditionCases: [Signal] { allCases.filter(\.hasFrequency) }
 
+    /// This signal if it has a frequency, else pink-third: what auditions and training play by default.
+    public var withFrequency: Signal { hasFrequency ? self : .pinkThird }
+
     public var dsp: earq_signal {
         switch self {
         case .sine: return EARQ_SIG_SINE

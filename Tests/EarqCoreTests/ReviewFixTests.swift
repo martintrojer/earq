@@ -151,3 +151,36 @@ private func hunt(
     }
     #expect(kinds == [.peak, .none, .peak, .peak])
 }
+
+// MARK: 3. blind trials always use a signal with a frequency
+
+/// A mock daemon that records every request and answers tone requests with a run id.
+private final class Recorder {
+    let calls = Locked<[IPCRequest]>([])
+    lazy var mock = MockDaemon { [calls] req in
+        calls.mutate { $0.append(req) }
+        return .success(id: req.id, .object(["run_id": .string("run-1"), "status": .string("running")]))
+    }
+    var dir: URL { mock.dir }
+    func last(_ method: String) -> [String: JSONValue]? { calls.value.last { $0.method == method }?.params }
+    func setUp(_ cfg: [String: Any]) throws {
+        var c = cfg
+        c["slots"] = ["a": "h/main"]
+        try JSONSerialization.data(withJSONObject: c).write(to: dir.appendingPathComponent("config.json"))
+        _ = try ProfileStore(dir: dir.appendingPathComponent("profiles")).apply(
+            name: "h/main", json: Data(#"{"bands":[]}"#.utf8))
+    }
+}
+
+@Test func trainTrialNeverDefaultsToBroadbandPink() throws {
+    let rec = Recorder()
+    try rec.setUp(["sweep": ["signal": "pink"]])
+    let r = cli(["train", "trial", "--kind", "none"], rec.dir)
+    #expect(r.exit == 0, "\(r.raw)")
+    #expect(rec.last("tone.sweep")?["signal"] == .string("pink-third"))
+    #expect(r.obj["signal"] as? String == "pink-third")
+    // a frequency-bearing configured signal is still the default
+    try rec.setUp(["sweep": ["signal": "warble"]])
+    _ = cli(["train", "trial", "--kind", "none"], rec.dir)
+    #expect(rec.last("tone.sweep")?["signal"] == .string("warble"))
+}

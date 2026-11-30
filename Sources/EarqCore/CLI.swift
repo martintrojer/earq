@@ -608,7 +608,8 @@ private func trainCmd(_ argv: [String], _ env: CLIEnv, _ client: IPCClient) thro
                 return lo * pow(hi / lo, Double.random(in: 0...1, using: &rng))
             }()
         fc = min(max(fc, lo), hi)
-        let signal = try a.pick("signal", Signal.auditionCases) ?? cfg.sweep.signal
+        // Grading needs a stop frequency, so never fall back to broadband pink.
+        let signal = try a.pick("signal", Signal.auditionCases) ?? cfg.sweep.signal.withFrequency
         var params: [String: JSONValue] = [
             "from_hz": .number(w.fromHz), "to_hz": .number(w.toHz), "signal": .string(signal.rawValue),
             "octaves_per_second": .number(ops), "pulse": .bool(a.flags.contains("pulse")), "on": .string("off"),
