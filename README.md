@@ -4,9 +4,9 @@
 
 # earq
 
-**Headphone EQ for macOS — no virtual audio driver, no paid software, no slider UI.**
+**Every head and ear is different.** Measurement rigs get the bass right, but above 1 kHz your headphones behave differently on *your* head than on any dummy rig. To get the most out of your headphones, tune them to your own ears — not a target line.
 
-`earq` pairs a minimal macOS menubar app (`earqd`) with an agent-driven JSON CLI (`earq`) to apply 64-bit parametric EQ to Apple Music (or any app) and route it to your USB DAC. Talk to your agent while you listen; switch **Preset A / Preset B / Off** from the menubar.
+`earq` is a free, zero-driver macOS menubar EQ (`earqd`) driven by your coding agent (`earq` JSON CLI): talk while you listen, switch **Preset A / Preset B / Off** from the menubar.
 
 ## Why earq
 
