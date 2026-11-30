@@ -326,3 +326,54 @@ struct OutputProgressTests {
         #expect(try d.status()["io"]["stalled"].bool == false)  // not a heartbeat stall
     }
 }
+
+@Suite("IO start and stop failures")
+struct IOFailureTests {
+    func playing(_ d: Daemon) throws {
+        try d.setUpPresetA()
+        try d.call("debug.app", ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true)])
+    }
+
+    @Test func transientStartFailureIsRetriedAutomatically() throws {
+        let d = try Daemon()
+        try d.call("debug.iofail", ["start": .number(2)])
+        try playing(d)
+        let s = try d.status()
+        #expect(s["io"]["running"].bool == false)
+        #expect(s["io"]["error"].string?.contains("AudioDeviceStart") == true)
+        #expect(s["io"]["format_error"].isNull)  // a start failure is not a format problem
+        #expect(eventually(6) { (try? d.status())?["io"]["running"].bool == true })  // backoff retry
+        #expect(try d.status()["io"]["error"].isNull)
+        #expect(try d.status()["effective_state"].string == "a")
+    }
+
+    @Test func explicitUseRetriesTheStartAtOnce() throws {
+        let d = try Daemon()
+        try d.call("debug.iofail", ["start": .number(1000)])
+        try playing(d)
+        usleep(1_500_000)  // a few failed attempts: the backoff is now longer than a second
+        #expect(try d.status()["io"]["running"].bool == false)
+        #expect(try d.status()["effective_state"].string == "detached")
+        try d.call("debug.iofail", ["start": .number(0)])
+        try d.call("use", ["state": .string("a")])
+        #expect(try d.status()["io"]["running"].bool == true)
+    }
+
+    @Test func failedStopKeepsTheLayoutAndEngineUntilItSucceeds() throws {
+        let d = try Daemon()
+        try playing(d)
+        #expect(try d.status()["io"]["running"].bool == true)
+        let gen = try #require(try d.status()["io"]["format_generation"].number)
+        try d.call("debug.iofail", ["stop": .bool(true)])
+        let s = try d.call("debug.device", ["uid": .string("sim-dac"), "rate": .number(96000)])
+        #expect(s["io"]["sample_rate"].number == 48000)  // engine not reset under a live IOProc
+        #expect(s["io"]["format_generation"].number == gen)  // layout not rewritten
+        #expect(s["io"]["error"].string?.contains("AudioDeviceStop") == true)
+        #expect(s["effective_state"].string == "detached")
+        try d.call("debug.iofail", ["stop": .bool(false)])
+        #expect(eventually(5) { (try? d.status())?["io"]["sample_rate"].number == 96000 })
+        #expect(eventually(5) { (try? d.status())?["io"]["running"].bool == true })
+        let after = try d.status()
+        #expect(after["io"]["error"].isNull && after["effective_state"].string == "a")
+    }
+}

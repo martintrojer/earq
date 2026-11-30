@@ -31,6 +31,8 @@ final class SimulatedBackend: AudioBackend {
     private var feedInput = false  // guarded by lock
     private var badBuffers = false  // guarded by lock: callbacks arrive with a mismatched output layout
     private var rate: Double = 48000  // guarded by lock
+    private var startFailures = 0  // injected AudioDeviceStart failures still to come
+    private var stopFails = false  // injected AudioDeviceStop failure
     private var framesDue: Double = 0
     private var lastTick: UInt64 = 0
     private var phase: Double = 0
@@ -73,8 +75,10 @@ final class SimulatedBackend: AudioBackend {
         snapshot.outputName = dev?.name
         if snapshot.aggregateReady && (dev == nil || aggregateUID != outputUID || snapshot.sampleRate != dev?.rate) {
             setIO(false)
-            snapshot.aggregateReady = false; snapshot.tapAttached = false; aggregateUID = nil
-            clearMaps()
+            if !snapshot.ioRunning {  // a failed stop leaves the aggregate (and layout) alone
+                snapshot.aggregateReady = false; snapshot.tapAttached = false; aggregateUID = nil
+                clearMaps()
+            }
         }
         if !snapshot.aggregateReady, let dev {
             snapshot.aggregateReady = true; aggregateUID = dev.uid
@@ -96,6 +100,8 @@ final class SimulatedBackend: AudioBackend {
         }
         if attach != snapshot.tapAttached || (attach && snapshot.tapPIDs != m.map(\.pid)) {
             setIO(false)
+        }
+        if !snapshot.ioRunning && (attach != snapshot.tapAttached || (attach && snapshot.tapPIDs != m.map(\.pid))) {
             snapshot.tapAttached = attach
             snapshot.tapPIDs = attach && tapSource != .system ? m.map(\.pid) : []
         }
@@ -121,6 +127,7 @@ final class SimulatedBackend: AudioBackend {
     private func mapChannels() {
         let running = snapshot.ioRunning
         if running { setIO(false) }
+        guard !snapshot.ioRunning else { return }
         publishLayout(io, input: snapshot.tapAttached ? [2] : [], output: [2])
         if running { setIO(true) }
     }
@@ -135,6 +142,7 @@ final class SimulatedBackend: AudioBackend {
 
     func revalidateFormat() {
         setIO(false)
+        guard !snapshot.ioRunning else { return }  // cannot quiesce: keep layout and maps
         clearMaps()
         if aggregateDead {
             aggregateDead = false
@@ -152,6 +160,12 @@ final class SimulatedBackend: AudioBackend {
 
     func setIO(_ on: Bool) {
         if on && !snapshot.ioRunning && snapshot.aggregateReady {
+            if startFailures > 0 {
+                startFailures -= 1
+                snapshot.ioStartError = "AudioDeviceStart failed: simulated"
+                return
+            }
+            snapshot.ioStartError = nil
             lock.lock(); stalled = false; lock.unlock()
             snapshot.ioRunning = true
             lastTick = DispatchTime.now().uptimeNanoseconds; framesDue = 0
@@ -162,6 +176,11 @@ final class SimulatedBackend: AudioBackend {
             earq_io_set_gate(io, true)
         } else if !on && snapshot.ioRunning {
             earq_io_set_gate(io, false)
+            if stopFails {  // the simulated IOProc keeps being called, with the gate closed
+                snapshot.ioStopError = "AudioDeviceStop failed: simulated; output kept silent until it stops"
+                return
+            }
+            snapshot.ioStopError = nil
             timer?.cancel(); timer = nil
             renderQueue.sync {}  // quiesce: no render in flight after this returns
             snapshot.ioRunning = false
@@ -196,6 +215,10 @@ final class SimulatedBackend: AudioBackend {
     // MARK: injected events (control queue)
 
     func simulateStall() { lock.lock(); stalled = true; lock.unlock() }
+    func setIOFailures(start: Int?, stop: Bool?) {
+        if let start { startFailures = start }
+        if let stop { stopFails = stop }
+    }
     func setBadBuffers(_ on: Bool) { lock.lock(); badBuffers = on; lock.unlock() }
     func setDevice(uid: String, present: Bool, rate: Double?, name: String?) {
         if let i = devices.firstIndex(where: { $0.uid == uid }) {

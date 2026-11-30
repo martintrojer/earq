@@ -189,6 +189,12 @@ final class EarqdDaemon: AudioBackendDelegate {
     private var sleeping = false
     private var lastBeat: UInt64 = 0
     private var lastBeatAt = Date()
+    /// A format/rate change is waiting for IO to stop (AudioDeviceStop failed).
+    private var quiescePending = false
+    /// Failed AudioDeviceStart attempts: retried automatically with backoff; `use` retries at once.
+    private var ioStartError: String?
+    private var ioStartFailures = 0
+    private var ioRetryAt = Date.distantPast
     private var lastRendered: UInt64 = 0
     private var lastRenderedAt = Date()
     private var tcc = TCCState.unknown
@@ -696,10 +702,13 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         if s.aggregateReady, s.sampleRate > 0, s.sampleRate != engineRate {
             backend.setIO(false)
-            applyRate(s.sampleRate)
+            if backend.snapshot.ioRunning { quiescePending = true } else { applyRate(s.sampleRate) }
         }
         updateIO()
     }
+
+    /// `use`/`config state`: an explicit retry skips any start backoff.
+    private func resetIOBackoff() { ioStartFailures = 0; ioRetryAt = .distantPast }
 
     /// Coefficients follow the aggregate IOProc's nominal rate; IO is quiesced by the caller.
     private func applyRate(_ r: Double) {
@@ -724,18 +733,34 @@ final class EarqdDaemon: AudioBackendDelegate {
     /// Idle-sleep gating: IO runs only while the source plays or a tone/hold is active.
     private func updateIO() {
         let s = backend.snapshot
+        let now = Date()
         let want =
-            s.aggregateReady && s.formatError == nil
-            && ((s.tapAttached && s.sourceRunningOutput) || toneBusy || holdSilence || Date() < ioGraceUntil)
-        if want != s.ioRunning {
+            s.aggregateReady && s.formatError == nil && s.ioStopError == nil && !quiescePending
+            && ((s.tapAttached && s.sourceRunningOutput) || toneBusy || holdSilence || now < ioGraceUntil)
+        if !want && ioStartError != nil && !s.ioRunning { ioStartError = nil; resetIOBackoff(); notify() }
+        if want != s.ioRunning && !(want && now < ioRetryAt) {
             backend.setIO(want)
-            if backend.snapshot.ioRunning {
+            let after = backend.snapshot
+            if want && !after.ioRunning {
+                ioStartFailures += 1
+                let delay = min(10, 0.25 * pow(2, Double(ioStartFailures)))
+                ioRetryAt = now.addingTimeInterval(delay)
+                ioStartError = after.ioStartError ?? "IO did not start"
+                log(.warn, "\(ioStartError!); retrying in \(fmt(delay)) s")
+            } else if after.ioRunning {
+                ioStartError = nil; resetIOBackoff()
                 let st = ioStats(backend.io)
-                lastBeat = st.heartbeat; lastBeatAt = Date()
-                lastRendered = st.rendered_cycles; lastRenderedAt = Date()
+                lastBeat = st.heartbeat; lastBeatAt = now
+                lastRendered = st.rendered_cycles; lastRenderedAt = now
+            } else if let e = after.ioStopError {
+                log(.error, e)
             }
-            log(.debug, "IO \(backend.snapshot.ioRunning ? "started" : "stopped")")
+            log(.debug, "IO \(after.ioRunning ? "running" : "stopped")")
             notify()
+        }
+        if quiescePending && !backend.snapshot.ioRunning {
+            quiescePending = false  // the stop finally succeeded: apply the deferred format change
+            queue.async { [weak self] in self?.backendFormatChanged() }
         }
     }
 
@@ -743,6 +768,14 @@ final class EarqdDaemon: AudioBackendDelegate {
     func backendProcessesChanged() { reconcile(); notify() }
     func backendFormatChanged() {
         backend.revalidateFormat()  // quiesced: IO stopped, maps rebuilt
+        if backend.snapshot.ioRunning {
+            // AudioDeviceStop failed: the gate is closed; touch nothing until a stop succeeds.
+            quiescePending = true
+            abortTone("io_stop_failed")
+            updateIO()
+            notify()
+            return
+        }
         let s = backend.snapshot
         if s.aggregateReady, s.sampleRate > 0, s.sampleRate != engineRate { applyRate(s.sampleRate) }
         reconcile()
@@ -814,7 +847,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         // Callbacks that arrive but never render (rejected buffers, gate left closed) are not progress:
         // a tone would stay pending forever and the heartbeat watchdog never fires.
-        if backend.snapshot.ioRunning {
+        if backend.snapshot.ioRunning && backend.snapshot.ioStopError == nil {
             if stats.rendered_cycles != lastRendered {
                 lastRendered = stats.rendered_cycles; lastRenderedAt = now
             } else if now.timeIntervalSince(lastRenderedAt) > options.watchdogTimeout {
@@ -1295,6 +1328,8 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         if let e = s.aggregateError { return (.detached, e) }
         if let e = s.formatError ?? rateError { return (.detached, "format: \(e)") }
+        if let e = s.ioStopError { return (.detached, "io: \(e)") }
+        if let e = ioStartError { return (.detached, "io: \(e) (retrying; earq use \(config.state.rawValue) to retry now)") }
         if config.state == .a || config.state == .b {
             let i = config.state == .a ? 0 : 1
             if !slots[i].chainLoaded {
@@ -1359,6 +1394,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "running": .bool(s.ioRunning), "sample_rate": .number(engineRate),
                 "format_generation": .number(Double(s.formatGeneration)),
                 "format_error": opt(s.formatError ?? rateError),
+                "error": opt(s.ioStopError ?? ioStartError),
                 "stalled": .bool(stalled), "watchdog_timeout_s": .number(options.watchdogTimeout),
             ]),
             "clipping": .object(["clipped": .bool(clipped), "peak_dbfs": opt(pk)]),
@@ -1524,6 +1560,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             throw EarqError("no_slot", "slot b is empty (earq slots --b <profile>)")
         }
         stalled = false  // an explicit use retries after a watchdog detach
+        resetIOBackoff()
         var c = config; c.state = st
         if c == config { reconcile(); notify() } else { try commit(c) }
         return stateSummary()
@@ -1613,6 +1650,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 throw EarqError("no_slot", "slot \(new.state.rawValue) is empty")
             }
             stalled = false
+            resetIOBackoff()
         }
         if key == "slots.a", let n = new.slots.a { try checkProfile(n) }
         if key == "slots.b", let n = new.slots.b { try checkProfile(n) }
@@ -1689,6 +1727,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         case "debug.wake": handleWake(delay: 0)
         case "debug.stall": sim.simulateStall()
         case "debug.badbuffers": sim.setBadBuffers(bool(p["on"]) ?? true)
+        case "debug.iofail": sim.setIOFailures(start: try int(p["start"], "start", 0...1_000_000), stop: bool(p["stop"]))
         case "debug.rebuild":
             // The aggregate dies and is rebuilt for the same UID and rate within one event.
             sim.killAggregate()
