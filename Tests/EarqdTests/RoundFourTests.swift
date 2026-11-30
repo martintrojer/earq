@@ -181,6 +181,39 @@ struct IPCAdmissionTests {
     }
 }
 
+@Suite("run IDs and listener history")
+struct RunIDHistoryTests {
+    @Test func corruptHistoryWithAValidCounterDoesNotBlockPlainTones() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let params: [String: JSONValue] = ["at_hz": .number(1000)]
+        #expect(try d.call("tone.audition", params)["run_id"].string == "run-1")
+        try Data("{".utf8).write(to: d.paths.listenerURL)
+        try d.restart()
+        try d.arm()
+        #expect(try d.call("tone.audition", params)["run_id"].string == "run-2")
+        // training would lose its record: that is reported on its own
+        let training: [String: JSONValue] = [
+            "from_hz": .number(1000), "to_hz": .number(2000), "trial": .object(["kind": .string("none")]),
+        ]
+        #expect(d.error("tone.sweep", training) == "listener_invalid")
+        try FileManager.default.removeItem(at: d.paths.listenerURL)
+        #expect(try d.call("tone.sweep", training)["run_id"].string == "run-3")
+        try d.call("tone.stop")
+    }
+
+    /// Without a counter, listener history is the only record of issued IDs: unreadable, no ID is safe.
+    @Test func corruptHistoryWithoutACounterStillFailsClosed() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try Data("{".utf8).write(to: d.paths.listenerURL)
+        try d.restart()
+        try d.arm()
+        #expect(d.error("tone.audition", ["at_hz": .number(1000)]) == "run_counter_invalid")
+    }
+}
+
 @Suite("waited responses")
 struct WaitedResponseTests {
     /// The emitted `train next` commands, run against the simulator: the waited response keeps the

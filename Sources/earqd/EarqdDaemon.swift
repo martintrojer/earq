@@ -939,30 +939,41 @@ final class EarqdDaemon: AudioBackendDelegate {
     private var runCounterURL: URL { paths.supportDir.appendingPathComponent("run-counter") }
 
     /// The support-dir ownership lock serializes reservations across daemons. Older installs
-    /// have only the listener records; IDs issued by this version need not have a record yet.
+    /// have only the listener records, so they seed the counter when it is absent; once it exists
+    /// it is authoritative and listener history (even corrupt) never blocks a tone.
     private func seedRunIDs() {
         do {
-            do {
-                let raw = try String(contentsOf: runCounterURL, encoding: .utf8)
-                guard let counter = UInt64(raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                    throw EarqError("run_counter_invalid", "invalid run-counter")
-                }
-                nextRun = counter
-            } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
-                // First reservation or upgrade from a daemon that didn't persist the counter.
+            let raw = try String(contentsOf: runCounterURL, encoding: .utf8)
+            guard let counter = UInt64(raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                throw EarqError("run_counter_invalid", "invalid run-counter")
             }
-            do {
-                let data = try Data(contentsOf: paths.listenerURL)
-                let ids = try JSONDecoder().decode(ListenerProfile.self, from: data).trials.map(\.runId)
-                let persisted = ids.compactMap { $0.hasPrefix("run-") ? UInt64($0.dropFirst(4)) : nil }.max() ?? 0
-                nextRun = max(nextRun, persisted)
-            } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
-                // No persisted listener IDs yet.
+            nextRun = counter
+            do { try requireListenerHistory() } catch {
+                log(.warn, "\(Self.describe(error)); training runs are refused until it is repaired")
             }
+            return
+        } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+            // First reservation or upgrade from a daemon that didn't persist the counter.
         } catch {
             runCounterError = Self.describe(error)
             log(.warn, "cannot seed run IDs: \(runCounterError!)")
+            return
         }
+        do {
+            let data = try Data(contentsOf: paths.listenerURL)
+            let ids = try JSONDecoder().decode(ListenerProfile.self, from: data).trials.map(\.runId)
+            nextRun = ids.compactMap { $0.hasPrefix("run-") ? UInt64($0.dropFirst(4)) : nil }.max() ?? 0
+        } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+            // No persisted listener IDs yet.
+        } catch {
+            runCounterError = Self.describe(error)
+            log(.warn, "cannot seed run IDs from listener history: \(runCounterError!)")
+        }
+    }
+
+    /// Training records go to listener.json: refuse a training run whose result would be lost.
+    private func requireListenerHistory() throws {
+        _ = try ListenerStore(url: paths.listenerURL).load()
     }
 
     private func newRunID() throws -> (UInt64, String) {
@@ -1130,6 +1141,7 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "invalid_tone",
                 "\(signal.rawValue) band edge above \(fmt(max(from, to))) Hz reaches Nyquist at \(fmt(engineRate)) Hz")
         }
+        if trial != nil { try requireListenerHistory() }
         if dryRun { return .null }
         var sp = earq_sweep_params(
             signal: signal.dsp, channel: channel.dsp ?? EARQ_CH_BOTH, from_hz: from, to_hz: to, octaves_per_second: ops,
