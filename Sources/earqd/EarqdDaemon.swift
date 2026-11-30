@@ -431,7 +431,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         guard c.sweep.octavesPerSecond.isFinite, c.sweep.octavesPerSecond > 0, c.sweep.octavesPerSecond <= 20 else {
             throw bad("sweep.octaves_per_second", "must be in (0, 20]")
         }
-        guard c.sweep.reactionMs.isFinite, (0...10000).contains(c.sweep.reactionMs) else {
+        guard c.sweep.reactionMs.isFinite, Config.Sweep.reactionMsRange.contains(c.sweep.reactionMs) else {
             throw bad("sweep.reaction_ms", "must be 0…10000")
         }
         guard c.sweep.auditionWidthOctaves.isFinite, (0...8).contains(c.sweep.auditionWidthOctaves) else {
@@ -648,19 +648,8 @@ final class EarqdDaemon: AudioBackendDelegate {
     }
 
     func chainDesc(_ p: Profile) throws -> earq_chain_desc {
-        guard p.bands.count <= Int(EARQ_MAX_BANDS) else {
+        guard var d = ProfileStore.dspDescriptor(p, preampDb: 0) else {
             throw EarqError("profile_invalid", "\(p.name): too many bands")
-        }
-        var d = earq_chain_desc()
-        d.preamp_db = 0
-        d.tilt_db = p.tilt.db
-        d.tilt_exclude_mid = p.tilt.excludeMid
-        d.band_count = UInt32(p.bands.count)
-        withUnsafeMutableBytes(of: &d.bands) { raw in
-            let b = raw.bindMemory(to: earq_band.self)
-            for (i, x) in p.bands.enumerated() {
-                b[i] = Self.cBand(x.type, x.channel, fc: x.fcHz, gain: x.gainDb, q: x.q, enabled: x.enabled)
-            }
         }
         if config.headroom.mode == .auto {
             // Same evaluator and rate as the renderer: warping near Nyquist changes how bands overlap.
@@ -1166,7 +1155,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         guard let center = at ?? a?.fc_hz else { throw EarqError("usage", "tone.audition needs at_hz and/or band") }
         let signal = try choice(
             p["signal"], "audition signal",
-            default: config.sweep.signal.hasFrequency ? config.sweep.signal : .pinkThird,
+            default: config.sweep.signal.withFrequency,
             allowed: Signal.auditionCases)
         let channel = try choice(p["channel"], "channel", default: ToneChannel.both)
         let order = try choice(p["order"], "order", default: AuditionOrder.ab)

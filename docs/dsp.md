@@ -21,7 +21,7 @@ All real-time audio processing lives in a zero-dependency C11 target (`Sources/e
   - Sample-rate-invariant pink-noise generator feeding 2–3 cascaded TPT-SVF bandpass stages (`pink-third` / `pink-oct`) for steeper IEC 61260-style skirts than a single 6 dB/oct stage.
   - Sample-counted finite durations and 50 ms fade-in/out envelopes inside `earq_io_render`.
   - Deterministic PRNG replay and fixed baseline gain across both halves of OFF-vs-ON and `--vs` auditions.
-  - Compiled, non-agent-overridable **-20 dBFS post-DSP peak ceiling** for tones, plus a pre-guard peak meter for music clipping detection.
+  - Compiled, non-agent-overridable **-20 dBFS post-DSP peak ceiling** for tones, plus a pre-guard peak meter for music clipping detection (the flag means music clipped in the last 3 s; tone-ceiling hits do not count).
 
 ---
 

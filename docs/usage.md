@@ -94,4 +94,4 @@ Profiles live as plain JSON files grouped by headphone in `~/Library/Application
 | Audio is silent when Preset A or Off is active | Run `earq doctor`. If `tcc` reports denied/zeros while Music is playing, re-enable `earqd` in *System Settings → Privacy & Security → Screen & System Audio Recording* and make sure `earqd.app` is signed with a stable self-signed certificate ([Building & signing](building.md)). |
 | Tone command refused with `not_armed` | Click **Allow Test Tones on …** in the menubar (required again after sleep, DAC reconnect, or restart). |
 | `config_invalid` on status line | A hand-edit to `~/Library/Application Support/earq/config.json` has invalid JSON or out-of-range values. `earqd` keeps the last good config until you fix or delete the file. |
-| Clipping warning on status line | Lower `preamp_db` in the active profile (or switch `headroom.mode` to `auto`). |
+| Clipping warning on status line (music clipped in the last 3 s) | Lower `preamp_db` in the active profile (or switch `headroom.mode` to `auto`). |
