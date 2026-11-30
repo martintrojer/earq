@@ -121,6 +121,55 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sweepItem: NSMenuItem?
     private var liveTimer: Timer?
     private var registeredKeys: [String] = []
+    private lazy var statusIcon: NSImage = Self.makeMenubarIcon()
+
+    /// Crisp 18x18pt template icon (outlined ear + DSP waveform pulse).
+    private static func makeMenubarIcon() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let img = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            let r = rect.insetBy(dx: 0.5, dy: 0.5)
+            let w = r.width, h = r.height, ox = r.minX, oy = r.minY
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * w, y: oy + y * h) }
+
+            ctx.setStrokeColor(NSColor.black.cgColor)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.setLineWidth(1.45)
+
+            // Upper ear helix (open on right for pulse)
+            let upper = CGMutablePath()
+            upper.move(to: p(0.20, 0.55))
+            upper.addCurve(to: p(0.48, 0.89), control1: p(0.16, 0.80), control2: p(0.31, 0.90))
+            upper.addCurve(to: p(0.75, 0.64), control1: p(0.67, 0.88), control2: p(0.77, 0.77))
+            ctx.addPath(upper)
+            ctx.strokePath()
+
+            // Lower lobe
+            let lower = CGMutablePath()
+            lower.move(to: p(0.69, 0.34))
+            lower.addCurve(to: p(0.43, 0.11), control1: p(0.64, 0.19), control2: p(0.56, 0.10))
+            lower.addCurve(to: p(0.27, 0.24), control1: p(0.33, 0.12), control2: p(0.28, 0.17))
+            ctx.addPath(lower)
+            ctx.strokePath()
+
+            // DSP waveform pulse entering the ear canal
+            ctx.setLineWidth(1.35)
+            let pulse = CGMutablePath()
+            let pts: [(CGFloat, CGFloat)] = [
+                (0.30, 0.49), (0.39, 0.49), (0.47, 0.69), (0.56, 0.30),
+                (0.65, 0.63), (0.73, 0.43), (0.79, 0.49), (0.91, 0.49)
+            ]
+            for (i, pt) in pts.enumerated() {
+                if i == 0 { pulse.move(to: p(pt.0, pt.1)) } else { pulse.addLine(to: p(pt.0, pt.1)) }
+            }
+            ctx.addPath(pulse)
+            ctx.strokePath()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
 
     init(daemon: EarqdDaemon) {
         self.daemon = daemon
@@ -163,12 +212,14 @@ final class MenubarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model = daemon.menuModel()
         let t: String
         switch model.effective {
-        case .a: t = "EQ A"
-        case .b: t = "EQ B"
-        case .off: t = "EQ Off"
-        case .detached: t = "EQ –"
+        case .a: t = "A"
+        case .b: t = "B"
+        case .off: t = "Off"
+        case .detached: t = "–"
         }
-        item.button?.title = model.toneRunning ? "\(t) ♪" : t
+        item.button?.image = statusIcon
+        item.button?.imagePosition = .imageLeading
+        item.button?.title = model.toneRunning ? " \(t) ♪" : " \(t)"
         item.button?.toolTip = "earq: \(model.statusLine)"
         syncHotkeys()
         syncLiveTimer()
