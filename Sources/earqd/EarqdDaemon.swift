@@ -1036,17 +1036,9 @@ final class EarqdDaemon: AudioBackendDelegate {
         return min(l, -20)  // compiled post-DSP ceiling is local-only
     }
 
-    /// `--wait` must finish inside the CLI's socket timeout (330 s in EarqCore/CLI.swift) with
-    /// margin, covering the full 300 s DSP sweep cap.
-    static let maxWaitSeconds = 310.0
-
-    private func checkWait(_ p: [String: JSONValue], duration: Double) throws {
-        guard bool(p["wait"]) == true, duration > Self.maxWaitSeconds else { return }
-        throw EarqError(
-            "wait_too_long",
-            "run would last \(fmt(duration)) s, longer than --wait supports (\(fmt(Self.maxWaitSeconds)) s); start it without --wait and poll earq tone status"
-        )
-    }
+    /// The longest run (the DSP's 300 s sweep cap; auditions are at most ~50 s). Every valid run
+    /// fits `--wait`: its deadline (duration + 5 s) is inside the CLI's 330 s socket timeout.
+    static let maxRunSeconds = 300.0
 
     private func startSweep(_ p: [String: JSONValue]) throws -> JSONValue {
         try requireArmed()
@@ -1091,7 +1083,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         let loops = try int(p["loops"], "loops", 1...8) ?? 1
         let once = from == to ? 2.5 : abs(log2(to / from)) / ops
         let dur = once * Double(loops) + Double(loops - 1)
-        guard dur <= 300 else {
+        guard dur <= Self.maxRunSeconds else {
             throw EarqError(
                 "invalid_tone",
                 "sweep would last \(fmt(dur)) s (max 300 s); narrow the range, use fewer loops or raise sweep.octaves_per_second"
@@ -1102,7 +1094,6 @@ final class EarqdDaemon: AudioBackendDelegate {
                 "invalid_tone",
                 "\(signal.rawValue) band edge above \(fmt(max(from, to))) Hz reaches Nyquist at \(fmt(engineRate)) Hz")
         }
-        try checkWait(p, duration: dur)
         var sp = earq_sweep_params(
             signal: signal.dsp, channel: channel.dsp ?? EARQ_CH_BOTH, from_hz: from, to_hz: to, octaves_per_second: ops,
             level_dbfs: lvl, hold_silence: hold, base: base, pulsed: pulse,
@@ -1197,7 +1188,6 @@ final class EarqdDaemon: AudioBackendDelegate {
             throw EarqError("usage", "burst_seconds must be 0.5…6")
         }
         let dur = segs * (burst > 0 ? burst : alt ? 1.5 : 2.5) + (segs - 1) * (alt ? 0.3 : 0.4)
-        try checkWait(p, duration: dur)
         var ap = earq_audition_params()
         ap.at_hz = center
         if let a { ap.has_band_a = true; ap.band_a = a }
@@ -1478,7 +1468,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             if req.method == "tone.sweep" || req.method == "tone.audition", bool(req.params["wait"]) == true,
                 case .object(let o) = result, let rid = str(o["run_id"])
             {
-                result = try waitFor(rid, duration: num(o["duration_s"]) ?? Self.maxWaitSeconds)
+                result = try waitFor(rid, duration: num(o["duration_s"]) ?? Self.maxRunSeconds)
             }
             return .success(id: req.id, result)
         } catch let e as EarqError {
@@ -1491,8 +1481,8 @@ final class EarqdDaemon: AudioBackendDelegate {
     /// `--wait`: block this connection (never the control queue) until the run ends.
     /// Never reports success while the run is still active.
     private func waitFor(_ runId: String, duration: Double) throws -> JSONValue {
-        let deadline = Date().addingTimeInterval(min(duration, Self.maxWaitSeconds) + 5)
-        while Date() < deadline {
+        let deadline = ProcessInfo.processInfo.systemUptime + min(duration, Self.maxRunSeconds) + 5  // monotonic
+        while ProcessInfo.processInfo.systemUptime < deadline {
             if let r = queue.sync(execute: { () -> JSONValue? in
                 guard let o = outcomes[runId] else { return nil }
                 return .object([

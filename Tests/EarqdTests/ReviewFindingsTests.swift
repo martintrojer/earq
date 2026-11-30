@@ -381,8 +381,31 @@ struct ConfigRecoveryTests {
 
 // MARK: daemon_audio_wait_returns_early
 
+/// A `--wait` call on its own connection and thread; `result()` blocks until it returns.
+final class BackgroundWait: @unchecked Sendable {
+    private let done = DispatchSemaphore(value: 0)
+    private var value: Result<JSONValue, Error>?
+    init(_ d: Daemon, _ method: String, _ params: [String: JSONValue]) {
+        let client = IPCClient(socketPath: d.paths.socketURL.path, timeout: 10)
+        var p = params
+        p["wait"] = .bool(true)
+        DispatchQueue.global().async {
+            self.value = Result { try client.call(method, p, timeout: 330) }
+            self.done.signal()
+        }
+    }
+    func result(timeout: TimeInterval = 10) throws -> JSONValue {
+        guard done.wait(timeout: .now() + timeout) == .success else {
+            throw EarqError("wait_hung", "--wait did not return")
+        }
+        return try value!.get()
+    }
+}
+
 @Suite("--wait contract")
 struct WaitContractTests {
+    func running(_ d: Daemon) -> Bool { eventually { (try? d.call("tone.status"))?["status"].string == "running" } }
+
     @Test func waitSupportsFullValidSweepRangeAndRejectsOverCap() throws {
         let d = try Daemon()
         try d.setUpPresetA()
@@ -391,10 +414,12 @@ struct WaitContractTests {
         let p: [String: JSONValue] = ["from_hz": .number(200), "to_hz": .number(3200), "wait": .bool(true)]
         #expect(d.error("tone.sweep", p) == "invalid_tone")
         #expect(try d.call("tone.status")["status"].string == "idle")  // nothing started
-        // valid 200 s sweep (within 300 s DSP cap and 310 s --wait budget) starts cleanly
-        #expect(
-            try d.call("tone.sweep", ["from_hz": .number(500), "to_hz": .number(2000)])["status"].string == "running")
+        // the longest valid sweep (3 octaves at 0.01 oct/s = 300 s) is accepted with --wait…
+        let w = BackgroundWait(d, "tone.sweep", ["from_hz": .number(250), "to_hz": .number(2000)])
+        #expect(running(d))
+        #expect(try d.call("tone.status")["run"]["duration_s"].number == 300)
         _ = try d.call("tone.stop")
+        #expect(try w.result()["status"].string == "stopped")  // …and the wait ends with the run
     }
 
     @Test func waitReturnsOnlyAfterTheRunEnds() throws {
@@ -402,11 +427,46 @@ struct WaitContractTests {
         try d.setUpPresetA()
         try d.arm()
         try d.fastSweeps(1)
-        let t0 = Date()
+        let clock = ContinuousClock()
+        let t0 = clock.now
         let r = try d.client.call(
             "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000), "wait": .bool(true)], timeout: 30)
         #expect(r["status"].string == "completed")
-        #expect(Date().timeIntervalSince(t0) >= 0.95)
+        #expect(clock.now - t0 >= .milliseconds(950))
         #expect(try d.call("tone.status")["status"].string != "running")
+    }
+
+    @Test func waitReturnsWhenTheRunIsStopped() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        try d.fastSweeps(0.01)
+        let w = BackgroundWait(d, "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000)])
+        #expect(eventually { (try? d.call("tone.status"))?["current_hz"].number != nil })
+        _ = try d.call("tone.stop")
+        let r = try w.result()
+        #expect(r["status"].string == "stopped" && r["stops"].array.count == 1)
+    }
+
+    @Test func waitReturnsWhenTheRunIsReplaced() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        try d.fastSweeps(0.01)
+        let w = BackgroundWait(d, "tone.sweep", ["from_hz": .number(1000), "to_hz": .number(2000)])
+        #expect(running(d))
+        try d.call("tone.audition", ["at_hz": .number(1000), "burst_seconds": .number(0.5)])
+        #expect(try w.result()["status"].string == "replaced")
+    }
+
+    @Test func waitReturnsWhenTheRunIsAborted() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        try d.fastSweeps(0.01)
+        let w = BackgroundWait(d, "tone.audition", ["at_hz": .number(1000), "burst_seconds": .number(6)])
+        #expect(running(d))
+        try d.call("config", ["key": .string("output.device"), "value": .string("sim-speakers")])
+        #expect(try w.result()["status"].string == "aborted: route_change")
     }
 }
