@@ -302,8 +302,10 @@ public struct ProfileStore {
             for (i, b) in p.bands.enumerated() {
                 let type: earq_band_type =
                     b.type == .peak ? EARQ_BAND_PEAK : b.type == .lowshelf ? EARQ_BAND_LOWSHELF : EARQ_BAND_HIGHSHELF
-                let ch: earq_channel = b.channel == .both ? EARQ_CH_BOTH : b.channel == .left ? EARQ_CH_LEFT : EARQ_CH_RIGHT
-                out[i] = earq_band(type: type, channel: ch, fc_hz: b.fcHz, gain_db: b.gainDb, q: b.q, enabled: b.enabled)
+                let ch: earq_channel =
+                    b.channel == .both ? EARQ_CH_BOTH : b.channel == .left ? EARQ_CH_LEFT : EARQ_CH_RIGHT
+                out[i] = earq_band(
+                    type: type, channel: ch, fc_hz: b.fcHz, gain_db: b.gainDb, q: b.q, enabled: b.enabled)
             }
         }
         return d
@@ -334,7 +336,8 @@ public struct ProfileStore {
         for b in p.bands {
             guard b.fcHz.isFinite, b.fcHz / rate >= DSPLimits.minFcRatio, b.fcHz < rate / 2 else {
                 throw EarqError(
-                    "invalid_profile", "band \(b.id): fc_hz must be in [\(DSPLimits.minFcRatio * rate), \(fmt(rate / 2)))")
+                    "invalid_profile",
+                    "band \(b.id): fc_hz must be in [\(DSPLimits.minFcRatio * rate), \(fmt(rate / 2)))")
             }
             guard b.gainDb.isFinite, abs(b.gainDb) <= maxGainDb else {
                 throw EarqError("invalid_profile", "band \(b.id): gain_db must be finite and within ±\(fmt(maxGainDb))")

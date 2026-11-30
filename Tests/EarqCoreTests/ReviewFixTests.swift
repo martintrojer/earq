@@ -39,14 +39,16 @@ private func trainingSupport(_ cfg: [String: Any] = [:]) throws -> URL {
     }
     // valid integers still parse (and reach the daemon, which is not running here)
     #expect(cli(["profile", "hints", "h/main", "--max", "2"], dir).exit == 0)
-    #expect(cli(["train", "trial", "--window", "1", "--seed", "7"], dir).obj["error"] as? String == "daemon_not_running")
+    #expect(
+        cli(["train", "trial", "--window", "1", "--seed", "7"], dir).obj["error"] as? String == "daemon_not_running")
     #expect(
         cli(["tone", "sweep", "--from", "1k", "--to", "2k", "--loops", "8"], dir).obj["error"] as? String
             == "daemon_not_running")
 }
 
 @Test func argsIntRejectsNonIntegers() throws {
-    let a = try Args(["--n", "3", "--big", "1e300", "--frac", "1.5", "--nan", "nan"], opts: ["n", "big", "frac", "nan"])
+    let a = try Args(
+        ["--n", "3", "--big", "1e300", "--frac", "1.5", "--nan", "nan"], opts: ["n", "big", "frac", "nan"])
     #expect(try a.int("n", range: 1...8) == 3)
     #expect(try a.int("missing", range: 1...8) == nil)
     for k in ["big", "frac", "nan"] {
@@ -81,7 +83,8 @@ private func hunt(
     let onset = 2000 / pow(2, Trial.spreadOctaves(signal: signal, q: q))
     return Trial(
         runId: "h\(id)", date: "", headphone: nil, profile: nil, signal: signal, pulse: pulse, ops: 0.12,
-        fault: fault, fromHz: 1000, toHz: 4000, detected: hit, stopHz: hit && kind != .none ? onset * pow(2, 0.084) : nil,
+        fault: fault, fromHz: 1000, toHz: 4000, detected: hit,
+        stopHz: hit && kind != .none ? onset * pow(2, 0.084) : nil,
         reactionMs: nil)
 }
 
@@ -192,14 +195,15 @@ private func num(_ v: JSONValue?) -> Double? { if case .number(let d)? = v { ret
 @Test func faultPlacementKeepsTheModelledOnsetAfterTheLead() throws {
     let rec = Recorder()
     try rec.setUp([:])
-    let cases: [[String]] = [
-        ["--signal", "pink-oct", "--q", "2", "--fc", "1"],  // review repro: clamped to the lowest position
-        ["--signal", "pink-oct", "--q", "2", "--fc", "20k"],  // and the highest
-        ["--signal", "pink-oct", "--q", "0.5", "--fc", "1"],
-        ["--signal", "pink-third", "--q", "4", "--fc", "1"],
-        ["--signal", "sine", "--q", "20", "--fc", "1"],
-        ["--signal", "pink-oct", "--q", "2", "--speed", "0.3", "--fc", "1"],
-    ] + (0..<20).map { ["--signal", "pink-oct", "--q", "2", "--seed", "\($0)"] }
+    let cases: [[String]] =
+        [
+            ["--signal", "pink-oct", "--q", "2", "--fc", "1"],  // review repro: clamped to the lowest position
+            ["--signal", "pink-oct", "--q", "2", "--fc", "20k"],  // and the highest
+            ["--signal", "pink-oct", "--q", "0.5", "--fc", "1"],
+            ["--signal", "pink-third", "--q", "4", "--fc", "1"],
+            ["--signal", "sine", "--q", "20", "--fc", "1"],
+            ["--signal", "pink-oct", "--q", "2", "--speed", "0.3", "--fc", "1"],
+        ] + (0..<20).map { ["--signal", "pink-oct", "--q", "2", "--seed", "\($0)"] }
     for extra in cases {
         for window in ["0", "1"] {
             let r = cli(["train", "trial", "--window", window] + extra, rec.dir)
@@ -419,7 +423,8 @@ private func band(fc: Double = 1000, gain: Double = 1, q: Double = 1, type: Stri
 @Test func doctorReportsTheDaemonsConfigError() throws {
     func configCheck(_ status: JSONValue) throws -> (status: String?, detail: String?, ok: Bool?) {
         let mock = MockDaemon { req in .success(id: req.id, req.method == "status" ? status : .object([:])) }
-        try Data(#"{"sweep":{"stop_hotkey":"ctrl+nope"}}"#.utf8).write(to: mock.dir.appendingPathComponent("config.json"))
+        try Data(#"{"sweep":{"stop_hotkey":"ctrl+nope"}}"#.utf8).write(
+            to: mock.dir.appendingPathComponent("config.json"))
         let r = runCLI(["doctor"], env: CLIEnv(paths: EarqPaths(supportDir: mock.dir), appSearchPaths: []))
         _ = mock
         let o = try #require(try JSONSerialization.jsonObject(with: Data(r.stdout.utf8)) as? [String: Any])
@@ -452,8 +457,10 @@ private func band(fc: Double = 1000, gain: Double = 1, q: Double = 1, type: Stri
 
 @Test func versionReportsTheRunningDaemon() throws {
     let mock = MockDaemon { req in
-        req.method == "ping" ? .success(id: req.id, .object(["version": .string("9.9.9")])) : .failure(
-            id: req.id, code: "x", message: "x")
+        req.method == "ping"
+            ? .success(id: req.id, .object(["version": .string("9.9.9")]))
+            : .failure(
+                id: req.id, code: "x", message: "x")
     }
     let r = cli(["version"], mock.dir)
     #expect(r.exit == 0 && r.obj["daemon"] as? String == "9.9.9" && r.obj["cli"] as? String == EarqVersion.current)
@@ -521,7 +528,10 @@ private func band(fc: Double = 1000, gain: Double = 1, q: Double = 1, type: Stri
 }
 
 @Test func corruptListenerFileIsAStructuredError() throws {
-    for body in ["{not json", #"{"version":1,"trials":[{"run_id":"x"}]}"#, #"{"version":1,"trials":[{"run_id":"r","date":"d","signal":"chirp","pulse":false,"ops":0,"kind":"peak","gain_db":1,"q":1,"fc_hz":1,"from_hz":1,"to_hz":1,"detected":false}]}"#] {
+    for body in [
+        "{not json", #"{"version":1,"trials":[{"run_id":"x"}]}"#,
+        #"{"version":1,"trials":[{"run_id":"r","date":"d","signal":"chirp","pulse":false,"ops":0,"kind":"peak","gain_db":1,"q":1,"fc_hz":1,"from_hz":1,"to_hz":1,"detected":false}]}"#,
+    ] {
         let dir = tmpDir()
         let url = EarqPaths(supportDir: dir).listenerURL
         try Data(body.utf8).write(to: url)

@@ -16,7 +16,8 @@ func tmpDir() -> URL {
 /// Runs the CLI in-process. Unless `json` is false (raw-output commands), stdout must be one JSON object,
 /// and errors must carry `error` + `message` with exit 1 (2 for usage).
 func cli(
-    _ args: [String], _ dir: URL, stdin: String = "", json: Bool = true, sourceLocation: SourceLocation = #_sourceLocation
+    _ args: [String], _ dir: URL, stdin: String = "", json: Bool = true,
+    sourceLocation: SourceLocation = #_sourceLocation
 ) -> (obj: [String: Any], raw: String, exit: Int32) {
     let r = runCLI(args, env: CLIEnv(paths: EarqPaths(supportDir: dir), readStdin: { Data(stdin.utf8) }))
     let parsed = (try? JSONSerialization.jsonObject(with: Data(r.stdout.utf8))) as? [String: Any]
@@ -152,7 +153,8 @@ func cli(
     let expect = EQMath.steadyStatePreamp(bands: r.profile.bands)
     #expect(r.profile.preampDb == expect)
     guard case .object(let o)? = r.upTo else { Issue.record("no report"); return }
-    guard case .object(let above)? = o["retained_response_above"], case .object(let below)? = o["dropped_correction_below"]
+    guard case .object(let above)? = o["retained_response_above"],
+        case .object(let below)? = o["dropped_correction_below"]
     else { Issue.record("range reports missing or null: \(o)"); return }
     #expect(above["from_hz"] == .number(1000) && above["to_hz"] == .number(24000))
     #expect(below["from_hz"] == .number(20) && below["to_hz"] == .number(1000))

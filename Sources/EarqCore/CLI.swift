@@ -73,7 +73,8 @@ struct Args {
         guard let d = Double(s), d.isFinite, d == d.rounded(), d >= Double(range.lowerBound),
             d <= Double(range.upperBound), abs(d) < 0x1p63
         else {
-            throw EarqError("usage", "--\(k) must be a whole number in \(range.lowerBound)…\(range.upperBound), got \(s)")
+            throw EarqError(
+                "usage", "--\(k) must be a whole number in \(range.lowerBound)…\(range.upperBound), got \(s)")
         }
         return Int(d)
     }
