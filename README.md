@@ -6,14 +6,14 @@
 
 *Headphone EQ that learns your ears, and how you hear.*
 
-**Every ear is different. That means two things, and earq solves both.**
+**Every ear is different, in two ways:**
 
-1. **You need your own EQ for each pair of headphones.** Measurement rigs get the bass right, but above 1 kHz a headphone behaves differently on *your* head than on any dummy head. A published AutoEq curve is a starting point, not your answer.
-2. **You need your own way of finding it.** People hear differently. Some catch small peaks right away while others miss even large dips (dips are much harder for everyone); reaction times vary a lot; some hear faults best in pink noise, others in a wobbling tone. A one-size-fits-all sweep tool fails most listeners.
+1. **Your headphones sound different on your head.** Measurement rigs get the bass right, but above 1 kHz a headphone behaves differently on *your* head than on any dummy head. A published AutoEq curve is a starting point, not your answer.
+2. **You hear differently from everyone else.** Some people catch small peaks right away while others miss even large dips (dips are harder for everyone); reaction times vary a lot; some hear faults best in pink noise, others in a wobbling tone. A one-size-fits-all sweep tool fails most listeners.
 
-**earq personalizes both.** It tunes each headphone to your ears, and it tunes *itself* to you: an optional **EQ school** hides known peaks and dips for you to find, measures what you can hear, how fast you react and which test sounds work for you (an optional blind **signal tournament** compares them), and remembers it. Every later session, on every headphone, is shaped around how you listen.
+**earq adapts to both.** An optional **EQ school** hides known peaks and dips for you to find, measures what you can hear, how fast you react and which test sounds work for you, and remembers it across every headphone you tune.
 
-You don't operate it with sliders. Your AI coding agent (Claude Code, Codex, Cursor, pi) runs it while you listen and answer; the menubar gives you **Preset A / Preset B / Off**.
+**Setup is guided by an AI agent** (Claude Code, Codex, Cursor, pi) — say *"set up my headphones with earq"*. Instead of sliders and frequency graphs, the agent imports your headphone's measurement, teaches you what to listen for, plays short test sounds, asks what you heard, and builds the EQ from your answers. Afterwards earq sits in the menubar: **Preset A / Preset B / Off**.
 
 ## Why earq
 

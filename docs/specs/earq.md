@@ -8,7 +8,7 @@ Status: draft. Last updated 2026-11-30.
 
 earq is a macOS menubar app that applies a parametric EQ to the Music app's audio and sends the result to a USB DAC. There is no editor UI. The user sets everything up by talking to an agent, which edits profile files through a CLI. The menubar is a three-way switch: **Preset A**, **Preset B**, or **Off**. A and B are slots assigned to profiles, so the same switch compares two versions of one headphone's profile, or two different profiles. The dropdown also shows every setting. The few that make sense to change from the menu (slot profiles, output device) are live items, and the rest are ghosted (greyed out) and can only be changed with the CLI or by editing the config file.
 
-The workflow starts from a measurement-based correction, then personalises treble on the listener's own head with sweeps and A/B auditions, then adjusts tilt and taste. It uses macOS Core Audio process taps rather than a custom driver, and an agent + CLI rather than a graph UI.
+The workflow starts from a measurement-based bass correction, then personalises treble on the listener's own head with sweeps and A/B auditions, then adjusts tilt and taste. It uses macOS Core Audio process taps rather than a custom driver, and an agent + CLI rather than a graph UI.
 
 ## Goals
 
@@ -25,10 +25,10 @@ The workflow starts from a measurement-based correction, then personalises trebl
 
 ## Feature scope
 
-Status is **v1** (build first), **later** (wanted, not first), or **skip**.
+Status is **v1** (built), **later** (wanted, not yet built), or **skip** (out of scope).
 
 - **Audio path and output** — static worst-case headroom computed from the combined curve rather than dynamic peak attenuation.
-- **Tone generator** — supports pink noise (full, 1-octave, 1/3-octave), sine, and per-channel (left/both/right) output in v1.
+- **Tone generator** — supports sine, warble, and band-limited pink noise (1/3-octave, 1/6-octave, 1-octave, full), per-channel (left/both/right) output, and pulsed/looped sweeps.
 
 ### Audio path and output
 
@@ -80,8 +80,6 @@ Status is **v1** (build first), **later** (wanted, not first), or **skip**.
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-
-
 | Show or hide headphone response, overlay original vs EQ'd | skip | No graph. In its place, `earq profile curve` prints the combined L/R response of a profile as JSON (gain at chosen frequencies, peak boost, auto-preamp), so the agent can check what a profile does without a picture. |
 | Import your own measurements with smoothing and rig compensation | skip | Out of scope for v1. Raw measurements are not needed because AutoEq files exist. |
 | Built-in target curves, custom targets | skip | The user's target is their ear. AutoEq profiles already include a target. |
@@ -118,7 +116,7 @@ Status is **v1** (build first), **later** (wanted, not first), or **skip**.
 | Cloud sync across devices | skip | Use git. |
 | Subscription, lifetime licence, three-computer limit | skip | Not applicable. |
 | Menubar presence | v1 | A switch with Preset A, Preset B and Off, plus the settings display described under Configuration. |
-| Configurable settings | v1 | Added for earq: a config file, a `config` CLI, and a menubar display that ghosts out CLI-only settings. |
+| Configurable settings | v1 | A config file, a `config` CLI, and a menubar display that ghosts out CLI-only settings. |
 
 ## Architecture
 
@@ -277,7 +275,7 @@ Dogfooding showed novices did not know what a peak sounds like and heard nothing
 
 ## Guided setup (agent skill)
 
-earq ships with an agent skill, `skills/earq-setup/SKILL.md`, that walks a user through setting up a pair of headphones. The skill walks through a four-step setup process. The user only talks to the agent. The agent runs the CLI.
+earq ships with an agent skill, `skills/earq-setup/SKILL.md`, that walks a user through a four-step headphone setup. The user only talks to the agent. The agent runs the CLI.
 
 ### Why a skill
 
