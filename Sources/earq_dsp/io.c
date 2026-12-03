@@ -59,6 +59,8 @@ static void map_layout(const uint32_t *ch, uint32_t buffers, io_map out[2], unsi
             out[(*count)++] = (io_map){(int32_t)b, (int32_t)c, (int32_t)ch[b]};
 }
 
+#define EARQ_IO_MAX_CHANNELS 4096U
+
 earq_status earq_io_set_layout(earq_io *io, const uint32_t *in_ch, uint32_t in_buffers, const uint32_t *out_ch,
                                uint32_t out_buffers) {
     if (!io) return EARQ_ERR_INVALID;
@@ -68,6 +70,10 @@ earq_status earq_io_set_layout(earq_io *io, const uint32_t *in_ch, uint32_t in_b
     if (in_buffers > EARQ_IO_MAX_BUFFERS || out_buffers > EARQ_IO_MAX_BUFFERS || (in_buffers && !in_ch) ||
         (out_buffers && !out_ch))
         return EARQ_ERR_INVALID;
+    for (uint32_t b = 0; b < out_buffers; ++b)
+        if (out_ch[b] > EARQ_IO_MAX_CHANNELS) return EARQ_ERR_INVALID;
+    for (uint32_t b = 0; b < in_buffers; ++b)
+        if (in_ch[b] > EARQ_IO_MAX_CHANNELS) return EARQ_ERR_INVALID;
     io_map m[2];
     unsigned n;
     map_layout(out_ch, out_buffers, m, &n);
@@ -96,11 +102,11 @@ bool earq_io_gate_open(const earq_io *io) {
 
 void earq_io_read_stats(const earq_io *io, earq_io_stats *out) {
     earq_io *m = (earq_io *)io;
+    out->rendered_cycles = atomic_load_explicit(&m->rendered, memory_order_acquire);
     out->heartbeat = atomic_load_explicit(&m->heartbeat, memory_order_acquire);
     out->zero_input_cycles = atomic_load_explicit(&m->zero_input, memory_order_acquire);
     out->live_input_cycles = atomic_load_explicit(&m->live_input, memory_order_acquire);
     out->invalid_buffer_cycles = atomic_load_explicit(&m->invalid_buffers, memory_order_acquire);
-    out->rendered_cycles = atomic_load_explicit(&m->rendered, memory_order_acquire);
 }
 
 /* The callback's list must match the validated layout exactly: buffer count, channels per
@@ -130,8 +136,9 @@ void earq_io_render(earq_io *io, const AudioBufferList *in, AudioBufferList *out
         atomic_fetch_add_explicit(&io->invalid_buffers, 1, memory_order_relaxed);
         return;
     }
+    const uint64_t out_stride_bytes = (uint64_t)(uint32_t)io->out_l.stride * sizeof(float);
     const uint32_t frames =
-        out->mBuffers[io->out_l.buffer].mDataByteSize / (uint32_t)(io->out_l.stride * (int32_t)sizeof(float));
+        out_stride_bytes ? (uint32_t)((uint64_t)out->mBuffers[io->out_l.buffer].mDataByteSize / out_stride_bytes) : 0;
     float *ol = mapped(out, io->out_l, frames);
     float *or_ = io->out_r.buffer >= 0 ? mapped(out, io->out_r, frames) : NULL;
     if (!frames || !ol || (io->out_r.buffer >= 0 && !or_)) {

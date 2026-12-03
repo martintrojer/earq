@@ -912,12 +912,14 @@ final class EarqdDaemon: AudioBackendDelegate {
     private func tick() {
         let now = uptime
         let fullPoll = now - lastSlotPoll > 1
-        let oldRunning = backend.snapshot.sourceRunningOutput
+        let beforePoll = backend.snapshot
         let needsReconcile = backend.poll(full: fullPoll)
+        var reconciled = false
         if needsReconcile {
             reconcile()
-            notify()
-        } else if backend.snapshot.sourceRunningOutput != oldRunning {
+            reconciled = true
+            if backend.snapshot != beforePoll { notify() }
+        } else if backend.snapshot.sourceRunningOutput != beforePoll.sourceRunningOutput {
             updateIO()
             notify()
         }
@@ -972,12 +974,12 @@ final class EarqdDaemon: AudioBackendDelegate {
         // in-place edits do not touch the directory vnode: poll slot and config stamps too
         if fullPoll {
             lastSlotPoll = now
-            if configError != nil || configFileStamp() != configStamp { configFileChanged() }
+            if configFileStamp() != configStamp { configFileChanged() }
             if slots.indices.contains(where: { i in slotName(i).map { mtime($0) != slots[i].mtime } ?? false }) {
                 reloadSlots(force: false); notify()
             }
         }
-        if quiescePending || topologyPending {
+        if !reconciled && (quiescePending || topologyPending) {
             reconcile(); notify()
         } else {
             updateIO()

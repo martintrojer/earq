@@ -6,14 +6,21 @@ set -euo pipefail
 DMG_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP="/Applications/earqd.app"
 
-if [ ! -d "$APP" ]; then
-  if [ -d "$DMG_DIR/earqd.app" ]; then
-    echo "Copying earqd.app to /Applications..."
-    cp -R "$DMG_DIR/earqd.app" "$APP"
-  else
-    echo "error: earqd.app not found in /Applications. Drag earqd.app to Applications first." >&2
-    exit 1
+if [ -d "$DMG_DIR/earqd.app" ]; then
+  if pgrep -x earqd >/dev/null 2>&1; then
+    echo "Stopping running earqd..."
+    pkill -TERM -x earqd 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      pgrep -x earqd >/dev/null 2>&1 || break
+      sleep 0.2
+    done
   fi
+  echo "Installing earqd.app to /Applications..."
+  rm -rf "$APP"
+  cp -R "$DMG_DIR/earqd.app" "$APP"
+elif [ ! -d "$APP" ]; then
+  echo "error: earqd.app not found in /Applications. Drag earqd.app to Applications first." >&2
+  exit 1
 fi
 
 echo "Clearing macOS quarantine flag on $APP..."

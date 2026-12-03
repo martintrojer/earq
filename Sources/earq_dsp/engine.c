@@ -103,7 +103,7 @@ static void publish_fade(earq_engine *e, request *p, double fade_ms) {
     if (p->music) {
         p->music_gain = p->music->program.gain * (e->level_match ? e->trims[e->state] : 1);
     } else {
-        p->music_gain = e->level_match ? e->trims[2] : e->state == 2 ? e->off_gain : 1;
+        p->music_gain = e->level_match ? e->trims[e->state] : e->state == 2 ? e->off_gain : 1;
     }
     p->fade = (uint32_t)ceil(e->sr * (fade_ms / 1000));
     p->tone = e->tone;

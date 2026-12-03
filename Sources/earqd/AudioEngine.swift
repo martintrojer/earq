@@ -215,6 +215,8 @@ final class CoreAudioBackend: AudioBackend {
     private var systemListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var aggregateListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var processListeners: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
+    private var errorRetryAt: TimeInterval = 0
+    private var errorRetries = 0
     private let aggregateUID = "com.earq.earqd.aggregate.\(getpid())"
 
     init(engine: OpaquePointer, maxFrames: UInt32) { io = makeIO(engine, maxFrames: maxFrames) }
@@ -337,14 +339,27 @@ final class CoreAudioBackend: AudioBackend {
             snapshot.sourceRunningOutput = running
         }
         guard full else { return false }
-        if snapshot.aggregateError != nil || snapshot.tapError != nil { return true }
+        if snapshot.aggregateError == nil && snapshot.tapError == nil {
+            errorRetries = 0; errorRetryAt = 0
+        } else if !snapshot.ioRunning {
+            let now = ProcessInfo.processInfo.systemUptime
+            if now >= errorRetryAt {
+                errorRetries += 1
+                errorRetryAt = now + min(30, pow(2, Double(min(errorRetries - 1, 5))))
+                return true
+            }
+        }
         if let uid = snapshot.outputUID, (deviceID(uid: uid) != nil) != snapshot.outputPresent { return true }
         guard let src = snapshot.tapSource else { return false }
         let m = matching(src, processes())
         snapshot.sourcePresent = src == .system || !m.isEmpty
         snapshot.sourceRunningOutput = m.contains { $0.running }
         if Set(m.map(\.id)) != Set(processListeners.keys) { return true }
-        if snapshot.aggregateReady && !snapshot.tapAttached && (src == .system || !m.isEmpty) { return true }
+        if snapshot.aggregateReady && !snapshot.tapAttached && snapshot.tapError == nil
+            && (src == .system || !m.isEmpty)
+        {
+            return true
+        }
         return false
     }
 
@@ -394,7 +409,10 @@ final class CoreAudioBackend: AudioBackend {
         var proc: AudioDeviceIOProcID?
         let ps = AudioDeviceCreateIOProcID(id, earq_io_proc, UnsafeMutableRawPointer(io), &proc)
         guard ps == noErr, let proc else {
-            snapshot.aggregateError = "AudioDeviceCreateIOProcID failed: \(CA.err(ps))"; destroyAggregate(); return
+            let err = "AudioDeviceCreateIOProcID failed: \(CA.err(ps))"
+            destroyAggregate()
+            snapshot.aggregateError = err
+            return
         }
         procID = proc
         snapshot.aggregateReady = true; snapshot.aggregateError = nil
@@ -499,13 +517,23 @@ final class CoreAudioBackend: AudioBackend {
     private func attachTap() {
         guard let uid = tapUUID else { return }
         setIO(false)
-        guard !snapshot.ioRunning else { snapshot.tapError = "IO could not be stopped to attach the tap"; return }
+        guard !snapshot.ioRunning else {
+            let err = "IO could not be stopped to attach the tap"
+            destroyTap()
+            snapshot.tapError = err
+            return
+        }
         var a = CA.addr(kAudioAggregateDevicePropertyTapList)
         var list = [uid] as CFArray
         let s = withUnsafePointer(to: &list) {
             AudioObjectSetPropertyData(aggregateID, &a, 0, nil, UInt32(MemoryLayout<CFArray>.size), $0)
         }
-        guard s == noErr else { snapshot.tapError = "attaching tap failed: \(CA.err(s))"; return }
+        guard s == noErr else {
+            let err = "attaching tap failed: \(CA.err(s))"
+            destroyTap()
+            snapshot.tapError = err
+            return
+        }
         // equivalent of kAudioSubTapDriftCompensationKey = 1 in a static composition
         for sub in CA.ids(aggregateID, kAudioAggregateDevicePropertySubTapList) {
             var d = CA.addr(kAudioSubTapPropertyDriftCompensation); var one: UInt32 = 1
@@ -556,8 +584,10 @@ final class CoreAudioBackend: AudioBackend {
             snapshot.formatError = "invalid nominal sample rate \(rate)"; return false
         }
         let outFormats = CA.streamFormats(aggregateID, kAudioObjectPropertyScopeOutput)
-        guard let of = outFormats.first else { snapshot.formatError = "aggregate has no output stream"; return false }
-        if let e = validatePCM(of) { snapshot.formatError = "output: \(e)"; return false }
+        guard !outFormats.isEmpty else { snapshot.formatError = "aggregate has no output stream"; return false }
+        for f in outFormats {
+            if let e = validatePCM(f) { snapshot.formatError = "output: \(e)"; return false }
+        }
         let outLayout = CA.streamLayout(aggregateID, kAudioObjectPropertyScopeOutput)
         var inLayout: [Int] = []
         if snapshot.tapAttached {

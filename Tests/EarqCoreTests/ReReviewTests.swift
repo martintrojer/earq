@@ -83,6 +83,17 @@ private func argv(_ command: String) -> [String] {
     #expect(log2(p.fromHz / (p.fcRange.upperBound * pow(2, spread))) / 0.12 >= TrainingTiming.leadSeconds - 1e-9)
     #expect(log2((p.fcRange.lowerBound / pow(2, spread)) / p.toHz) / 0.12 >= TrainingTiming.tailSeconds - 1e-9)
 
+    // ListenerStats.summarize measures downward localization error in the sweep's direction of travel.
+    let downHits = (0..<3).map { i in
+        Trial(
+            runId: "down-\(i)", date: "2026-01-01T00:00:00Z", headphone: nil, profile: nil, signal: .sine, pulse: false,
+            ops: 0.25, fault: fault, fromHz: 4000, toHz: 1000, detected: true, stopHz: sineOnset / pow(2, 0.25 * 1.0),
+            reactionMs: 1000)
+    }
+    let summary = ListenerStats.summarize(ListenerProfile(trials: downHits))
+    let sineStim = try #require(summary.stimuli.first)
+    #expect((sineStim.meanErrorOct ?? 1) < 1e-6)
+
     // ListenerStats.next alternates up and down hunt sweeps.
     let stimuli: [(signal: Signal, pulse: Bool)] = [(.pinkThird, false)]
     let n0 = ListenerStats.next(ListenerProfile(trials: quizDone()), stimuli: stimuli, ops: 0.12)

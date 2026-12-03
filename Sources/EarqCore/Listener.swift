@@ -188,7 +188,12 @@ public struct ListenerStore: Sendable {
     public init(url: URL) { self.url = url }
 
     public func load() throws -> ListenerProfile {
-        guard let data = try? Data(contentsOf: url) else { return ListenerProfile() }
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+            return ListenerProfile()
+        } catch {
+            throw EarqError("listener_invalid", "listener.json: \(error)")
+        }
         do { return try JSONDecoder().decode(ListenerProfile.self, from: data) } catch {
             throw EarqError("listener_invalid", "listener.json: \(error)")
         }
@@ -285,7 +290,8 @@ public enum ListenerStats {
         let stimuli = Dictionary(grouping: faults, by: \.stimulus).map { key, group -> Stimulus in
             let errs = group.compactMap { t -> Double? in
                 guard t.hit, t.isPrecise, let s = t.stopHz, let onset = t.onsetHz else { return nil }
-                return abs(log2(s / onset) - t.ops * r)
+                let dir = t.isDownward ? -1.0 : 1.0
+                return abs(dir * log2(s / onset) - t.ops * r)
             }
             let g = group[0]
             return Stimulus(

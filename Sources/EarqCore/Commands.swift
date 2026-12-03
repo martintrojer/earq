@@ -182,7 +182,7 @@ public enum Commands {
 
         CommandSpec(
             path: ["tone", "sweep"],
-            summary: "Finite sweep through the EQ; Esc (or `tone stop`) records the stop point.",
+            summary: "Finite sweep through the EQ; ⌘' (sweep.stop_hotkey) or `tone stop` records the stop point.",
             options: [
                 OptSpec(name: "from", kind: .hz, help: "start frequency", required: true),
                 OptSpec(name: "to", kind: .hz, help: "end frequency", required: true),
@@ -229,7 +229,7 @@ public enum Commands {
             ], daemon: true),
         CommandSpec(
             path: ["tone", "stop"],
-            summary: "Stop the tone now (also the Esc hotkey); returns `stopped_at` for sweeps.",
+            summary: "Stop the tone now (also the ⌘' stop hotkey); returns `stopped_at` for sweeps.",
             daemon: true),
         CommandSpec(path: ["tone", "status"], summary: "Current tone, run outcome and stop points.", daemon: true),
 

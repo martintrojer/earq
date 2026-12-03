@@ -54,6 +54,8 @@ PLIST
 if [ "$SIGN_IDENTITY" = "-" ]; then
   echo "note: signing ad-hoc; TCC grants reset on rebuild. Set SIGN_IDENTITY to a stable self-signed identity." >&2
 fi
+codesign --force --sign "$SIGN_IDENTITY" "$APP/Contents/MacOS/earq"
+codesign --force --sign "$SIGN_IDENTITY" build/earq
 codesign --force --sign "$SIGN_IDENTITY" "$APP"
-codesign --verify --verbose=1 "$APP"
+codesign --verify --deep --strict --verbose=1 "$APP"
 echo "built $APP"

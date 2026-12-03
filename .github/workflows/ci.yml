@@ -36,4 +36,4 @@ jobs:
       - name: Bundle and verify earqd.app
         run: |
           ./scripts/bundle-earqd.sh release
-          codesign --verify --verbose build/earqd.app
+          codesign --verify --deep --strict --verbose build/earqd.app

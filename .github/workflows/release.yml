@@ -21,9 +21,12 @@ jobs:
 
       - name: Resolve version
         id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            V="${{ inputs.version }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            V="$INPUT_VERSION"
           else
             V="${GITHUB_REF_NAME#v}"
           fi
@@ -39,7 +42,7 @@ jobs:
           SIGN_IDENTITY: "-"
         run: |
           ./scripts/bundle-earqd.sh release
-          codesign --verify --verbose build/earqd.app
+          codesign --verify --deep --strict --verbose build/earqd.app
           ./scripts/package-dmg.sh "${{ steps.ver.outputs.version }}"
 
       - name: Upload DMG artifact

@@ -120,13 +120,13 @@ Status is **v1** (built), **later** (wanted, not yet built), or **skip** (out of
 
 ## Architecture
 
-Single Swift package with no third-party dependencies, containing Swift targets (`earqd` and `earq`) plus a small **C11 DSP target** (`earq_dsp`) for the hard real-time audio callback. Packaged as a signed `.app` bundle (`earqd.app`) using a **stable self-signed signing identity** (not ad-hoc, which resets TCC grants on every rebuild) plus the `earq` CLI binary. An `.app` bundle with `Info.plist` (`NSAudioCaptureUsageDescription`) and a stable signature is required on macOS 14.4+ for both System Audio Recording (TCC) permissions and `SMAppService.mainApp` (`launch_at_login`).
+Single Swift package with no third-party dependencies, containing Swift targets (`earqd` and `earq`) plus a small **C11 DSP target** (`earq_dsp`) for the hard real-time audio callback. Packaged as a signed `.app` bundle (`earqd.app`) containing the `earq` CLI binary. Prebuilt releases are ad-hoc signed (`SIGN_IDENTITY="-"`), while local builds can use a **stable self-signed signing identity** so System Audio Recording (TCC) grants persist across rebuilds. An `.app` bundle with `Info.plist` (`NSAudioCaptureUsageDescription`) is required on macOS 14.4+ for both TCC permissions and `SMAppService.mainApp` (`launch_at_login`).
 
 - **earqd (menubar app, `.app` bundle, Swift):** an `NSStatusItem` whose menu has Preset A, Preset B, Off, Detach, and the settings display (see Configuration). The app owns Core Audio lifecycle, is the single writer for runtime state and `config.json`, and keeps the chosen state across restarts.
   - **Main-thread isolation:** Unix socket IPC and file watching run on dedicated background queues, never the main run loop, so AppKit menu-tracking mode cannot stall IPC or audio control.
 - **Audio engine & DSP (`earq_dsp`, C11):**
   - **Private aggregate + dynamic tap list:** `earqd` creates a **private** aggregate device (`kAudioAggregateDeviceIsPrivateKey = 1`) containing the configured `output.device` (clock master) and dynamically attaches/detaches a **private** Core Audio process tap (`CATapDescription.privateTap = true`, `CATapMuteBehavior.mutedWhenTapped`, `kAudioSubTapDriftCompensationKey = 1`) via `kAudioAggregateDevicePropertyTapList`. Keeping the output aggregate independent of the tap means tones and sweeps work even when Music is not running or when detached.
-  - **Idle-sleep gating:** Because `kAudioHardwarePropertySleepingIsAllowed` defaults to `0` (blocking Mac idle sleep while any IOProc runs), `earqd` only runs the IOProc when either the tapped process has `kAudioProcessPropertyIsRunningOutput == 1` or a tone/sweep is active, and stops IO promptly when idle.
+  - **Idle-sleep gating:** Because `kAudioHardwarePropertySleepingIsAllowed` defaults to `0` (blocking Mac idle sleep while any IOProc runs), `earqd` only runs the IOProc when either the tapped process has `kAudioProcessPropertyIsRunningOutput == 1` or a tone/sweep is active, and stops IO promptly when idle. Because Core Audio can accept `kAudioProcessPropertyIsRunningOutput` listeners without delivering callbacks, `earqd` also polls tracked process objects every 100 ms (and reconciles missed device/process-list changes on a 1 s cadence).
   - **Why C11 for the IOProc:** Guarantees zero ARC, zero Swift runtime calls, and zero heap allocations on the real-time audio thread. Swift never reads C `_Atomic` fields directly; all publication and reclamation go through C functions.
   - **Why 64-bit Cytomic TPT-SVF:** Exact RBJ peaking/shelving/bandpass transfer functions, zero heap allocations, better low-frequency numerical precision at 192 kHz than Direct Form II, and unconditionally stable under per-sample frequency modulation. All parameters are validated off the audio thread (finite gain, positive bounded Q, `fc < Nyquist`, capped at 64 bands/channel for a bounded 2-chain CPU budget).
   - **Swept fractional-octave pink noise:** Uses 2–3 cascaded TPT-SVF bandpass sections (IEC 61260-style skirts, not a single 6 dB/oct stage) fed by a sample-rate-invariant pinking filter (not fixed 44.1 kHz Kellet coefficients). Requests whose upper band edge exceeds Nyquist (e.g. `17 kHz ±1/3 oct` at 44.1/48 kHz) are rejected or explicitly clamped.
@@ -389,14 +389,14 @@ Menu layout:
 ```text
 earq
 ------------------------------
- (x) Preset A: main
-     Preset B: warm
-     Off (bypass)
+ (x) Preset A: main — -5.8 dB est., 0 dB trim
+     Preset B: warm — -5.9 dB est., 0 dB trim
+     Off (bypass) — -5.3 dB est., 0 dB trim
 ------------------------------
 Headphone: arya           >
 Slot A profile            >
 Slot B profile            >
-Output                    >
+Output: XMOS usb audio    >
 Allow Test Tones on ...
 ------------------------------
 Sweep: 5.6 kHz (pink-1/3) (only while a sweep or audition runs)
@@ -406,6 +406,7 @@ Input: Music              (ghosted)
 Sample rate: 96 kHz       (ghosted)
 Headroom: profile preamp  (ghosted)
 Crossfade: 10 ms          (ghosted)
+Preset level match: off   (ghosted)
 Profiles: ~/Library/...   (ghosted)
 AutoEq                    > (ghosted items inside)
 Sweep                     > (ghosted items inside)
@@ -415,6 +416,7 @@ Status: running           (ghosted)
 ------------------------------
 Detach audio tap (global off)
 Open Config Folder
+earq 0.3.2
 Quit
 ```
 
@@ -439,9 +441,7 @@ They exercise the importer (peak, low shelf and high shelf types, and a preamp l
 
 1. Tilt shape: exact shelf corners and Q for mid-included (starting guess: 1 kHz, Q ~0.5–0.7) vs mid-excluded (starting guess: 200 Hz and 5 kHz), to be tuned by ear.
 2. Latency: what is the added delay of the tap + aggregate device, and does it matter for Music playback? Should not matter for audio-only playback, but worth measuring.
-3. How to verify DSP without listening: offline impulse/sine loopback tests to check filter gain, L1 peak behavior, and crossfade clicklessness at known frequencies.
-4. Sweep reaction delay: is 1500 ms a good default at `0.12 oct/s`, or should upward + downward passes be offered to cancel reaction bias? To be tuned by ear.
-5. Hotkey: confirm Carbon `RegisterEventHotKey` for `cmd+'` works without Accessibility/Input Monitoring permission on macOS 14.4+ with a terminal in front, and how Secure Keyboard Entry affects it.
+3. Hotkey: confirm Carbon `RegisterEventHotKey` for `cmd+'` works without Accessibility/Input Monitoring permission on macOS 14.4+ with a terminal in front, and how Secure Keyboard Entry affects it.
 6. Signal variants: verify by listening whether `pink-oct`, `warble` or `--pulse` actually make peaks easier for novices to hear (EQ school now measures this per listener).
 7. EQ school calibration: are +9 dB / Q 4 starting faults and the 4 s hit window right for novices? Does training transfer to finding real faults?
 6. AutoEq search: use the repository's index file (`results/INDEX.md`, to be verified), the GitHub API, or a local clone? The index is the simplest and works with `autoeq.source` pointing at a clone.

@@ -216,3 +216,26 @@ func rateChangeFadesInImmediatelyEvenWithSlowBassFilter(_ interruptWithTone: Boo
     #expect(abs(Double(edit[240]) - (g6 + (g26 - g6) * 241 / 480)) < 1e-6)
     #expect(abs(Double(edit[479]) - g26) < 1e-7)
 }
+
+@Test func levelMatchedEmptySlotUsesItsOwnTrim() throws {
+    let dsp = try DSP()
+    defer { earq_engine_destroy(dsp.e) }
+    let mix = earq_music_mix(
+        state: 0, crossfade_ms: 0, level_match: true, a_gain: 0.5, b_gain: 0.25, off_gain: 0.125)
+    try #require(earq_engine_publish_pair(dsp.e, nil, nil, mix) == EARQ_OK)
+    let ones = [Float](repeating: 1, count: 8)
+    #expect(abs(Double(dsp.render(8, left: ones).0[7]) - 0.5) < 1e-6)
+    try #require(earq_engine_set_state(dsp.e, 1, 0) == EARQ_OK)
+    #expect(abs(Double(dsp.render(8, left: ones).0[7]) - 0.25) < 1e-6)
+}
+
+@Test func ioSetLayoutRejectsOversizedChannelCounts() throws {
+    let dsp = try DSP()
+    defer { earq_engine_destroy(dsp.e) }
+    guard let io = earq_io_create(dsp.e, 512) else { fatalError("earq_io_create failed") }
+    defer { earq_io_destroy(io) }
+    var huge: UInt32 = 0x4000_0000
+    var ok: UInt32 = 2
+    #expect(earq_io_set_layout(io, nil, 0, &huge, 1) == EARQ_ERR_INVALID)
+    #expect(earq_io_set_layout(io, &huge, 1, &ok, 1) == EARQ_ERR_INVALID)
+}
