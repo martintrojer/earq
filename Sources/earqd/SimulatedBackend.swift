@@ -263,6 +263,23 @@ final class SimulatedBackend: AudioBackend {
         }
     }
 
+    func poll(full: Bool) -> Bool {
+        guard let src = snapshot.tapSource else { return false }
+        let m = matching(src)
+        let running = m.contains { $0.runningOutput }
+        let present = src == .system || !m.isEmpty
+        let changed = running != snapshot.sourceRunningOutput || present != snapshot.sourcePresent
+        snapshot.sourcePresent = present
+        snapshot.sourceRunningOutput = running
+        if changed { updateFeed() }
+        guard full else { return false }
+        let pids = src == .system ? [] : m.map(\.pid)
+        let wantAttach = snapshot.aggregateReady && (src == .system || !m.isEmpty)
+        if wantAttach && !snapshot.tapAttached && snapshot.tapError == nil { return true }
+        if snapshot.tapAttached && src != .system && snapshot.tapPIDs != pids { return true }
+        return false
+    }
+
     func shutdown() {
         if destroyAggregate() { snapshot = AudioSnapshot() }
     }

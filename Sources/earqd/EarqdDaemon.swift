@@ -911,6 +911,16 @@ final class EarqdDaemon: AudioBackendDelegate {
 
     private func tick() {
         let now = uptime
+        let fullPoll = now - lastSlotPoll > 1
+        let oldRunning = backend.snapshot.sourceRunningOutput
+        let needsReconcile = backend.poll(full: fullPoll)
+        if needsReconcile {
+            reconcile()
+            notify()
+        } else if backend.snapshot.sourceRunningOutput != oldRunning {
+            updateIO()
+            notify()
+        }
         let s = backend.snapshot
         if let t = tone, t.state == .running {
             if !earq_tone_active(engine) {
@@ -960,7 +970,7 @@ final class EarqdDaemon: AudioBackendDelegate {
         }
         _ = earq_engine_reclaim(engine)
         // in-place edits do not touch the directory vnode: poll slot and config stamps too
-        if now - lastSlotPoll > 1 {
+        if fullPoll {
             lastSlotPoll = now
             if configError != nil || configFileStamp() != configStamp { configFileChanged() }
             if slots.indices.contains(where: { i in slotName(i).map { mtime($0) != slots[i].mtime } ?? false }) {
@@ -1939,7 +1949,7 @@ final class EarqdDaemon: AudioBackendDelegate {
             guard let b = str(p["bundle_id"]) else { throw EarqError("usage", "bundle_id required") }
             sim.setApp(
                 bundleID: b, present: bool(p["present"]) ?? true, runningOutput: bool(p["running_output"]) ?? false)
-            backendProcessesChanged()
+            if bool(p["notify"]) ?? true { backendProcessesChanged() }
         case "debug.sleep": handleSleep()
         case "debug.wake": handleWake(delay: 0)
         case "debug.stall": sim.simulateStall()

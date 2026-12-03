@@ -52,6 +52,29 @@ struct StateMachineTests {
         #expect(try d.status()["input"]["tap"].string == "attached")
     }
 
+    @Test func idleGatingPollsWhenRunningOutputNotificationIsMissed() throws {
+        let d = try Daemon(env: ["EARQD_TCC_ZERO_MS": "300"])
+        try d.setUpPresetA()
+        #expect(try d.status()["io"]["running"].bool == false)
+
+        // Core Audio can accept kAudioProcessPropertyIsRunningOutput listeners and never fire them.
+        try d.call(
+            "debug.app",
+            ["bundle_id": .string("com.apple.Music"), "running_output": .bool(true), "notify": .bool(false)])
+        #expect(eventually { (try? d.status())?["io"]["running"].bool == true })
+        #expect(try d.status()["input"]["running_output"].bool == true)
+        #expect(eventually { (try? d.status())?["tcc"].string == "granted" })
+
+        try d.call(
+            "debug.app",
+            ["bundle_id": .string("com.apple.Music"), "running_output": .bool(false), "notify": .bool(false)])
+        #expect(eventually { (try? d.status())?["io"]["running"].bool == false })
+        #expect(try d.status()["input"]["running_output"].bool == false)
+        // Stopping promptly avoids feeding zeros while sourceRunningOutput is stale (false TCC denied).
+        usleep(400_000)
+        #expect(try d.status()["tcc"].string == "granted")
+    }
+
     @Test func routeChangeAbortsToneAndDisarms() throws {
         let d = try Daemon()
         try d.setUpPresetA()

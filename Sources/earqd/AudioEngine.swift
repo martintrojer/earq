@@ -90,6 +90,9 @@ protocol AudioBackend: AnyObject {
     /// Start/stop the IOProc. A failed start sets `ioStartError`; a failed stop keeps the gate
     /// closed, leaves `ioRunning` true and sets `ioStopError`.
     func setIO(_ on: Bool)
+    /// Poll state that Core Audio property listeners can miss (notably IsRunningOutput on
+    /// process objects). Returns true if topology changed and needs full reconciliation.
+    func poll(full: Bool) -> Bool
     func shutdown()
 }
 
@@ -317,6 +320,32 @@ final class CoreAudioBackend: AudioBackend {
         let m = matching(src, processes())
         snapshot.sourcePresent = src == .system || !m.isEmpty
         snapshot.sourceRunningOutput = m.contains { $0.running }
+    }
+
+    func poll(full: Bool) -> Bool {
+        if snapshot.tapSource != nil, !processListeners.isEmpty {
+            var running = false
+            var stale = false
+            for id in processListeners.keys {
+                if let r = CA.scalar(id, kAudioProcessPropertyIsRunningOutput, UInt32(0)) {
+                    if r != 0 { running = true }
+                } else {
+                    stale = true
+                }
+            }
+            if stale { return true }
+            snapshot.sourceRunningOutput = running
+        }
+        guard full else { return false }
+        if snapshot.aggregateError != nil || snapshot.tapError != nil { return true }
+        if let uid = snapshot.outputUID, (deviceID(uid: uid) != nil) != snapshot.outputPresent { return true }
+        guard let src = snapshot.tapSource else { return false }
+        let m = matching(src, processes())
+        snapshot.sourcePresent = src == .system || !m.isEmpty
+        snapshot.sourceRunningOutput = m.contains { $0.running }
+        if Set(m.map(\.id)) != Set(processListeners.keys) { return true }
+        if snapshot.aggregateReady && !snapshot.tapAttached && (src == .system || !m.isEmpty) { return true }
+        return false
     }
 
     // MARK: topology
