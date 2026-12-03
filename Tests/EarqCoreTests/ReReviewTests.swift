@@ -34,12 +34,14 @@ private func argv(_ command: String) -> [String] {
     #expect(catchSweep["inject"] == nil)
     catchSweep["trial"] = nil
 
-    // The fault trial recommended one step earlier, in the same phase. Changing its position must not
+    // The fault trial recommended in the same phase and direction. Changing its position must not
     // change any playback parameter other than the injected band.
-    try listener.update { $0.trials = Array(history.dropLast()) }
-    let prev = cli(["train", "next"], rec.dir)
-    #expect(prev.obj["kind"] as? String != "none" && prev.obj["q"] as? Double == phaseQ, "\(prev.raw)")
-    let faultArgs = argv(try #require(prev.obj["command"] as? String))
+    let sameDirHistory = quizDone() + (0..<6).map { hunt(.pinkOct, q: hits && $0 == 5 ? 4 : 2, hit: hits, id: $0) }
+    try listener.update { $0.trials = sameDirHistory }
+    let sameDir = cli(["train", "next"], rec.dir)
+    #expect(sameDir.obj["kind"] as? String != "none" && sameDir.obj["q"] as? Double == phaseQ, "\(sameDir.raw)")
+    #expect(sameDir.obj["direction"] as? String == next.obj["direction"] as? String)
+    let faultArgs = argv(try #require(sameDir.obj["command"] as? String))
     for extra in (0..<6).map({ ["--seed", "\($0)"] }) + [["--fc", "1"], ["--fc", "20k"]] {
         let f = cli(faultArgs + extra, rec.dir)
         try #require(f.exit == 0, "\(f.raw)")
@@ -50,6 +52,44 @@ private func argv(_ command: String) -> [String] {
         #expect(f.obj["sweep"] as? [String: Double] == c.obj["sweep"] as? [String: Double])
         #expect(f.obj["duration_s"] as? Double == duration)
     }
+}
+
+@Test func downwardTrainingGradingPlacementAndAlternation() throws {
+    let fault = Fault.band(fcHz: 2000, gainDb: 9, q: 4)
+    // Downward sweep 4000 -> 1000 Hz at 0.25 oct/s (sine: onset = fc * 2^spread)
+    let sineOnset = 2000.0 * pow(2, Trial.spreadOctaves(signal: .sine, q: 4))
+    #expect(Trial.grade(fault: fault, fromHz: 4000, toHz: 1000, ops: 0.25, stopHz: 3600).outcome == .tooEarly)
+    #expect(Trial.grade(fault: fault, fromHz: 4000, toHz: 1000, ops: 0.25, stopHz: 2200).outcome == .tooEarly)
+    let hit = Trial.grade(fault: fault, fromHz: 4000, toHz: 1000, ops: 0.25, stopHz: 1700)
+    #expect(hit.outcome == .hit && hit.detected)
+    #expect(abs((hit.reactionMs ?? 0) - log2(sineOnset / 1700.0) / 0.25 * 1000) < 1e-6)
+    #expect(Trial.grade(fault: fault, fromHz: 4000, toHz: 1000, ops: 0.25, stopHz: 1050).outcome == .tooLate)
+    #expect(Trial.grade(fault: fault, fromHz: 4000, toHz: 1000, ops: 0.25, stopHz: nil).outcome == .miss)
+    #expect(Trial.grade(fault: .none, fromHz: 4000, toHz: 1000, ops: 0.25, stopHz: 2000).outcome == .falseAlarm)
+
+    // Trial.onsetHz uses the upper edge on a downward sweep and regraded() preserves downward grading.
+    let trial = Trial(
+        runId: "run-1", date: "2026-01-01T00:00:00Z", headphone: nil, profile: nil, signal: .pinkThird, pulse: false,
+        ops: 0.25, fault: fault, fromHz: 4000, toHz: 1000, detected: false, stopHz: 1700, reactionMs: nil)
+    #expect(trial.isDownward)
+    #expect((trial.onsetHz ?? 0) > 2000)
+    #expect(trial.regraded().outcome == .hit)
+
+    // Placement flips lead (4 s) to the high end and tail (3 s) to the low end.
+    let p = try #require(
+        TrainingTiming.placement(fromHz: 800, toHz: 4000, signal: .sine, q: 4, ops: 0.12, downward: true))
+    #expect(p.fromHz > p.toHz)
+    let spread = Trial.spreadOctaves(signal: .sine, q: 4)
+    #expect(log2(p.fromHz / (p.fcRange.upperBound * pow(2, spread))) / 0.12 >= TrainingTiming.leadSeconds - 1e-9)
+    #expect(log2((p.fcRange.lowerBound / pow(2, spread)) / p.toHz) / 0.12 >= TrainingTiming.tailSeconds - 1e-9)
+
+    // ListenerStats.next alternates up and down hunt sweeps.
+    let stimuli: [(signal: Signal, pulse: Bool)] = [(.pinkThird, false)]
+    let n0 = ListenerStats.next(ListenerProfile(trials: quizDone()), stimuli: stimuli, ops: 0.12)
+    let n1 = ListenerStats.next(
+        ListenerProfile(trials: quizDone() + [hunt(.pinkThird, q: 2, hit: true, id: 0)]), stimuli: stimuli, ops: 0.12)
+    #expect(n0.mode == .hunt && n0.direction == .up)
+    #expect(n1.mode == .hunt && n1.direction == .down)
 }
 
 @Test func catchTrialPlacementMatchesAFaultTrialWithTheSameParameters() throws {

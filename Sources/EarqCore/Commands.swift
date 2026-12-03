@@ -272,6 +272,9 @@ public enum Commands {
                     name: "speed", kind: .number, help: "octaves per second (0-1]",
                     defaultValue: "sweep.octaves_per_second"),
                 OptSpec(
+                    name: "direction", kind: .choice, help: "sweep direction (up = low to high, down = high to low)",
+                    choices: SweepDirection.allCases.map(\.rawValue), defaultValue: "up"),
+                OptSpec(
                     name: "window", kind: .int, help: "pin the index from train windows",
                     defaultValue: "first window that fits"),
                 OptSpec(name: "fc", kind: .hz, help: "fix the fault frequency (testing only)"),

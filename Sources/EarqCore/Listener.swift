@@ -136,31 +136,43 @@ public struct Trial: Codable, Equatable, Sendable {
     public func regraded() -> Trial {
         guard !isQuiz else { return self }
         var t = self
-        let g = Self.grade(fault: fault, fromHz: fromHz, ops: ops, stopHz: stopHz, signal: signal)
+        let g = Self.grade(fault: fault, fromHz: fromHz, toHz: toHz, ops: ops, stopHz: stopHz, signal: signal)
         t.detected = g.detected; t.reactionMs = g.reactionMs; t.outcome = g.outcome
         return t
     }
 
-    /// Where the fault becomes audible on an upward sweep.
-    public var onsetHz: Double? { fcHz.map { $0 / pow(2, Self.spreadOctaves(signal: signal, q: q)) } }
+    public var isDownward: Bool { fromHz > toHz }
 
-    /// Grades a finished training sweep.
+    /// Where the fault becomes audible in the sweep's direction of travel.
+    public var onsetHz: Double? {
+        fcHz.map {
+            let factor = pow(2, Self.spreadOctaves(signal: signal, q: q))
+            return isDownward ? $0 * factor : $0 / factor
+        }
+    }
+
+    /// Grades a finished training sweep (upward or downward).
     /// - A stop in the first `lead` seconds is `too_early` (people react to the sweep starting).
-    /// - The fault counts from its audible onset (`spreadOctaves` before `fc`, so wide faults and
-    ///   broad signals are not penalised), and a hit must come 0.15 s or more after the onset and
-    ///   within `tail` seconds after the fault's audible end. Reaction time is measured from the onset.
+    /// - The fault counts from its audible onset (`spreadOctaves` before `fc` in the direction of
+    ///   travel, so wide faults and broad signals are not penalised), and a hit must come 0.15 s
+    ///   or more after the onset and within `tail` seconds after the fault's audible end.
+    ///   Reaction time is measured from the onset.
     public static func grade(
-        fault: Fault, fromHz: Double, ops: Double, stopHz: Double?, signal: Signal = .sine,
+        fault: Fault, fromHz: Double, toHz: Double? = nil, ops: Double, stopHz: Double?, signal: Signal = .sine,
         lead: Double = 1.5, tail: Double = 3
     ) -> (detected: Bool, reactionMs: Double?, outcome: TrialOutcome) {
         guard let stop = stopHz else { return (false, nil, fault == .none ? .correctRejection : .miss) }
-        guard case .band(let fc, _, let q) = fault, fromHz < fc else { return (true, nil, .falseAlarm) }
-        if log2(stop / fromHz) / ops < lead { return (true, nil, .tooEarly) }
+        let dir: Double = (toHz ?? .infinity) < fromHz ? -1 : 1
+        guard case .band(let fc, _, let q) = fault,
+            dir * log2(fc / fromHz) > 0,
+            toHz.map({ dir * log2($0 / fc) > 0 }) ?? true
+        else { return (true, nil, .falseAlarm) }
+        if dir * log2(stop / fromHz) / ops < lead { return (true, nil, .tooEarly) }
         let spread = spreadOctaves(signal: signal, q: q)
-        let onset = fc / pow(2, spread), end = fc * pow(2, spread)
-        let fromOnset = log2(stop / onset) / ops
+        let onset = fc * pow(2, -dir * spread), end = fc * pow(2, dir * spread)
+        let fromOnset = dir * log2(stop / onset) / ops
         if fromOnset < 0.15 { return (true, nil, .tooEarly) }
-        if log2(stop / end) / ops > tail { return (true, nil, .tooLate) }
+        if dir * log2(stop / end) / ops > tail { return (true, nil, .tooLate) }
         return (true, fromOnset * 1000, .hit)
     }
 }
@@ -306,6 +318,7 @@ public enum ListenerStats {
         public var q: Double
         public var signal: Signal
         public var pulse: Bool
+        public var direction: SweepDirection = .up
         public var quizThresholdDb: [FaultKind: Double] = [:]
     }
 
@@ -388,9 +401,10 @@ public enum ListenerStats {
         // Catch trials use the phase's Q too: the sweep's placement depends on Q, so a different Q would
         // give catches a different start pitch and duration.
         let q = sum.thresholdDb[.peak] == nil ? 2.0 : 4.0
+        let dir: SweepDirection = hunt.count % 2 == 1 ? .down : .up
         if hunt.count % 5 == 4 {
             return Next(
-                mode: .hunt, kind: .none, gainDb: 0, q: q, signal: stim.signal, pulse: stim.pulse,
+                mode: .hunt, kind: .none, gainDb: 0, q: q, signal: stim.signal, pulse: stim.pulse, direction: dir,
                 quizThresholdDb: sum.quizThresholdDb)
         }
         let k =
@@ -399,7 +413,7 @@ public enum ListenerStats {
         let level = rung(faults.filter { $0.kind == k }, success: \.hit)
         return Next(
             mode: .hunt, kind: k, gainDb: k == .dip ? -level : level, q: q, signal: stim.signal, pulse: stim.pulse,
-            quizThresholdDb: sum.quizThresholdDb)
+            direction: dir, quizThresholdDb: sum.quizThresholdDb)
     }
 
     static func byKind(_ d: [FaultKind: JSONValue]) -> [String: JSONValue] {
@@ -532,7 +546,7 @@ extension AutoEq {
 
     /// Fit and score the entire played sweep, including any padding outside the fault window.
     static func trainingPlacement(
-        _ p: Profile, window w: TrainingWindow, signal: Signal, q: Double, ops: Double
+        _ p: Profile, window w: TrainingWindow, signal: Signal, q: Double, ops: Double, downward: Bool = false
     ) -> TrainingTiming.Placement? {
         let local = trainingCorrections(p)
         let low = w.fromHz >= 3500 ? 3500.0 : 20.0
@@ -548,9 +562,12 @@ extension AutoEq {
             defer { lo = max(lo, fc * margin) }
             guard from < to,
                 let place = TrainingTiming.placement(
-                    fromHz: w.fromHz, toHz: w.toHz, signal: signal, q: q, ops: ops, limits: from...to
+                    fromHz: w.fromHz, toHz: w.toHz, signal: signal, q: q, ops: ops, limits: from...to,
+                    downward: downward
                 ),
-                trainingDeviation(local, from: place.fromHz / signal.edgeRatio, to: place.toHz * signal.edgeRatio)
+                trainingDeviation(
+                    local, from: min(place.fromHz, place.toHz) / signal.edgeRatio,
+                    to: max(place.fromHz, place.toHz) * signal.edgeRatio)
                     <= trainingMaxDeviationDb
             else { continue }
             return place
@@ -581,30 +598,31 @@ public enum TrainingTiming {
     /// The sweep range does not depend on the fault position or kind.
     public static func placement(
         fromHz wf: Double, toHz wt: Double, signal: Signal, q: Double, ops: Double,
-        limits: ClosedRange<Double> = 20...20_000
+        limits: ClosedRange<Double> = 20...20_000, downward: Bool = false
     ) -> Placement? {
         guard wf > 0, wt > wf, ops > 0 else { return nil }
         let lower = max(20, limits.lowerBound), upper = min(20_000, limits.upperBound)
         let spread = Trial.spreadOctaves(signal: signal, q: q)
         let lead = ops * leadSeconds, tail = ops * tailSeconds
+        let lowPad = downward ? tail : lead, highPad = downward ? lead : tail
         let wf = max(wf, lower), wt = min(wt, upper)
         guard wf < wt else { return nil }
-        let spare = log2(wt / wf) - 2 * spread - lead - tail - minTravelOctaves
+        let spare = log2(wt / wf) - 2 * spread - lowPad - highPad - minTravelOctaves
         var below = 0.0, above = 0.0
         if spare < 0 {
             // Shift padding to the side with room, without shrinking the range of possible fault positions.
             let need = -spare
-            let maxBelow = min(lead, log2(wf / lower))
-            let maxAbove = min(tail, log2(upper / wt))
+            let maxBelow = min(lowPad, log2(wf / lower))
+            let maxAbove = min(highPad, log2(upper / wt))
             guard maxBelow + maxAbove >= need else { return nil }
-            below = min(maxBelow, need * lead / (lead + tail))
+            below = min(maxBelow, need * lowPad / (lowPad + highPad))
             above = min(maxAbove, need - below)
             below = min(maxBelow, need - above)
         }
-        let from = max(lower, wf / pow(2, below)), to = min(upper, wt * pow(2, above))
-        let lo = max(wf, from * pow(2, lead)) * pow(2, spread)
-        let hi = min(wt, to / pow(2, tail)) / pow(2, spread)
+        let low = max(lower, wf / pow(2, below)), high = min(upper, wt * pow(2, above))
+        let lo = max(wf, low * pow(2, lowPad)) * pow(2, spread)
+        let hi = min(wt, high / pow(2, highPad)) / pow(2, spread)
         guard log2(hi / lo) >= minTravelOctaves - 1e-12 else { return nil }
-        return Placement(fromHz: from, toHz: to, fcRange: lo...hi)
+        return Placement(fromHz: downward ? high : low, toHz: downward ? low : high, fcRange: lo...hi)
     }
 }

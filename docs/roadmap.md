@@ -12,5 +12,4 @@ From dogfooding, not picked yet:
 
 - **Direct-key switching:** one key per state (A, B, Off) instead of toggle and cycle.
 - **Manual level offset per slot**, on top of the estimated loudness match, for when the estimate is off by ear.
-- **Upward and downward sweep passes** to cancel reaction-time bias in stop positions (stops carry roughly ±0.2 octave of uncertainty at a typical reaction-time spread).
 - **A changelog file.** Today the release notes are the git log between tags.

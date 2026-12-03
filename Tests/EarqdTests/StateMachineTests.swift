@@ -75,6 +75,28 @@ struct StateMachineTests {
         #expect(try d.status()["tcc"].string == "granted")
     }
 
+    @Test func downwardTrainingSweepIsAcceptedAndGraded() throws {
+        let d = try Daemon()
+        try d.setUpPresetA()
+        try d.arm()
+        let r = try d.call(
+            "tone.sweep",
+            [
+                "from_hz": .number(4000), "to_hz": .number(1000), "signal": .string("sine"),
+                "octaves_per_second": .number(4),
+                "inject": .object([
+                    "type": .string("peak"), "fc_hz": .number(2000), "gain_db": .number(9), "q": .number(4),
+                ]),
+                "trial": .object(["kind": .string("peak")]),
+                "wait": .bool(true),
+            ])
+        #expect(r["status"].string == "completed")
+        #expect(r["training"].bool == true)
+        let listener = try ListenerStore(url: EarqPaths(supportDir: d.dir).listenerURL).load()
+        let last = try #require(listener.trials.last)
+        #expect(last.isDownward && last.fromHz == 4000 && last.toHz == 1000 && last.outcome == .miss)
+    }
+
     @Test func routeChangeAbortsToneAndDisarms() throws {
         let d = try Daemon()
         try d.setUpPresetA()

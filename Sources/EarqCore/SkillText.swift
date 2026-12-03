@@ -67,7 +67,7 @@ If a tone command fails with `not_armed`, the user has not allowed test tones ye
 ### Before every sweep: say what to listen for
 
 Right before starting **each** sweep, tell the user in plain words (short, one message):
-- **What they will hear:** a soft hiss (pink noise), like gentle rain or a detuned radio, slowly gliding from low to high pitch over about N seconds (compute N from the range and `sweep.octaves_per_second`). It should sound fairly even.
+- **What they will hear:** a soft hiss (pink noise), like gentle rain or a detuned radio, slowly gliding from low to high pitch (or high to low on a downward pass — say which way) over about N seconds (compute N from the range and `sweep.octaves_per_second`). It should sound fairly even.
 - **A peak:** for a moment the hiss turns **harsher, brighter or "whistly"** - a ringing, tonal or piercing edge that pokes out, like an "sss" or a metallic tint, then fades again as the sweep moves on.
 - **A dip:** for a moment the hiss **thins out, sounds hollow, distant or dull** ("less high noise"), as if part of it drops away, then comes back.
 - **The end of a dip can sound like a peak:** when the hiss comes back to normal it can seem brighter. Ask yourself: did it get brighter than normal, or just come back to normal?
@@ -111,6 +111,18 @@ Hearing nothing is a valid result, but one fast pass is not enough for a novice.
 
 Tell the user which variant you are switching to and why, and repeat the "what to listen for" brief.
 
+### Honing in: up and down passes
+
+A single sweep's stop frequency carries reaction-time bias (overshooting high on the way up, low on the way down). Once an upward sweep finds a peak or dip at `raw_up` (`stops[-1].raw_hz`, or `adjusted_hz` for the range), confirm and pinpoint it with a short **downward pass** across the same spot:
+
+```text
+earq tone sweep --from <adjusted_hz * 1.4> --to <adjusted_hz / 1.4> --signal <same signal> --on a
+```
+
+- Tell the user this pass glides **from high to low** and to press ⌘' when the same peak or dip returns.
+- Take the geometric mean of the two raw stop points (`sqrt(raw_up * raw_down)`) as the center frequency for the audition: equal reaction delays in opposite directions cancel out.
+- If the downward pass does not trigger a stop, or the two stops are more than ~1/3 octave apart, treat the spot as uncertain or a broad contour rather than a sharp local fault.
+
 ### Audition
 
 For each stop point (top 2-4 only): single ~5.5 s burst, OFF-vs-ON, then silence. Ask "first or second half better?". Defaults for a candidate: peak -3 dB Q 4, dip +3 dB Q 4.
@@ -148,7 +160,7 @@ Hunt trials sweep through a **flat** region of this headphone's measurement (`ea
    Brief before "go": "Four steady bursts of hiss with short gaps. Parts 2 and 4 are changed. Tell me which parts sounded different." Then the same with `"gain_db":-12` for a dip ("the changed parts sound duller, with less high noise"). If they hear nothing, raise `--burst` (up to 6 s) and repeat. Move on only when they hear both.
 3. **Quiz rounds (forced choice), then blind sweeps.** Run `earq train next <headphone>/main`. It returns `mode`, the resolved `profile` (`null` if omitted to use slot A), and a `command` that waits for the round to end. Give the brief and wait for "go" before running that command.
    - `mode: quiz`: "A short burst of normal hiss, a pause, then the same hiss changed. Was the change a peak (brighter, edgier) or a dip (duller, thinner)?" Record `earq train answer <run_id> peak|dip`, or `earq train answer <run_id> none` for an accidental stop. The quiz starts at 12 dB and steps down 12, 8, 5, 3, 2, 1 dB, measuring peaks and dips separately. A kind is finished when the listener fails a level (the threshold is the last level passed) or passes 1 dB; the quiz ends when both kinds are finished or after 24 answered rounds. `earq train next` shows the thresholds so far in `quiz_threshold_db`.
-   - `mode: hunt`: "Press ⌘' once part of the sweep clearly sticks out (wait for the change, not its start), then tell me peak or dip. There may be nothing this time. The first 4 seconds never have anything." If they stopped, record `earq train answer <run_id> peak|dip`, or `earq train answer <run_id> none` for an accidental stop. `train trial` returns the actual `sweep.from_hz`, `sweep.to_hz` and `duration_s`; `window` is just the region where the fault can land. If placement fails, try a narrower `--signal` (e.g. `sine`) or a slower `--speed`, remove `--window` if pinned, or skip the hunt.
+   - `mode: hunt`: "Press ⌘' once part of the sweep clearly sticks out (wait for the change, not its start), then tell me peak or dip. There may be nothing this time. The first 4 seconds never have anything." `earq train next` alternates upward and downward sweeps (`--direction up|down`); tell the user whether the sweep glides low-to-high or high-to-low. If they stopped, record `earq train answer <run_id> peak|dip`, or `earq train answer <run_id> none` for an accidental stop. `train trial` returns the actual `sweep.from_hz`, `sweep.to_hz`, `direction` and `duration_s`; `window` is just the region where the fault can land. If placement fails, try a narrower `--signal` (e.g. `sine`) or a slower `--speed`, remove `--window` if pinned, or skip the hunt.
    - Never reveal the fault, its position, or whether there is one, before the round ends.
    - If the command's `status` is `aborted: ...` or `replaced`, the round was not recorded: don't ask for an answer; fix the cause (re-arm after a route change) and run `earq train next` again.
    - Feedback from `earq train result <run_id>` in plain words. Results: `hit`, `miss`, `too_early` (stopped before it could be heard, often reacting to the start), `too_late`, `false_alarm` / `correct_rejection` (no fault), `correct` / `wrong` (quiz). Use `fc_hz` and `audible_from_hz`: "Yes, a +12 dB peak at 1.4 kHz; it becomes audible from about 1.1 kHz and you stopped at 1.27 kHz." Dips are much harder than peaks for everyone; say so.

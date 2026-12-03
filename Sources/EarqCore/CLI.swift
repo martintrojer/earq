@@ -544,6 +544,7 @@ private func reveal(_ raw: Trial) -> JSONValue {
         o["result"] = .string(q.rawValue)
     } else {
         o["result"] = .string((t.outcome ?? .miss).rawValue)  // regraded() always sets it
+        o["direction"] = .string(t.isDownward ? SweepDirection.down.rawValue : SweepDirection.up.rawValue)
         if let onset = t.onsetHz { o["audible_from_hz"] = .number(onset) }
     }
     if let ans = t.answer { o["named_correctly"] = .bool(ans == t.kind) }
@@ -575,9 +576,9 @@ private func huntSettings(_ a: Args, _ cfg: Config) throws -> (ops: Double, mag:
     return (ops, mag, q)
 }
 
-private func huntPlacement(_ p: Profile, _ a: Args, signal: Signal, q: Double, ops: Double) throws
-    -> (AutoEq.TrainingWindow, TrainingTiming.Placement)
-{
+private func huntPlacement(
+    _ p: Profile, _ a: Args, signal: Signal, q: Double, ops: Double, downward: Bool = false
+) throws -> (AutoEq.TrainingWindow, TrainingTiming.Placement) {
     let windows = AutoEq.trainingWindows(p)
     guard !windows.isEmpty else {
         throw EarqError(
@@ -591,7 +592,7 @@ private func huntPlacement(_ p: Profile, _ a: Args, signal: Signal, q: Double, o
         AutoEq.TrainingWindow, TrainingTiming.Placement
     )? {
         candidates.lazy.compactMap { w in
-            AutoEq.trainingPlacement(p, window: w, signal: signal, q: q, ops: ops).map { (w, $0) }
+            AutoEq.trainingPlacement(p, window: w, signal: signal, q: q, ops: ops, downward: downward).map { (w, $0) }
         }.first
     }
     let selected = pinned.map { [windows[$0]] } ?? windows
@@ -643,12 +644,14 @@ private func trainCmd(
         if n.kind != .none { argvOut += ["--gain", fmt(abs(n.gainDb))] }
         // --q for catches too: it sets the sweep placement, which must not give a catch away
         argvOut += ["--q", fmt(n.q)]
+        if n.mode == .hunt && n.direction == .down { argvOut += ["--direction", n.direction.rawValue] }
         if n.pulse { argvOut.append("--pulse") }
         argvOut.append("--wait")  // returns when the round ends, so the answer and result can follow
         return .object([
             "mode": .string(n.mode.rawValue), "kind": .string(n.kind.rawValue), "gain_db": .number(n.gainDb),
             "quiz_threshold_db": .object(ListenerStats.byKind(n.quizThresholdDb.mapValues { .number($0) })),
             "q": .number(n.q), "signal": .string(n.signal.rawValue), "pulse": .bool(n.pulse),
+            "direction": .string(n.direction.rawValue),
             "profile": profile.map { .string($0) } ?? .null,
             "command": .string(argvOut.joined(separator: " ")),
             "explain": .string(
@@ -710,8 +713,9 @@ private func trainCmd(
         let (ops, mag, q) = try huntSettings(a, cfg)
         // Grading needs a stop frequency, so never fall back to broadband pink.
         let signal = try a.pick("signal", Signal.auditionCases) ?? cfg.sweep.signal.withFrequency
+        let direction = try a.pick("direction", SweepDirection.allCases) ?? .up
         let seed = try a.int("seed", range: -(1 << 53)...(1 << 53))
-        let (w, place) = try huntPlacement(p, a, signal: signal, q: q, ops: ops)
+        let (w, place) = try huntPlacement(p, a, signal: signal, q: q, ops: ops, downward: direction == .down)
         let lo = place.fcRange.lowerBound, hi = place.fcRange.upperBound
         var fc =
             try a.hz("fc")
@@ -744,6 +748,7 @@ private func trainCmd(
             "kind": .string(kind.rawValue), "gain_db": .number(gain), "q": .number(kind == .none ? 0 : q),
             "signal": .string(signal.rawValue),
             "pulse": .bool(a.flags.contains("pulse")), "octaves_per_second": .number(ops),
+            "direction": .string(direction.rawValue),
             "window": .object(["from_hz": .number(w.fromHz), "to_hz": .number(w.toHz)]),
             "sweep": .object(["from_hz": .number(place.fromHz), "to_hz": .number(place.toHz)]),
             "note": .string(

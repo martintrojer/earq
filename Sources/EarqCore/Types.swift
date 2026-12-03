@@ -6,6 +6,11 @@ import earq_dsp
 // Closed sets that used to travel as strings. Each is String-backed, so the JSON on the
 // wire (config.json, listener.json, IPC, CLI output) is unchanged.
 
+/// Sweep direction for training trials (upward = low→high, downward = high→low).
+public enum SweepDirection: String, Codable, CaseIterable, Sendable {
+    case up, down
+}
+
 /// A test signal. Every per-signal fact lives here.
 public enum Signal: String, Codable, CaseIterable, Sendable {
     case pinkThird = "pink-third"

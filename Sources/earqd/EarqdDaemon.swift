@@ -1090,7 +1090,8 @@ final class EarqdDaemon: AudioBackendDelegate {
                 stopHz: nil, reactionMs: nil, mode: .quiz)
         } else {
             let stop = stopped ? marks.last(where: { $0.runId == t.runId && $0.kind == .stop })?.rawHz : nil
-            let g = Trial.grade(fault: spec.fault, fromHz: t.fromHz, ops: t.ops, stopHz: stop, signal: t.signal)
+            let g = Trial.grade(
+                fault: spec.fault, fromHz: t.fromHz, toHz: t.toHz, ops: t.ops, stopHz: stop, signal: t.signal)
             trial = Trial(
                 runId: t.runId, date: date, headphone: spec.headphone, profile: spec.profile, signal: t.signal,
                 pulse: spec.pulse, ops: t.ops, fault: spec.fault, fromHz: t.fromHz, toHz: t.toHz,
@@ -1197,7 +1198,9 @@ final class EarqdDaemon: AudioBackendDelegate {
             guard kind == fault.kind else {
                 throw EarqError("usage", "trial.kind must match inject (peak/dip need inject, none must not have it)")
             }
-            guard from < to else { throw EarqError("usage", "training sweeps must go upward (from_hz < to_hz)") }
+            guard from != to else {
+                throw EarqError("usage", "training sweeps must move in frequency (from_hz != to_hz)")
+            }
             // A stop on broadband noise has no frequency, so the trial could never be graded.
             guard signal.hasFrequency else {
                 throw EarqError("usage", "training sweeps need a signal with a frequency, not \(signal.rawValue)")
