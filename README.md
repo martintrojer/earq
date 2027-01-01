@@ -28,6 +28,16 @@
 
 ## Quick start
 
+### Homebrew (recommended)
+
+```bash
+brew install --cask martintrojer/tap/earq
+```
+
+Then launch **earqd.app** from Applications (and optionally run `earq skill install`).
+
+### Manual DMG install
+
 1. Download the latest `.dmg` from [GitHub Releases](../../releases), double-click it to open, and drag **`earqd.app`** to **Applications**.
 2. Open macOS **Terminal** (press `⌘ Space`, type `Terminal`, press Return) and paste:
 

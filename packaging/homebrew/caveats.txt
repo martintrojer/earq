@@ -1,0 +1,2 @@
+Launch earqd.app from Applications, and optionally install the agent skill:
+  earq skill install
